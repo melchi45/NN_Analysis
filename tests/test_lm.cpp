@@ -1,17 +1,23 @@
 // Tokenizer, text batching, checkpoint round trip and generation.
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <fstream>
+#include <map>
 #include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "nn/data/bpe_tokenizer.h"
 #include "nn/data/text_dataset.h"
 #include "nn/data/tokenizer.h"
 #include "nn/loss.h"
 #include "nn/models/char_mlp.h"
 #include "nn/models/language_model.h"
 #include "nn/models/minigpt.h"
+#include "nn/serialize.h"
 #include "nn/train_state.h"
 #include "test_util.h"
 
@@ -66,10 +72,11 @@ static void TestCheckpoint(const std::string& dir) {
     const std::string path = dir + "/test_lm.ckpt";
     save_language_model(path, model, tok);
 
-    CharTokenizer tok2;
+    std::unique_ptr<Tokenizer> tok2;
     std::unique_ptr<LanguageModel> loaded = load_language_model(path, tok2);
     CHECK(loaded->type() == "char_mlp");
-    CHECK(tok2.chars() == tok.chars());
+    CHECK(tok2->kind() == "char");
+    CHECK(static_cast<CharTokenizer&>(*tok2).chars() == tok.chars());
     std::vector<Parameter*> a = model.parameters(), b = loaded->parameters();
     CHECK(a.size() == b.size());
     for (size_t k = 0; k < a.size() && k < b.size(); ++k) {
@@ -110,7 +117,7 @@ static void TestCausality(const std::string& dir) {
     CharTokenizer tok = CharTokenizer::build("0123456789");
     const std::string path = dir + "/test_gpt.ckpt";
     save_language_model(path, model, tok);
-    CharTokenizer tok2;
+    std::unique_ptr<Tokenizer> tok2;
     std::unique_ptr<LanguageModel> loaded = load_language_model(path, tok2);
     CHECK(loaded->type() == "gpt" && loaded->context_size() == 8);
     Tensor l1 = model.next_token_logits(a), l2 = loaded->next_token_logits(a);
@@ -210,13 +217,190 @@ static void TestTrainState(const std::string& dir) {
     CHECK(parameter_checksum(model.parameters()) == parameter_checksum(model2.parameters()));
 }
 
+static GPTConfig SmallGPT(int vocab, int block, int rope, int dropout_permille) {
+    GPTConfig c;
+    c.vocab_size = vocab;
+    c.block_size = block;
+    c.n_layer = 2;
+    c.n_head = 2;
+    c.n_embd = 16;
+    c.rope = rope;
+    c.dropout_permille = dropout_permille;
+    return c;
+}
+
+// Dropout is only active in training mode; in evaluation mode a model with
+// dropout gives exactly the same outputs as the same weights without it.
+static void TestDropoutModes() {
+    std::printf("[dropout train/eval]\n");
+    Rng r1(4), r2(4), masks(5);
+    MiniGPT with(SmallGPT(9, 6, 0, 300), r1);
+    MiniGPT without(SmallGPT(9, 6, 0, 0), r2);  // same seed -> same weights
+    with.set_dropout_rng(&masks);
+    std::vector<int> x = {1, 2, 3, 4, 5, 6};
+    with.set_training(false);
+    CHECK(MaxDiff(with.forward(x, 1, 6), without.forward(x, 1, 6)) == 0.0);
+    with.set_training(true);
+    Tensor a = with.forward(x, 1, 6), b = with.forward(x, 1, 6);
+    CHECK(MaxDiff(a, b) > 0.0);  // a new mask every forward pass
+}
+
+// RoPE: attention scores depend only on relative positions, so the KV cache
+// can slide past block_size by dropping its oldest row.
+//  - 1 layer: the cached keys/values depend only on their own token, so a
+//    sliding step equals a recomputation of the last block_size tokens
+//    (up to rounding of the rotation angles at larger positions).
+//  - 2+ layers: a cached key of layer 2 was computed when its token still saw
+//    its own, earlier context; recomputing the cropped window cannot see that
+//    context. The sliding cache therefore carries information from beyond
+//    the window (as in sliding-window attention) and is not identical.
+static double SlidingDiff(int n_layer) {
+    GPTConfig c = SmallGPT(11, 8, 1, 0);
+    c.n_layer = n_layer;
+    Rng rng(31);
+    MiniGPT model(c, rng);
+    model.set_training(false);
+    std::vector<int> ctx = {3, 1, 4, 1};
+    double inside = MaxDiff(model.begin_generation(ctx), model.next_token_logits(ctx));
+    double beyond = 0;
+    const int extra[] = {5, 9, 2, 6, 5, 3, 5, 8, 9, 7, 9, 3};
+    for (int tkn : extra) {  // 4 + 12 = 16 tokens: twice the window
+        Tensor cached = model.continue_generation(tkn);
+        ctx.push_back(tkn);
+        const double d = MaxDiff(cached, model.next_token_logits(ctx));
+        if (ctx.size() <= 8) inside = std::fmax(inside, d);
+        else beyond = std::fmax(beyond, d);
+        CHECK(model.cache_length() <= 8);
+    }
+    std::printf("  %d layer(s): inside the window %.3g, after sliding %.3g\n", n_layer, inside, beyond);
+    CHECK(inside == 0.0);  // before the first slide: bit-identical
+    return beyond;
+}
+
+static void TestRopeSlidingCache() {
+    std::printf("[rope sliding kv cache]\n");
+    CHECK(SlidingDiff(1) < 1e-5);  // exact up to angle rounding
+    CHECK(SlidingDiff(2) > 0.0);   // longer effective context: differs by design
+}
+
+// Batched generation must give the same tokens as generating every prompt
+// separately (greedy sampling), for prompts of different lengths and past
+// the end of the window, with learned positions and with RoPE.
+static void TestBatchGeneration() {
+    std::printf("[batched generation]\n");
+    for (int rope = 0; rope <= 1; ++rope) {
+        Rng rng(41 + rope);
+        MiniGPT model(SmallGPT(13, 8, rope, 0), rng);
+        model.set_training(false);
+        std::vector<std::vector<int>> prompts = {{1}, {2, 3, 4}, {5, 6, 7, 8, 9, 10}};
+        SamplingOptions so;
+        so.top_k = 1;
+        Rng rb(1);
+        std::vector<std::vector<int>> batch = generate_batch(model, prompts, 12, so, rb);
+        bool same = true, same_nocache = true;
+        so.use_cache = false;
+        Rng rn(1);
+        std::vector<std::vector<int>> nocache = generate_batch(model, prompts, 12, so, rn);
+        so.use_cache = true;
+        for (size_t i = 0; i < prompts.size(); ++i) {
+            Rng r(1);
+            std::vector<int> single = generate(model, prompts[i], 12, so, r);
+            same = same && single == batch[i];
+            // without cache only the first window is guaranteed identical
+            same_nocache = same_nocache && std::equal(single.begin(), single.begin() + 8, nocache[i].begin());
+        }
+        std::printf("  rope=%d: batch == separate %s\n", rope, same ? "yes" : "NO");
+        CHECK(same);
+        CHECK(same_nocache);
+    }
+}
+
+// BPE: lossless round trip, deterministic training, vocabulary size, and
+// save/load through a checkpoint.
+static void TestBpe(const std::string& dir) {
+    std::printf("[bpe tokenizer]\n");
+    const std::string text =
+        "the cat sat on the mat. the cat ate the rat. that is the end of the tale. "
+        "\xED\x95\x9C\xEA\xB8\x80 \xED\x95\x9C\xEA\xB8\x80 \xED\x95\x9C\xEA\xB8\x80 the end.";
+    BpeTokenizer a = BpeTokenizer::train(text, 40), b = BpeTokenizer::train(text, 40);
+    std::vector<int> ids = a.encode(text);
+    CHECK(a.decode(ids) == text);
+    CHECK(ids == b.encode(text));  // deterministic
+    CHECK(a.vocab_size() <= 40 && a.num_merges() > 0);
+    CHECK(ids.size() < utf8_decode(text).size());  // merges shorten the sequence
+    std::printf("  %zu characters -> %zu tokens, vocabulary %d (%d merges)\n", utf8_decode(text).size(),
+                ids.size(), a.vocab_size(), a.num_merges());
+    CHECK(a.decode(a.encode("the rat sat")) == "the rat sat");
+
+    // checkpoint v2 with a BPE tokenizer
+    Rng rng(3);
+    MiniGPT model(SmallGPT(a.vocab_size(), 8, 1, 0), rng);
+    const std::string path = dir + "/test_bpe.ckpt";
+    save_language_model(path, model, a);
+    std::unique_ptr<Tokenizer> tok;
+    std::unique_ptr<LanguageModel> loaded = load_language_model(path, tok);
+    CHECK(tok->kind() == "bpe");
+    CHECK(tok->encode(text) == ids);
+    CHECK(loaded->vocab_size() == a.vocab_size());
+}
+
+// Checkpoints written before the tokenizer kind existed (version 1) still load.
+static void TestCheckpointV1(const std::string& dir) {
+    std::printf("[checkpoint version 1]\n");
+    CharTokenizer tok = CharTokenizer::build("abc ");
+    CharMLPConfig c;
+    c.vocab_size = tok.vocab_size();
+    c.context = 2;
+    c.embd = 2;
+    c.hidden = 3;
+    Rng rng(6);
+    CharMLP model(c, rng);
+    const std::string path = dir + "/test_v1.ckpt";
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write("NNCK", 4);
+        io::write_u32(out, 1);  // version 1: no tokenizer kind
+        io::write_string(out, model.type());
+        std::map<std::string, int> cfg = model.config();
+        io::write_u32(out, static_cast<uint32_t>(cfg.size()));
+        for (const auto& kv : cfg) {
+            io::write_string(out, kv.first);
+            io::write_i32(out, kv.second);
+        }
+        tok.save(out);
+        std::vector<Parameter*> ps = model.parameters();
+        io::write_u32(out, static_cast<uint32_t>(ps.size()));
+        for (const Parameter* p : ps) {
+            io::write_string(out, p->name);
+            io::write_u32(out, static_cast<uint32_t>(p->value.ndim()));
+            for (int d : p->value.shape()) io::write_i32(out, d);
+            for (size_t i = 0; i < p->value.size(); ++i) {
+                const float f = static_cast<float>(p->value[i]);
+                uint32_t bits;
+                std::memcpy(&bits, &f, 4);
+                io::write_u32(out, bits);
+            }
+        }
+    }
+    std::unique_ptr<Tokenizer> t2;
+    std::unique_ptr<LanguageModel> loaded = load_language_model(path, t2);
+    CHECK(t2->kind() == "char" && t2->vocab_size() == tok.vocab_size());
+    CHECK(MaxDiff(model.next_token_logits({0, 1}), loaded->next_token_logits({0, 1})) == 0.0);
+}
+
 int main(int argc, char** argv) {
+    const std::string dir = argc > 1 ? argv[1] : ".";
     TestUtf8();
     TestBatches();
-    TestCheckpoint(argc > 1 ? argv[1] : ".");
-    TestCausality(argc > 1 ? argv[1] : ".");
+    TestCheckpoint(dir);
+    TestCausality(dir);
     TestKVCache(0);
     TestKVCache(1);
-    TestTrainState(argc > 1 ? argv[1] : ".");
+    TestTrainState(dir);
+    TestDropoutModes();
+    TestRopeSlidingCache();
+    TestBatchGeneration();
+    TestBpe(dir);
+    TestCheckpointV1(dir);
     return test::finish("test_lm");
 }

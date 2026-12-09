@@ -16,6 +16,7 @@
 #include "nn/loss.h"
 #include "nn/models/mlp.h"
 #include "nn/optim.h"
+#include "nn/train_state.h"
 
 using namespace nn;
 
@@ -37,6 +38,10 @@ void PrintUsage() {
         "  --standardize        z-score the inputs\n"
         "  --target-acc X       exit code 0 only if accuracy >= X [0]\n"
         "  --log FILE           CSV log epoch,loss,accuracy       [mlp_log.csv]\n"
+        "  --grad-accum N       mini-batches per optimizer step   [1]\n"
+        "  --state FILE         save the training state after every epoch\n"
+        "  --resume             continue from --state FILE (bit-identical)\n"
+        "  --stop-after N       stop after N epochs (continue later with --resume)\n"
         "  --seed N             random seed                       [1]\n";
 }
 
@@ -97,39 +102,81 @@ int main(int argc, char** argv) {
         return 2;
     }
 
+    const int accum = std::max(1, args.i("grad-accum", 1));
+    const std::string state_path = args.str("state", "");
+    const int stop_after = args.i("stop-after", -1);  // in epochs
+    TrainProgress prog;  // prog.step = next epoch to run
+    bool resumed = false;
+    if (args.has("resume")) {
+        if (state_path.empty()) {
+            std::cerr << "--resume needs --state FILE\n";
+            return 2;
+        }
+        try {
+            load_train_state(state_path, prog, rng, net->parameters(), *opt);
+        } catch (const std::exception& e) {
+            std::cerr << "cannot resume: " << e.what() << "\n";
+            return 2;
+        }
+        resumed = true;
+        std::printf("resumed from %s at epoch %lld\n", state_path.c_str(), prog.step);
+    }
+
     MSELoss mse;
     SoftmaxCrossEntropy ce;
-    std::ofstream log(args.str("log", "mlp_log.csv"));
-    log << "epoch,loss,accuracy\n";
+    std::ofstream log(args.str("log", "mlp_log.csv"), resumed ? std::ios::app : std::ios::trunc);
+    if (!resumed) log << "epoch,loss,accuracy\n";
     Tensor xb, yb;
     std::vector<int> lb;
     double acc = 0;
-    for (int ep = 0; ep < epochs; ++ep) {
+    const int n_micro = (ds.size() + batch - 1) / batch;  // mini-batches per epoch
+    for (int ep = static_cast<int>(prog.step); ep < epochs; ++ep) {
         std::vector<int> idx = shuffled_indices(ds.size(), rng);
         double loss_sum = 0;
         int correct = 0;
-        for (int b = 0; b < ds.size(); b += batch) {
-            const int e = std::min(ds.size(), b + batch);
-            ds.gather(idx, b, e, xb, yb, lb);
+        // Gradient accumulation: groups of `accum` mini-batches share one
+        // update; each one's gradient is scaled by 1/(group size).
+        for (int g0 = 0; g0 < n_micro; g0 += accum) {
+            const int g1 = std::min(n_micro, g0 + accum);
+            const real scale = real(1) / static_cast<real>(g1 - g0);
             opt->zero_grad();
-            Tensor out = net->forward(xb);
-            if (use_ce) {
-                loss_sum += ce.forward(out, lb) * (e - b);
-                net->backward(ce.backward());
-            } else {
-                loss_sum += mse.forward(out, yb) * (e - b);
-                net->backward(mse.backward());
+            for (int m = g0; m < g1; ++m) {
+                const int b = m * batch, e = std::min(ds.size(), b + batch);
+                ds.gather(idx, b, e, xb, yb, lb);
+                Tensor out = net->forward(xb);
+                Tensor d;
+                if (use_ce) {
+                    loss_sum += ce.forward(out, lb) * (e - b);
+                    d = ce.backward();
+                } else {
+                    loss_sum += mse.forward(out, yb) * (e - b);
+                    d = mse.backward();
+                }
+                if (g1 - g0 > 1)
+                    for (size_t i = 0; i < d.size(); ++i) d[i] *= scale;
+                net->backward(d);
+                for (int r = 0; r < out.rows(); ++r)
+                    if (Argmax(out, r) == lb[static_cast<size_t>(r)]) ++correct;
             }
             opt->step();
-            for (int r = 0; r < out.rows(); ++r)
-                if (Argmax(out, r) == lb[static_cast<size_t>(r)]) ++correct;
         }
         acc = static_cast<double>(correct) / ds.size();
         log << ep << "," << loss_sum / ds.size() << "," << acc << "\n";
         if (ep % 50 == 0 || ep == epochs - 1) {
             std::printf("epoch %4d  loss %.5f  train-acc %.3f\n", ep, loss_sum / ds.size(), acc);
         }
+        if (!state_path.empty()) {
+            prog.step = ep + 1;
+            save_train_state(state_path, prog, rng, net->parameters(), *opt);
+        }
+        if (stop_after > 0 && ep + 1 >= stop_after && ep + 1 < epochs) {
+            std::printf("stopping after epoch %d; continue with --resume --state %s\n", ep + 1,
+                        state_path.empty() ? "FILE" : state_path.c_str());
+            std::printf("weights checksum %016llx\n", parameter_checksum(net->parameters()));
+            return 0;
+        }
     }
+    std::printf("weights checksum %016llx\n", parameter_checksum(net->parameters()));
 
     // Final accuracy with the trained weights (no update)
     Tensor out = net->forward(ds.X);

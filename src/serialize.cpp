@@ -99,14 +99,15 @@ void read_tensor_exact(std::istream& in, Tensor& t) {
 
 namespace {
 const char kMagic[4] = {'N', 'N', 'C', 'K'};
-const uint32_t kVersion = 1;
+// v1: char tokenizer only. v2: tokenizer kind string before the tokenizer.
+const uint32_t kVersion = 2;
 
-void read_header(std::istream& in, CheckpointHeader& header, CharTokenizer& tok) {
+void read_header(std::istream& in, CheckpointHeader& header, std::unique_ptr<Tokenizer>& tok) {
     char magic[4];
     in.read(magic, 4);
     if (!in || std::memcmp(magic, kMagic, 4) != 0) throw std::runtime_error("not an NNCK checkpoint");
     const uint32_t version = io::read_u32(in);
-    if (version != kVersion) throw std::runtime_error("unsupported checkpoint version");
+    if (version < 1 || version > kVersion) throw std::runtime_error("unsupported checkpoint version");
     header.model_type = io::read_string(in);
     header.config.clear();
     const uint32_t n = io::read_u32(in);
@@ -114,12 +115,13 @@ void read_header(std::istream& in, CheckpointHeader& header, CharTokenizer& tok)
         std::string k = io::read_string(in);
         header.config[k] = io::read_i32(in);
     }
-    tok = CharTokenizer::load(in);
+    const std::string kind = version >= 2 ? io::read_string(in) : std::string("char");
+    tok = load_tokenizer(kind, in);
 }
 }  // namespace
 
 void save_checkpoint(const std::string& path, const CheckpointHeader& header,
-                     const CharTokenizer& tokenizer, const std::vector<Parameter*>& params) {
+                     const Tokenizer& tokenizer, const std::vector<Parameter*>& params) {
     std::ofstream out(path, std::ios::binary);
     if (!out) throw std::runtime_error("cannot write " + path);
     out.write(kMagic, 4);
@@ -130,6 +132,7 @@ void save_checkpoint(const std::string& path, const CheckpointHeader& header,
         io::write_string(out, kv.first);
         io::write_i32(out, kv.second);
     }
+    io::write_string(out, tokenizer.kind());
     tokenizer.save(out);
     io::write_u32(out, static_cast<uint32_t>(params.size()));
     for (const Parameter* p : params) {
@@ -147,7 +150,7 @@ void save_checkpoint(const std::string& path, const CheckpointHeader& header,
 }
 
 void read_checkpoint_header(const std::string& path, CheckpointHeader& header,
-                            CharTokenizer& tokenizer) {
+                            std::unique_ptr<Tokenizer>& tokenizer) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot open " + path);
     read_header(in, header, tokenizer);
@@ -157,7 +160,7 @@ void load_checkpoint_params(const std::string& path, const std::vector<Parameter
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot open " + path);
     CheckpointHeader header;
-    CharTokenizer tok;
+    std::unique_ptr<Tokenizer> tok;
     read_header(in, header, tok);
     const uint32_t n = io::read_u32(in);
     if (n != params.size()) throw std::runtime_error("checkpoint: parameter count mismatch");

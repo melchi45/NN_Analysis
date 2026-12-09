@@ -14,6 +14,7 @@
 #include <memory>
 
 #include "nn/args.h"
+#include "nn/data/bpe_tokenizer.h"
 #include "nn/data/text_dataset.h"
 #include "nn/data/tokenizer.h"
 #include "nn/loss.h"
@@ -42,6 +43,10 @@ void PrintUsage() {
         "  --grad-clip X        max global gradient norm        [1.0]\n"
         "  --grad-accum N       micro-batches per optimizer step [1]\n"
         "  --tie-weights        share wte with the output head\n"
+        "  --dropout X          dropout on embeddings, attention, residuals [0]\n"
+        "  --rope               rotary position embeddings instead of wpe\n"
+        "  --tokenizer K        char | bpe                       [char]\n"
+        "  --vocab N            target vocabulary size for bpe  [256]\n"
         "  --eval-every N       evaluate every N steps          [100]\n"
         "  --eval-batches N     batches per evaluation          [8]\n"
         "  --save FILE          best (lowest val loss) checkpoint [gpt.ckpt]\n"
@@ -63,10 +68,12 @@ double Evaluate(MiniGPT& model, const TextDataset& ds, TextDataset::Split split,
     SoftmaxCrossEntropy ce;
     std::vector<int> x, y;
     double sum = 0;
+    model.set_training(false);  // no dropout while measuring
     for (int i = 0; i < batches; ++i) {
         ds.sequence_batch(split, B, T, rng, x, y);
         sum += ce.forward(model.forward(x, B, T), y);
     }
+    model.set_training(true);
     return sum / batches;
 }
 
@@ -85,18 +92,29 @@ int main(int argc, char** argv) {
         std::cerr << e.what() << "\n";
         return 2;
     }
-    CharTokenizer tok = CharTokenizer::build(text);
-    TextDataset ds(tok.encode(text), 0.1);
+    std::unique_ptr<Tokenizer> tok;
+    try {
+        tok = build_tokenizer(args.str("tokenizer", "char"), text, args.i("vocab", 256));
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << "\n";
+        return 2;
+    }
+    TextDataset ds(tok->encode(text), 0.1);
+    const double cpt = chars_per_token(*tok, text);
 
     GPTConfig cfg;
-    cfg.vocab_size = tok.vocab_size();
+    cfg.vocab_size = tok->vocab_size();
     cfg.block_size = args.i("block", 64);
     cfg.n_layer = args.i("layers", 4);
     cfg.n_head = args.i("heads", 4);
     cfg.n_embd = args.i("embd", 64);
     cfg.tie_weights = args.has("tie-weights") ? 1 : 0;
+    cfg.dropout_permille = static_cast<int>(args.d("dropout", 0.0) * 1000.0 + 0.5);
+    cfg.rope = args.has("rope") ? 1 : 0;
     Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
     MiniGPT model(cfg, rng);
+    model.set_dropout_rng(&rng);  // training RNG: keeps --resume exact
+    model.set_training(true);
 
     const int B = args.i("batch", 16);
     const int T = cfg.block_size;
@@ -112,13 +130,15 @@ int main(int argc, char** argv) {
     const std::string state_path = args.str("state", "");
     const int stop_after = args.i("stop-after", -1);
 
-    std::printf("characters %zu (train %zu / val %zu), vocabulary %d, threads %d\n", text.size(),
-                ds.train_size(), ds.val_size(), tok.vocab_size(), ops::num_threads());
-    std::printf("model gpt: block %d, layers %d, heads %d, embd %d, tied %d, parameters %zu\n",
-                cfg.block_size, cfg.n_layer, cfg.n_head, cfg.n_embd, cfg.tie_weights, model.num_parameters());
+    std::printf("text %zu bytes; tokenizer %s, vocabulary %d, %.3f characters/token; tokens train %zu / val %zu; threads %d\n",
+                text.size(), tok->kind().c_str(), tok->vocab_size(), cpt, ds.train_size(), ds.val_size(),
+                ops::num_threads());
+    std::printf("model gpt: block %d, layers %d, heads %d, embd %d, tied %d, dropout %.3f, rope %d, parameters %zu\n",
+                cfg.block_size, cfg.n_layer, cfg.n_head, cfg.n_embd, cfg.tie_weights,
+                cfg.dropout_permille / 1000.0, cfg.rope, model.num_parameters());
     std::printf("batch %d x grad-accum %d = %d sequences (%d tokens) per optimizer step\n", B, accum,
                 B * accum, B * accum * T);
-    std::printf("uniform-guess loss ln(V) = %.4f\n", std::log(static_cast<double>(tok.vocab_size())));
+    std::printf("uniform-guess loss ln(V) = %.4f\n", std::log(static_cast<double>(tok->vocab_size())));
 
     // ----- resume ---------------------------------------------------------
     TrainProgress prog;
@@ -167,7 +187,7 @@ int main(int argc, char** argv) {
             if (val < prog.best_val) {
                 prog.best_val = val;
                 prog.best_step = static_cast<int>(step);
-                save_language_model(ckpt, model, tok);
+                save_language_model(ckpt, model, *tok);
             }
             if (!state_path.empty()) {
                 prog.step = step;  // a resumed run continues here, after this evaluation
@@ -204,18 +224,19 @@ int main(int argc, char** argv) {
     }
     const double best_val = prog.best_val;
     std::printf("best val loss %.4f at step %d -> saved %s\n", best_val, prog.best_step, ckpt.c_str());
+    std::printf("best val loss per character %.4f (%.3f characters/token)\n", best_val / cpt, cpt);
     std::printf("average training throughput %.0f tokens/s\n",
                 train_secs > 0 ? static_cast<double>(tokens) / train_secs : 0.0);
     std::printf("weights checksum %016llx\n", parameter_checksum(model.parameters()));
 
-    CharTokenizer best_tok;
+    std::unique_ptr<Tokenizer> best_tok;
     std::unique_ptr<LanguageModel> best = load_language_model(ckpt, best_tok);
     SamplingOptions so;
     so.temperature = static_cast<real>(args.d("temperature", 0.8));
     so.top_k = args.i("top-k", 0);
-    std::vector<int> out = generate(*best, tok.encode(args.str("prompt", "The "), true),
+    std::vector<int> out = generate(*best, tok->encode(args.str("prompt", "The "), true),
                                     args.i("sample-tokens", 400), so, rng);
-    std::printf("---- sample ----\n%s\n----------------\n", tok.decode(out).c_str());
+    std::printf("---- sample ----\n%s\n----------------\n", tok->decode(out).c_str());
 
     if (args.has("target-val-loss") && best_val > args.d("target-val-loss", 0.0)) {
         std::printf("val loss %.4f is above the target %.4f\n", best_val, args.d("target-val-loss", 0.0));

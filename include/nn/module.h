@@ -25,6 +25,15 @@ public:
     std::vector<Parameter*> parameters();
     void zero_grad();
     size_t num_parameters();
+
+    // Training / evaluation mode. Only layers with stochastic behaviour
+    // (Dropout) care; containers override set_training to forward the mode
+    // to their children. New modules start in training mode.
+    virtual void set_training(bool on) { training_ = on; }
+    bool training() const { return training_; }
+
+protected:
+    bool training_ = true;
 };
 
 // A layer maps a tensor of shape [..., in] to [..., out].

@@ -1,14 +1,29 @@
-// Generate text from any saved language model checkpoint (char_mlp or gpt).
+// Generate text from any saved language model checkpoint (char_mlp or gpt,
+// char or bpe tokenizer).
 //
 //   lm_generate --ckpt gpt.ckpt --prompt "Attention " --tokens 400
+//   lm_generate --ckpt gpt.ckpt --prompts "The |A neuron |Attention " --tokens 200
 
 #include <cstdio>
 #include <iostream>
+#include <sstream>
 
 #include "nn/args.h"
 #include "nn/models/language_model.h"
 
 using namespace nn;
+
+namespace {
+
+std::vector<std::string> Split(const std::string& s, char sep) {
+    std::vector<std::string> out;
+    std::string cur;
+    std::istringstream is(s);
+    while (std::getline(is, cur, sep)) out.push_back(cur);
+    return out;
+}
+
+}  // namespace
 
 int main(int argc, char** argv) {
     Args args(argc, argv);
@@ -16,7 +31,8 @@ int main(int argc, char** argv) {
         std::cout <<
             "usage: lm_generate --ckpt FILE [options]\n"
             "  --prompt TEXT     start of the text        [\"The \"]\n"
-            "  --tokens N        characters to generate   [400]\n"
+            "  --prompts A|B|C   several prompts, generated as one batch\n"
+            "  --tokens N        tokens to generate       [400]\n"
             "  --temperature X   sampling temperature     [0.8]\n"
             "  --top-k N         sample among the k best  [0 = all]\n"
             "  --no-kv-cache     recompute the whole context for every token\n"
@@ -24,20 +40,34 @@ int main(int argc, char** argv) {
         return args.has("help") ? 0 : 2;
     }
     try {
-        CharTokenizer tok;
+        std::unique_ptr<Tokenizer> tok;
         std::unique_ptr<LanguageModel> model = load_language_model(args.str("ckpt", ""), tok);
-        std::fprintf(stderr, "loaded %s model, %zu parameters, vocabulary %d, context %d\n",
-                     model->type().c_str(), model->num_parameters(), model->vocab_size(),
-                     model->context_size());
+        std::fprintf(stderr, "loaded %s model, %zu parameters, %s tokenizer, vocabulary %d, context %d\n",
+                     model->type().c_str(), model->num_parameters(), tok->kind().c_str(),
+                     model->vocab_size(), model->context_size());
         SamplingOptions so;
         so.temperature = static_cast<real>(args.d("temperature", 0.8));
         so.top_k = args.i("top-k", 0);
         so.use_cache = !args.has("no-kv-cache");
         Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
-        std::vector<int> prompt = tok.encode(args.str("prompt", "The "), true);
+        const int n = args.i("tokens", 400);
+
+        if (args.has("prompts")) {
+            std::vector<std::vector<int>> prompts;
+            for (const std::string& p : Split(args.str("prompts", ""), '|')) {
+                std::vector<int> ids = tok->encode(p, true);
+                if (ids.empty()) ids.push_back(0);
+                prompts.push_back(ids);
+            }
+            std::vector<std::vector<int>> outs = generate_batch(*model, prompts, n, so, rng);
+            for (size_t i = 0; i < outs.size(); ++i)
+                std::printf("---- [%zu] ----\n%s\n", i, tok->decode(outs[i]).c_str());
+            return 0;
+        }
+        std::vector<int> prompt = tok->encode(args.str("prompt", "The "), true);
         if (prompt.empty()) prompt.push_back(0);
-        std::vector<int> out = generate(*model, prompt, args.i("tokens", 400), so, rng);
-        std::printf("%s\n", tok.decode(out).c_str());
+        std::vector<int> out = generate(*model, prompt, n, so, rng);
+        std::printf("%s\n", tok->decode(out).c_str());
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";
         return 1;

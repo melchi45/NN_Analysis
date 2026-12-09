@@ -67,10 +67,37 @@ set_tests_properties(lm_generate_gpt PROPERTIES DEPENDS gpt_sample_text)
 # Performance smoke test (the full benchmark is run separately in CI)
 add_test(NAME bench_quick COMMAND nn_bench --quick --json ${CMAKE_CURRENT_BINARY_DIR}/bench.json)
 
-# Resume: interrupted + resumed training == uninterrupted training (bit for bit),
-# exercising --state/--resume together with --grad-accum and --tie-weights.
+# Resume: interrupted + resumed training == uninterrupted training (bit for bit).
+# gpt: with --grad-accum 2 --tie-weights --dropout 0.1 --rope (dropout masks
+# come from the saved RNG); charlm: BPE tokenizer + accumulation; mlp: epochs.
 add_test(NAME gpt_resume_bit_identical
-  COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:gpt_train>
-          -DTEXT=${PROJECT_SOURCE_DIR}/data/sample.txt
+  COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:gpt_train> -DNAME=gpt -DSTOP=60 -DSAVE=1
+          "-DARGS=--text|${PROJECT_SOURCE_DIR}/data/sample.txt|--block|16|--layers|1|--heads|2|--embd|16|--batch|4|--steps|120|--warmup|10|--eval-every|20|--eval-batches|2|--grad-accum|2|--tie-weights|--dropout|0.1|--rope|--sample-tokens|0|--seed|3"
+          "-DFINAL=best val loss [0-9.]+ at step [0-9]+"
           -DWORK=${CMAKE_CURRENT_BINARY_DIR}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/resume_check.cmake)
+add_test(NAME charlm_resume_bit_identical
+  COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:charlm_train> -DNAME=charlm -DSTOP=100 -DSAVE=1
+          "-DARGS=--text|${PROJECT_SOURCE_DIR}/data/sample.txt|--tokenizer|bpe|--vocab|96|--hidden|64|--batch|16|--steps|200|--eval-every|50|--eval-batches|2|--grad-accum|2|--sample-tokens|0|--seed|4"
+          "-DFINAL=best val loss [0-9.]+ at step [0-9]+"
+          -DWORK=${CMAKE_CURRENT_BINARY_DIR}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/resume_check.cmake)
+add_test(NAME mlp_resume_bit_identical
+  COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:mlp_train> -DNAME=mlp -DSTOP=40
+          "-DARGS=--data|${PROJECT_SOURCE_DIR}/data/iris.dat|--layers|4,16,3|--act|relu|--loss|ce|--optim|adamw|--lr|0.01|--batch|16|--grad-accum|2|--epochs|80|--standardize|--seed|5"
+          "-DFINAL=final accuracy [0-9.]+ .[0-9]+/[0-9]+."
+          -DWORK=${CMAKE_CURRENT_BINARY_DIR}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/resume_check.cmake)
+
+# Stage 6 additions: a tiny GPT with RoPE + dropout + BPE must still learn.
+add_test(NAME gpt_rope_dropout_bpe
+  COMMAND gpt_train --text ${PROJECT_SOURCE_DIR}/data/sample.txt --tokenizer bpe --vocab 128
+          --block 32 --layers 2 --heads 2 --embd 32 --batch 8 --steps 300 --lr 0.003
+          --warmup 30 --eval-every 100 --eval-batches 4 --rope --dropout 0.1
+          --sample-tokens 40 --seed 1
+          --save ${CMAKE_CURRENT_BINARY_DIR}/gpt_bpe.ckpt
+          --log ${CMAKE_CURRENT_BINARY_DIR}/gpt_bpe.csv)
+add_test(NAME lm_generate_batch
+  COMMAND lm_generate --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt_bpe.ckpt
+          --prompts "The |A neuron |Attention " --tokens 30 --top-k 5)
+set_tests_properties(lm_generate_batch PROPERTIES DEPENDS gpt_rope_dropout_bpe)
