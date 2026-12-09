@@ -66,3 +66,11 @@ set_tests_properties(lm_generate_gpt PROPERTIES DEPENDS gpt_sample_text)
 
 # Performance smoke test (the full benchmark is run separately in CI)
 add_test(NAME bench_quick COMMAND nn_bench --quick --json ${CMAKE_CURRENT_BINARY_DIR}/bench.json)
+
+# Resume: interrupted + resumed training == uninterrupted training (bit for bit),
+# exercising --state/--resume together with --grad-accum and --tie-weights.
+add_test(NAME gpt_resume_bit_identical
+  COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:gpt_train>
+          -DTEXT=${PROJECT_SOURCE_DIR}/data/sample.txt
+          -DWORK=${CMAKE_CURRENT_BINARY_DIR}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/resume_check.cmake)

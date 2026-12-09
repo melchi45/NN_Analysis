@@ -128,14 +128,35 @@ Every program prints its options with `--help`. They assume they are run from th
 | `--log` | gpt_log.csv | step,lr,train_loss,val_loss,tokens_per_s |
 | `--top-k` / `--temperature` | 0 / 0.8 | sampling settings for the final sample |
 | `--target-val-loss` | (none) | exit code 1 if the best validation loss is above this value |
+| `--tie-weights` | off | share `wte` with the output head (section 4.12) |
+| `--grad-accum` | 1 | micro-batches per optimizer step; effective batch = `batch × grad-accum` (section 4.13) |
+| `--state` | (none) | save the full training state (weights, AdamW, RNG, progress) at every evaluation |
+| `--resume` | off | continue from `--state FILE`; the result is bit-identical to an uninterrupted run |
+| `--stop-after` | (none) | stop at the first evaluation at or after this step (for time-limited sessions) |
 
 The number of threads is controlled with the `OMP_NUM_THREADS` environment variable.
+
+#### Interrupting and resuming a long run
+```bash
+# session 1: run the 5000-step schedule but stop after step 2000
+./build/bin/gpt_train --steps 5000 --state run.state --stop-after 2000
+# session 2 (later, or after a crash): continue exactly where it stopped
+./build/bin/gpt_train --steps 5000 --state run.state --resume
+```
+Use the same model and training options in both sessions. The state file stores the parameter names and shapes and refuses a mismatching model. The CSV log is appended to when resuming. If a run is killed, `--resume` continues from the last evaluation.
+
+#### Larger effective batches
+```bash
+# 4 x 16 = 64 sequences per update, with the memory of 16
+./build/bin/gpt_train --batch 16 --grad-accum 4 --lr 0.002
+```
 
 ### lm_generate
 ```bash
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompt "Attention " --tokens 400 --temperature 0.8 --top-k 10
+./build/bin/lm_generate --ckpt gpt.ckpt --tokens 400 --no-kv-cache    # full recomputation per token
 ```
-Characters in `--prompt` that are not in the vocabulary are skipped.
+Characters in `--prompt` that are not in the vocabulary are skipped. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window and may differ after the cache has been rebuilt. Checkpoints from before weight tying existed load unchanged (`tie_weights` defaults to 0).
 
 ### nn_bench
 ```bash

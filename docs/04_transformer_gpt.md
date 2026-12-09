@@ -144,15 +144,16 @@ $$
 \underbrace{3C^2+3C}_{qkv} + \underbrace{C^2+C}_{proj} + \underbrace{4C^2+4C}_{fc} + \underbrace{4C^2+C}_{fc\_proj} + \underbrace{4C}_{LN\times2} = 12C^2 + 13C
 $$
 
-Total: $VC + TC + L(12C^2+13C) + 2C + CV$ (lm_head has no bias).
+Total: $VC + TC + L(12C^2+13C) + 2C + CV$ (lm_head has no bias). With weight tying (section 4.12) the last term $CV$ disappears.
 
 | Configuration | V | T | L | C | Parameters |
 |---|---|---|---|---|---|
 | `gpt_train` default | 49 | 64 | 4 | 64 | 210,432 |
+| `gpt_train --tie-weights` | 49 | 64 | 4 | 64 | 207,296 |
 | `nn_bench` | 64 | 64 | 4 | 128 | 817,920 |
 | GPT-2 small (reference) | 50,257 | 1,024 | 12 | 768 | ≈124 M (weight tying)[^gpt2][^presswolf] |
 
-(The first two rows are what the programs print, and they match the formula.)
+(The first three rows are what the programs print, and they match the formula.)
 
 ---
 
@@ -175,13 +176,70 @@ The structure is the same as the classic training loop of chapter 1 (`Set_Value 
 
 ---
 
-## 4.10 Notes on generation
+## 4.10 Generation with a KV cache
 
-`MiniGPT::next_token_logits` recomputes the whole context every time ($O(T^2)$). Real LLMs keep the $k, v$ of earlier positions in a **KV cache** and generate in $O(T)$ per token. When the context is longer than `block_size`, only the last `block_size` characters are used, because there are only `block_size` position embeddings.
+**Without a cache**, `MiniGPT::next_token_logits` runs the whole context through the model for every new token. With a context of length $t$ that costs $O(t)$ for the position-wise layers and $O(t^2)$ for attention, so generating a full window costs $O(T^2)$ (MLP) to $O(T^3)$ (attention) in total. Almost all of that work is repeated, because the keys and values of earlier positions never change: with the causal mask, position $s$ only depends on tokens $\le s$.
+
+**With a KV cache** (`begin_generation` / `continue_generation`), every block keeps the keys $k_s$ and values $v_s$ of all positions seen so far. A new token then needs only:
+
+1. its embedding at absolute position $t$ (`wpe` row $t$),
+2. in every block: LayerNorm, the `qkv` projection **of the new position only**, appending its $k_t, v_t$ to the cache, attention of $q_t$ over the $t+1$ cached keys and values, the output projection and the MLP **of the new position only**,
+3. `ln_f` and the output head for one position.
+
+The cost per token drops to $O(t \cdot C)$ for attention plus $O(C^2)$ for the projections. The prompt itself is processed in one "prefill" call that fills the cache for all prompt positions at once.
+
+```
+begin_generation(prompt)   -> forward_incremental(prompt)   cache: [0 .. P-1]
+continue_generation(tok)   -> forward_incremental({tok})     cache: [0 .. P]
+continue_generation(tok)   -> forward_incremental({tok})     cache: [0 .. P+1]   ...
+```
+
+**Exactness.** `CausalSelfAttention::forward_cached` performs the same floating-point operations in the same order as the full `forward()`; only the source of $k, v$ differs. The cached logits are therefore **bit-identical** to a full recomputation while the context fits in the window (`TestKVCache` in `tests/test_lm.cpp` measures a maximum difference of exactly 0).
+
+**When the window is full.** The position embeddings only go up to `block_size`, and every cached key and value was computed with its absolute position. A cache cannot simply be shifted by one position. When it is full, `continue_generation` rebuilds it with one prefill of the most recent `block_size/2` tokens and then continues incrementally. The model then temporarily sees a shorter context than the recompute path, which always uses the last `block_size` tokens. Output is identical to `--no-kv-cache` for the first window and may differ afterwards. Relative position schemes such as RoPE would allow a true sliding window (roadmap).
+
+Memory: $2 \cdot L \cdot T \cdot C$ values (for the defaults $2\cdot4\cdot64\cdot64 = 32{,}768$ floats, 128 KB).
 
 ---
 
-## 4.11 How this differs from a real LLM
+## 4.12 Weight tying
+
+The token embedding $E = $ `wte` $\in\mathbb{R}^{V\times C}$ maps a token to a vector, and the output head $W \in \mathbb{R}^{V\times C}$ maps a vector to a score per token. With `--tie-weights` the same matrix is used for both[^presswolf]: $\text{logits} = h\,E^\top$. Since `wte.weight` already has the `[out = V, in = C]` layout of a `Linear(C, V)`, the head is the same `ops::linear_forward` kernel applied to the embedding table.
+
+The gradient of a shared parameter is the **sum** of the gradients of all its uses:
+
+$$
+\frac{\partial L}{\partial E} = \underbrace{G^\top H}_{\text{output head}} + \underbrace{\sum_{k:\,id_k=v} \frac{\partial L}{\partial x_k}}_{\text{embedding lookup}}
+$$
+
+Because every `backward()` *adds* into `Parameter::grad`, no special handling is needed: `head_backward` and `Embedding::backward` both add into `wte.grad`. The tied model's gradient check (`TestTiedGPT`) confirms this. Tying removes $V \cdot C$ parameters (3,136 for the defaults); in GPT-2 small it saves 38.6 M parameters.
+
+---
+
+## 4.13 Gradient accumulation and resumable training
+
+**Gradient accumulation** (`--grad-accum N`) runs N micro-batches of B sequences before each optimizer step. Each micro-batch's loss gradient is scaled by $1/N$ and added into `Parameter::grad`, so the update equals the update for one batch of $N\cdot B$ sequences:
+
+$$
+\frac{1}{NB}\sum_{i=1}^{NB} \nabla \ell_i = \frac{1}{N}\sum_{j=1}^{N} \Big( \frac{1}{B}\sum_{i \in \text{batch } j} \nabla \ell_i \Big)
+$$
+
+Memory stays that of B sequences. `TestGradAccumulation` checks that one batch of 4 and two accumulated batches of 2 give the same gradient (difference $6\times10^{-17}$ in double precision).
+
+**Resumable training** (`--state FILE`, `--resume`) saves everything that determines the rest of a run at every evaluation (`include/nn/train_state.h`):
+
+| Saved item | Why it is needed |
+|---|---|
+| current weights, in full precision | the float32 model checkpoint holds the *best*, not the current, weights |
+| AdamW `m`, `v` and step count `t` | the update depends on the moment estimates and on the bias correction $1-\beta^t$ |
+| RNG state (textual `mt19937_64` state) | the next training batches are drawn from it |
+| step, best validation loss and its step | schedule position and early-stopping bookkeeping |
+
+A resumed run is **bit-identical** to an uninterrupted one: the ctest `gpt_resume_bit_identical` stops a run at step 60, resumes it to step 120, and compares the final weight checksum and best validation loss with an uninterrupted 120-step run.
+
+---
+
+## 4.14 How this differs from a real LLM
 
 | Aspect | Mini GPT (this repository) | Real GPT-2/3-class LLMs |
 |---|---|---|
@@ -190,7 +248,8 @@ The structure is the same as the classic training loop of chapter 1 (`Set_Value 
 | Data | KB to MB | hundreds of billions to trillions of tokens |
 | Compute | CPU, OpenMP | thousands of GPUs/TPUs, mixed precision (bf16) |
 | Regularization | weight decay, early stopping | + dropout, very large data |
-| Generation | full recomputation | KV cache |
+| Generation | KV cache, rebuilt from the last half when the window is full | KV cache with sliding or paged windows, batched decoding |
+| Output head | separate or tied (`--tie-weights`) | usually tied (GPT-2) |
 | Positions | learned absolute position embeddings | absolute (GPT-2) / RoPE, … |
 | Post-training | none | instruction tuning, RLHF, … |
 

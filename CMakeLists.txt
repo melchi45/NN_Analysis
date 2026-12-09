@@ -52,6 +52,7 @@ set(NN_SOURCES
   src/layers/linear.cpp
   src/layers/activations.cpp
   src/serialize.cpp
+  src/train_state.cpp
   src/layers/embedding.cpp
   src/layers/layernorm.cpp
   src/layers/attention.cpp

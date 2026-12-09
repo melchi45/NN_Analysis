@@ -19,6 +19,8 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.13 | Forward call stack | call stack | What is on the stack while the GPT computes logits? |
 | 8.14 | Backward call stack | call stack | In which order are the gradients computed? |
 | 8.15 | Classic call stack | call stack | How does the original node/link network learn one pattern? |
+| 8.16 | Generation with a KV cache | sequence | What is computed per token with and without the cache? |
+| 8.17 | Interrupting and resuming training | flowchart | What is saved, and why is a resumed run bit-identical? |
 
 ---
 
@@ -824,6 +826,90 @@ sequenceDiagram
 - **Virtual dispatch implements the two δ formulas.** `BP_Hidden_Node` inherits `Learn()` from `BP_Output_Node` and only overrides `Compute_Error()`. The same `Learn()` therefore applies the output formula `(t−a)a(1−a)` or the hidden formula `a(1−a)·Σ w·δ`, depending on the node's class (chapter 1.5).
 - **Order matters.** `Learn()` walks the nodes from the last to the first hidden node. Each hidden node reads the errors of the nodes above it (`Weighted_Out_Error`), which must already have been computed. This hand-written reverse order is exactly what `Sequential::backward` and `MiniGPT::backward` do with reverse iterators.
 - **Epoch accumulation.** With `Epoch_BP_Link`, `Update_Weight` only *accumulates* the change. The weights change once per epoch, in `Epoch(n)`, using the average change plus momentum. This is the full-batch gradient descent that `mlp_train` reproduces with `--batch 0`.
+
+---
+
+## 8.16 Sequence: generation with a KV cache
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant G as generate()
+    participant M as MiniGPT
+    participant B as TransformerBlock x L
+    participant A as CausalSelfAttention
+    participant KV as k_cache, v_cache (per layer)
+
+    G->>M: begin_generation(prompt, P tokens)
+    M->>M: reset_cache, embed tokens at positions 0 .. P-1
+    loop every block
+        M->>B: forward_cached(x: 1 x P x C)
+        B->>A: forward_cached(ln1(x))
+        A->>KV: append P rows of k and v
+        A->>A: each new position attends to cache rows up to itself
+        A-->>B: attention output
+        B-->>M: x (MLP applied to the P positions)
+    end
+    M-->>G: logits of position P-1
+    G->>G: sample token
+    loop every further token while the cache is not full
+        G->>M: continue_generation(token)
+        M->>M: embed 1 token at position = cache length
+        loop every block
+            M->>B: forward_cached(x: 1 x 1 x C)
+            B->>A: forward_cached
+            A->>KV: append 1 row of k and v
+            A->>A: one query against all cached rows
+            A-->>B: output for 1 position
+            B-->>M: x for 1 position
+        end
+        M-->>G: logits
+        G->>G: sample token
+    end
+    Note over M,KV: cache full (block_size rows)
+    G->>M: continue_generation(token)
+    M->>M: keep last block_size/2 tokens, reset_cache, prefill them
+    M-->>G: logits, generation continues incrementally
+```
+
+**How to read it.** Messages 1–9 are the *prefill*: the whole prompt goes through the model once, exactly as in training, but every attention layer also stores the keys and values of the prompt positions. After that, every token needs one call per block that processes **a single position** (messages 11–20). Compare this with 8.13, where every new token re-runs all positions.
+
+- **What is cached and what is not.** Only attention looks at other positions, so only its keys and values need to be kept. LayerNorm, the projections, the MLP and the output head are position-wise and run for the new position only.
+- **Exactness.** The cached attention uses the same arithmetic in the same order as the full forward pass, so the logits are bit-identical while the context fits in the window (`TestKVCache`).
+- **The full-window case** (the last frame) is the one place where the cached path differs from the recompute path: absolute positions are baked into the cached keys, so the cache is rebuilt from the most recent half window (section 4.10).
+- **Speed.** For a 64-token window the benchmark measures about 24× more tokens per second with the cache (chapter 6.8).
+
+---
+
+## 8.17 Flow: interrupting and resuming training
+
+```mermaid
+flowchart TD
+    subgraph RUN1["Session 1: gpt_train --state run.state --stop-after 60"]
+        direction TB
+        A1["steps 0 .. 59: train"] --> E1["step 60: evaluate, maybe save best checkpoint"]
+        E1 --> S1["save_train_state:<br/>weights (exact), AdamW m, v, t,<br/>RNG state, step 60, best val"]
+        S1 --> X1(["stop"])
+    end
+    subgraph RUN2["Session 2: gpt_train --state run.state --resume"]
+        direction TB
+        L2["load_train_state into a freshly built<br/>model, optimizer and RNG"] --> K2["skip the evaluation at step 60<br/>(already logged), append to the CSV log"]
+        K2 --> A2["steps 60 .. 119: train<br/>same batches, same updates"]
+        A2 --> E2["step 120: evaluate, checksum"]
+    end
+    subgraph REF["Reference: one uninterrupted run"]
+        direction TB
+        R1["steps 0 .. 119: train"] --> R2["step 120: evaluate, checksum"]
+    end
+    X1 -. "run.state" .-> L2
+    E2 -. "equal checksum and best val loss" .- R2
+```
+
+**How to read it.** The two upper boxes are two separate processes. Together they must produce exactly what the single process at the bottom produces. The dashed link at the bottom is what the ctest `gpt_resume_bit_identical` checks.
+
+- **What makes the continuation exact.** The training loop depends on four things that change over time: the weights, the optimizer state, the random number generator that draws the training batches, and the step counter, which drives the learning-rate schedule and evaluation. All four are saved without loss. The weights and AdamW moments are stored in the build's native precision, and the RNG as the standard textual `mt19937_64` state. Nothing else (data, tokenizer, model shape) changes between sessions.
+- **Where the state is taken.** State is saved right after an evaluation and before the next batch is drawn. The resumed run therefore starts by drawing exactly the batch that the uninterrupted run drew next. It also skips the evaluation that was already logged, so the CSV log has no duplicate line.
+- **Safety.** The state file is written to a temporary file and renamed, so a crash while saving never destroys the previous state. Loading checks the format version, the precision, the optimizer kind and every parameter name and shape.
 
 ---
 

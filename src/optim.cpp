@@ -1,6 +1,11 @@
 #include "nn/optim.h"
 
 #include <cmath>
+#include <istream>
+#include <ostream>
+#include <stdexcept>
+
+#include "nn/serialize.h"
 
 namespace nn {
 
@@ -77,6 +82,43 @@ real cosine_lr(long long step, long long warmup, long long total, real max_lr, r
     const double progress = static_cast<double>(step - warmup) / static_cast<double>(total - warmup);
     const double coeff = 0.5 * (1.0 + std::cos(3.141592653589793 * progress));
     return static_cast<real>(min_lr + coeff * (max_lr - min_lr));
+}
+
+// ---------------------------------------------------------------------------
+// Optimizer state (resume training)
+// ---------------------------------------------------------------------------
+namespace {
+void check_count(std::istream& in, size_t expected) {
+    if (io::read_u32(in) != expected) throw std::runtime_error("optimizer state: parameter count mismatch");
+}
+}  // namespace
+
+void SGD::save_state(std::ostream& out) const {
+    io::write_u32(out, static_cast<uint32_t>(delta_.size()));
+    for (const Tensor& d : delta_) io::write_tensor_exact(out, d);
+}
+
+void SGD::load_state(std::istream& in) {
+    check_count(in, delta_.size());
+    for (Tensor& d : delta_) io::read_tensor_exact(in, d);
+}
+
+void AdamW::save_state(std::ostream& out) const {
+    io::write_u64(out, static_cast<uint64_t>(t_));
+    io::write_u32(out, static_cast<uint32_t>(m_.size()));
+    for (size_t k = 0; k < m_.size(); ++k) {
+        io::write_tensor_exact(out, m_[k]);
+        io::write_tensor_exact(out, v_[k]);
+    }
+}
+
+void AdamW::load_state(std::istream& in) {
+    t_ = static_cast<long long>(io::read_u64(in));
+    check_count(in, m_.size());
+    for (size_t k = 0; k < m_.size(); ++k) {
+        io::read_tensor_exact(in, m_[k]);
+        io::read_tensor_exact(in, v_[k]);
+    }
 }
 
 }  // namespace nn

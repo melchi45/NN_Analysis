@@ -8,7 +8,11 @@
 
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <random>
+#include <sstream>
+#include <stdexcept>
+#include <string>
 
 #include "nn/tensor.h"
 
@@ -46,6 +50,22 @@ public:
     }
 
     std::mt19937_64& engine() { return gen_; }
+
+    // Full generator state as text. The textual form of mt19937_64 is fixed
+    // by the C++ standard, so a state saved on one platform restores exactly
+    // on another (used to resume training bit for bit).
+    std::string save_state() const {
+        std::ostringstream os;
+        os << gen_ << ' ' << has_spare_ << ' ' << std::hexfloat << spare_;
+        return os.str();
+    }
+    void load_state(const std::string& s) {
+        std::istringstream is(s);
+        std::string spare;
+        is >> gen_ >> has_spare_ >> spare;
+        if (!is) throw std::runtime_error("Rng::load_state: corrupt state");
+        spare_ = std::strtod(spare.c_str(), nullptr);  // hexfloat: exact round trip
+    }
 
 private:
     std::mt19937_64 gen_;

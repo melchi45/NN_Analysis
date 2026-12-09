@@ -20,6 +20,10 @@ public:
     void collect_parameters(std::vector<Parameter*>& out) override;
     std::string name() const override { return "TransformerBlock"; }
 
+    // Inference with a KV cache for this block's attention (see
+    // CausalSelfAttention::forward_cached). x: [1, Tn, C].
+    Tensor forward_cached(const Tensor& x, std::vector<real>& k_cache, std::vector<real>& v_cache);
+
     LayerNorm ln1;
     CausalSelfAttention attn;
     LayerNorm ln2;

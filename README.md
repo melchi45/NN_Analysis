@@ -95,16 +95,19 @@ Done:
 - [x] OpenMP kernels, benchmark program
 - [x] GitHub Actions (build matrix, training, benchmark) and Coverity Scan workflow
 - [x] Documentation with derivations, measured results and diagrams
+- [x] Weight tying between `wte` and `lm_head` (`gpt_train --tie-weights`)
+- [x] KV cache for O(T) generation per token (default in `lm_generate`; `--no-kv-cache` to compare). Logits are identical to full recomputation within the context window, and generation is about 24× faster for a 64-token window.
+- [x] Resumable training: weights, AdamW state, RNG and progress saved with `--state`, continued with `--resume`. The result is bit-identical to an uninterrupted run (checked by a ctest).
+- [x] Gradient accumulation for larger effective batch sizes (`gpt_train --grad-accum N`)
 
 Next (models and training):
 - [ ] Train on a larger public-domain corpus (e.g. tiny-shakespeare) and document the results
-- [ ] Dropout (attention and residual) to reduce overfitting on small data
-- [ ] Byte-pair encoding (BPE) tokenizer as an alternative to characters
-- [ ] Weight tying between `wte` and `lm_head`
-- [ ] KV cache for O(T) generation per token
-- [ ] Save optimizer state in checkpoints to resume training
-- [ ] Gradient accumulation for larger effective batch sizes
+- [ ] Dropout (attention and residual) to reduce overfitting on small data. Needs a train/eval mode in `Module` first; dropout is covered by patent US 9,406,017 B2 (see [chapter 9.5](docs/09_references_ip.md)).
+- [ ] Byte-pair encoding (BPE) tokenizer as an alternative to characters (requires a tokenizer interface and a new checkpoint version)
 - [ ] Rotary position embeddings (RoPE) as an alternative to learned positions
+- [ ] KV cache: shift the cache when the window is full instead of rebuilding it from the last half (needs position-independent keys, e.g. with RoPE)
+- [ ] `--grad-accum`, `--state` / `--resume` for `charlm_train` and `mlp_train` (only `gpt_train` has them)
+- [ ] Batched generation (several prompts at once) with per-sequence KV caches
 
 Next (performance):
 - [ ] Cache-blocked matrix multiplication; optional BLAS backend

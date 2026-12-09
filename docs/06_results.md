@@ -194,6 +194,47 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | 3 | softmax CE, AdamW, gradient checks | converges 2× faster; 78 tensors pass the gradient check |
 | 4 | tokenization, embeddings, next-character prediction | val loss 3.89 → 1.90 (perplexity 49 → 6.7) |
 | 5 | self-attention, transformer, GPT | val loss 1.93; overfitting is the bottleneck on small data; 5× speed-up with 20 threads |
+| + | KV cache, weight tying, gradient accumulation, resumable training (6.8) | 24× faster generation; exact equivalence checks pass |
+
+---
+
+## 6.8 KV cache, weight tying, gradient accumulation and resume
+
+All numbers from the g++ 14 single-thread build (`-O3`).
+
+### Correctness checks
+
+| Feature | Check | Result |
+|---|---|---|
+| KV cache | cached logits vs. full recomputation, prefill of 3 tokens + 5 incremental tokens, with and without tying (`test_lm`) | max difference **0** (bit-identical) |
+| KV cache | greedy `generate()` with and without the cache inside one window | identical token sequences |
+| Weight tying | finite-difference gradient check of the tied GPT; `wte` receives gradient from both uses (`test_gradcheck`) | worst error 0.2% of the tolerance |
+| Gradient accumulation | 1 batch of 4 sequences vs. 2 accumulated batches of 2 (`test_gradcheck`, double) | max difference 6.25 × 10⁻¹⁷ |
+| Resume | training state round trip: weights, AdamW, RNG, then 3 more steps in both copies (`test_lm`) | identical checksums |
+| Resume | `gpt_train` stopped at step 60 and resumed to 120 vs. 120 uninterrupted steps, with `--grad-accum 2 --tie-weights` (`gpt_resume_bit_identical`) | same checksum `6fabddb4384070ae`, same best val loss |
+| Defaults unchanged | `gpt_train` default run, validation loss at step 100, before vs. after this change | 2.5525 in both (same RNG order) |
+
+### Generation speed with the KV cache
+
+`nn_bench` (L4, C128, T64, 817,920 parameters), greedy generation of 63 tokens filling one window:
+
+| Mode | Tokens/s |
+|---|---|
+| recompute the whole context per token | 254 |
+| KV cache | **5,971 (23.6×)** |
+
+End to end, `lm_generate` with the stage-5 checkpoint and 400 generated characters (including process start and model loading) takes 0.29 s with the cache and 1.21 s with `--no-kv-cache`. The first 64 characters are identical. After that the outputs differ, because the cache is rebuilt from the last half window (section 4.10).
+
+The text samples in section 6.4 were generated before the KV cache existed. They correspond to `--no-kv-cache` today, and only their first 64 characters are reproduced with the cache enabled.
+
+### Weight tying on the sample text
+
+| Model | Parameters | Best val loss | Step |
+|---|---|---|---|
+| Default mini GPT (separate `lm_head`) | 210,432 | **1.927** | 900 |
+| Same with `--tie-weights` | 207,296 | 1.976 | 900 |
+
+Tying removes 3,136 parameters (V·C) but does not improve the validation loss on this 9 KB text: the 49-character vocabulary makes the output matrix tiny, and overfitting, not parameter count, is the bottleneck. In large-vocabulary models tying saves tens of millions of parameters (38.6 M in GPT-2 small) and is standard practice.
 
 ---
 

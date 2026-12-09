@@ -69,6 +69,60 @@ Tensor CausalSelfAttention::forward(const Tensor& x) {
     return proj.forward(out);
 }
 
+Tensor CausalSelfAttention::forward_cached(const Tensor& x, std::vector<real>& k_cache,
+                                           std::vector<real>& v_cache) {
+    if (x.ndim() != 3 || x.dim(0) != 1 || x.dim(2) != C_) {
+        throw std::invalid_argument("forward_cached: expected [1,T,C], got " + x.shape_str());
+    }
+    const int Tn = x.dim(1), C = C_, NH = NH_, hs = C / NH;
+    const int past = static_cast<int>(k_cache.size() / static_cast<size_t>(C));
+    const real scale = real(1) / std::sqrt(static_cast<real>(hs));
+
+    Tensor q3 = qkv.forward(x);  // [1, Tn, 3C]
+    // Append the new keys and values to the cache
+    for (int t = 0; t < Tn; ++t) {
+        const real* row = q3.data() + static_cast<size_t>(t) * 3 * C;
+        k_cache.insert(k_cache.end(), row + C, row + 2 * C);
+        v_cache.insert(v_cache.end(), row + 2 * C, row + 3 * C);
+    }
+    const int total = past + Tn;
+    Tensor out({1, Tn, C});
+    std::vector<real> att(static_cast<size_t>(total));
+    // Same arithmetic, in the same order, as forward(): only the source of
+    // k and v differs (cache instead of the qkv buffer).
+    for (int t = 0; t < Tn; ++t) {
+        const int pos = past + t;
+        for (int h = 0; h < NH; ++h) {
+            const real* q = q3.data() + static_cast<size_t>(t) * 3 * C + h * hs;
+            real maxv = real(-1e30);
+            for (int t2 = 0; t2 <= pos; ++t2) {
+                const real* k = k_cache.data() + static_cast<size_t>(t2) * C + h * hs;
+                real s = 0;
+                for (int i = 0; i < hs; ++i) s += q[i] * k[i];
+                s *= scale;
+                att[static_cast<size_t>(t2)] = s;
+                maxv = std::max(maxv, s);
+            }
+            real sum = 0;
+            for (int t2 = 0; t2 <= pos; ++t2) {
+                att[static_cast<size_t>(t2)] = std::exp(att[static_cast<size_t>(t2)] - maxv);
+                sum += att[static_cast<size_t>(t2)];
+            }
+            const real inv = real(1) / sum;
+            for (int t2 = 0; t2 <= pos; ++t2) att[static_cast<size_t>(t2)] *= inv;
+
+            real* o = out.data() + static_cast<size_t>(t) * C + h * hs;
+            for (int i = 0; i < hs; ++i) o[i] = 0;
+            for (int t2 = 0; t2 <= pos; ++t2) {
+                const real* v = v_cache.data() + static_cast<size_t>(t2) * C + h * hs;
+                const real a = att[static_cast<size_t>(t2)];
+                for (int i = 0; i < hs; ++i) o[i] += a * v[i];
+            }
+        }
+    }
+    return proj.forward(out);
+}
+
 Tensor CausalSelfAttention::backward(const Tensor& dy) {
     const int B = B_, T = T_, C = C_, NH = NH_, hs = C / NH;
     const real scale = real(1) / std::sqrt(static_cast<real>(hs));

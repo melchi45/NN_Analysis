@@ -17,6 +17,17 @@ Tensor TransformerBlock::forward(const Tensor& x) {
     return m;
 }
 
+Tensor TransformerBlock::forward_cached(const Tensor& x, std::vector<real>& k_cache,
+                                       std::vector<real>& v_cache) {
+    // Identical to forward() except for the attention call: LayerNorm and the
+    // MLP work position by position, so they only see the new positions.
+    Tensor h = attn.forward_cached(ln1.forward(x), k_cache, v_cache);
+    h.add_(x);
+    Tensor m = fc_proj.forward(gelu.forward(fc.forward(ln2.forward(h))));
+    m.add_(h);
+    return m;
+}
+
 Tensor TransformerBlock::backward(const Tensor& dy) {
     // residual 2: the gradient flows both through the MLP and straight through
     Tensor dh = ln2.backward(fc.backward(gelu.backward(fc_proj.backward(dy))));

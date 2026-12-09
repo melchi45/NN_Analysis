@@ -44,6 +44,57 @@ std::string read_string(std::istream& in) {
     return s;
 }
 
+void write_u64(std::ostream& out, uint64_t v) {
+    write_u32(out, static_cast<uint32_t>(v & 0xFFFFFFFFu));
+    write_u32(out, static_cast<uint32_t>(v >> 32));
+}
+
+uint64_t read_u64(std::istream& in) {
+    const uint64_t lo = read_u32(in);
+    const uint64_t hi = read_u32(in);
+    return lo | (hi << 32);
+}
+
+void write_f64(std::ostream& out, double v) {
+    uint64_t bits;
+    std::memcpy(&bits, &v, 8);
+    write_u64(out, bits);
+}
+
+double read_f64(std::istream& in) {
+    const uint64_t bits = read_u64(in);
+    double v;
+    std::memcpy(&v, &bits, 8);
+    return v;
+}
+
+void write_tensor_exact(std::ostream& out, const Tensor& t) {
+    write_u32(out, static_cast<uint32_t>(sizeof(real)));
+    write_u64(out, static_cast<uint64_t>(t.size()));
+    for (size_t i = 0; i < t.size(); ++i) {
+        if constexpr (sizeof(real) == 4) {
+            uint32_t bits;
+            std::memcpy(&bits, &t[i], 4);
+            write_u32(out, bits);
+        } else {
+            write_f64(out, static_cast<double>(t[i]));
+        }
+    }
+}
+
+void read_tensor_exact(std::istream& in, Tensor& t) {
+    if (read_u32(in) != sizeof(real)) throw std::runtime_error("state: float/double precision mismatch");
+    if (read_u64(in) != t.size()) throw std::runtime_error("state: tensor size mismatch");
+    for (size_t i = 0; i < t.size(); ++i) {
+        if constexpr (sizeof(real) == 4) {
+            const uint32_t bits = read_u32(in);
+            std::memcpy(&t[i], &bits, 4);
+        } else {
+            t[i] = static_cast<real>(read_f64(in));
+        }
+    }
+}
+
 }  // namespace io
 
 namespace {
