@@ -23,11 +23,28 @@ public:
     // Logits [vocab] for the token that follows `context`
     // (only the last context_size() tokens are used).
     virtual Tensor next_token_logits(const std::vector<int>& context) = 0;
+
+    // Incremental generation. begin_generation() returns the logits after the
+    // prompt; each continue_generation(token) appends one token and returns
+    // the logits for the next one. The default recomputes the whole context
+    // with next_token_logits(); MiniGPT overrides both with a KV cache.
+    virtual Tensor begin_generation(const std::vector<int>& prompt) {
+        gen_context_ = prompt;
+        return next_token_logits(gen_context_);
+    }
+    virtual Tensor continue_generation(int token) {
+        gen_context_.push_back(token);
+        return next_token_logits(gen_context_);
+    }
+
+protected:
+    std::vector<int> gen_context_;
 };
 
 struct SamplingOptions {
     real temperature = real(1.0);  // <1: more conservative, >1: more random
     int top_k = 0;                  // 0 = sample from the whole vocabulary
+    bool use_cache = true;          // use begin/continue_generation (KV cache for GPT)
 };
 
 // Autoregressive generation: repeatedly predict, sample and append a token.

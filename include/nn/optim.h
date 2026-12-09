@@ -3,6 +3,8 @@
 //   delta = -lr * grad + momentum * previous_delta;   w += delta
 #pragma once
 
+#include <iosfwd>
+#include <string>
 #include <vector>
 
 #include "nn/tensor.h"
@@ -18,6 +20,12 @@ public:
     void set_lr(real lr) { lr_ = lr; }
     real lr() const { return lr_; }
 
+    // Exact (bit-for-bit) save/restore of the internal state, used to resume
+    // training. The parameter list must have the same order and shapes.
+    virtual std::string kind() const = 0;
+    virtual void save_state(std::ostream& out) const = 0;
+    virtual void load_state(std::istream& in) = 0;
+
 protected:
     std::vector<Parameter*> params_;
     real lr_;
@@ -27,6 +35,9 @@ class SGD : public Optimizer {
 public:
     SGD(std::vector<Parameter*> params, real lr, real momentum = 0, real weight_decay = 0);
     void step() override;
+    std::string kind() const override { return "sgd"; }
+    void save_state(std::ostream& out) const override;
+    void load_state(std::istream& in) override;
 
 private:
     real momentum_, weight_decay_;
@@ -42,6 +53,9 @@ public:
           real eps = real(1e-8), real weight_decay = real(0.01));
     void step() override;
     long long steps() const { return t_; }
+    std::string kind() const override { return "adamw"; }
+    void save_state(std::ostream& out) const override;
+    void load_state(std::istream& in) override;
 
 private:
     real beta1_, beta2_, eps_, weight_decay_;

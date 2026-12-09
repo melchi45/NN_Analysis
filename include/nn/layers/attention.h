@@ -29,6 +29,14 @@ public:
     // Attention weights of the last forward pass: [B, n_head, T, T]
     const Tensor& attention() const { return att_; }
 
+    // Inference with a KV cache (batch size 1, no backward).
+    // x holds the Tn new positions [1, Tn, C]; k_cache / v_cache hold the
+    // keys and values of the positions seen so far (row-major [past, C]) and
+    // are extended by Tn rows. New position t attends to all past positions
+    // and to the new positions up to itself. Produces the same values as
+    // forward() over the full sequence, but costs O(Tn * (past + Tn)).
+    Tensor forward_cached(const Tensor& x, std::vector<real>& k_cache, std::vector<real>& v_cache);
+
 private:
     int C_, NH_;
     int B_ = 0, T_ = 0;

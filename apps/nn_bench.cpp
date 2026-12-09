@@ -110,6 +110,23 @@ int main(int argc, char** argv) {
     std::printf("%s (%zu params): train step %.1f ms, %.0f tokens/s, next-token %.2f ms\n",
                 gname.str().c_str(), model.num_parameters(), step * 1e3, B * T / step, gen * 1e3);
 
+    // 3) Text generation: fill one context window (T tokens from a 1-token
+    //    prompt), with and without the KV cache.
+    SamplingOptions so;
+    so.top_k = 1;  // greedy: no randomness in the timing
+    auto gen_time = [&](bool cache) {
+        so.use_cache = cache;
+        return TimeIt([&]() {
+            Rng r(3);
+            generate(model, {1}, T - 1, so, r);
+        }, min_secs);
+    };
+    const double g_full = gen_time(false), g_kv = gen_time(true);
+    results.push_back({gname.str() + " generate (recompute)", "tokens/s", (T - 1) / g_full});
+    results.push_back({gname.str() + " generate (KV cache)", "tokens/s", (T - 1) / g_kv});
+    std::printf("generate %d tokens: recompute %.0f tokens/s, KV cache %.0f tokens/s (%.1fx)\n", T - 1,
+                (T - 1) / g_full, (T - 1) / g_kv, g_full / g_kv);
+
     const std::string json_path = args.str("json", "bench.json");
     std::ofstream js(json_path);
     js << "[\n";

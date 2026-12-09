@@ -16,7 +16,14 @@ std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max
     const int V = model.vocab_size();
     std::vector<real> probs(static_cast<size_t>(V));
     for (int step = 0; step < max_new_tokens; ++step) {
-        Tensor logits = model.next_token_logits(prompt);
+        Tensor logits;
+        if (!opt.use_cache) {
+            logits = model.next_token_logits(prompt);  // recompute the full context
+        } else if (step == 0) {
+            logits = model.begin_generation(prompt);   // prefill (fills the KV cache)
+        } else {
+            logits = model.continue_generation(prompt.back());  // one new token
+        }
         if (opt.top_k > 0 && opt.top_k < V) {
             // Keep only the k most likely tokens
             std::vector<real> sorted(logits.data(), logits.data() + V);

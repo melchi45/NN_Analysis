@@ -8,9 +8,11 @@
 
 #include "nn/data/text_dataset.h"
 #include "nn/data/tokenizer.h"
+#include "nn/loss.h"
 #include "nn/models/char_mlp.h"
 #include "nn/models/language_model.h"
 #include "nn/models/minigpt.h"
+#include "nn/train_state.h"
 #include "test_util.h"
 
 using namespace nn;
@@ -115,10 +117,106 @@ static void TestCausality(const std::string& dir) {
     for (size_t i = 0; i < l1.size(); ++i) CHECK(l1[i] == l2[i]);
 }
 
+static double MaxDiff(const Tensor& a, const Tensor& b) {
+    double m = 0;
+    for (size_t i = 0; i < a.size(); ++i) m = std::fmax(m, std::fabs(a[i] - b[i]));
+    return m;
+}
+
+// KV cache: within block_size the cached logits must equal a full
+// recomputation, both after the prompt (prefill) and after every new token.
+static void TestKVCache(int tie) {
+    std::printf("[kv cache, tie_weights=%d]\n", tie);
+    GPTConfig c;
+    c.vocab_size = 11;
+    c.block_size = 8;
+    c.n_layer = 2;
+    c.n_head = 2;
+    c.n_embd = 16;
+    c.tie_weights = tie;
+    Rng rng(21);
+    MiniGPT model(c, rng);
+    std::vector<int> ctx = {3, 1, 4};
+    double worst = MaxDiff(model.begin_generation(ctx), model.next_token_logits(ctx));
+    CHECK(model.cache_length() == 3);
+    const int extra[] = {1, 5, 9, 2, 6};
+    for (int tkn : extra) {
+        Tensor cached = model.continue_generation(tkn);
+        ctx.push_back(tkn);
+        worst = std::fmax(worst, MaxDiff(cached, model.next_token_logits(ctx)));
+    }
+    std::printf("  max |cached - recomputed| over 6 steps = %.3g\n", worst);
+    CHECK(worst < 1e-5);
+    CHECK(model.cache_length() == 8);
+    // Beyond block_size the cache is rebuilt from the last block_size/2 tokens
+    Tensor next = model.continue_generation(5);
+    CHECK(model.cache_length() == 4);
+    CHECK(next.size() == 11);
+    // generate(): same tokens with and without the cache inside the window
+    SamplingOptions so;
+    so.top_k = 1;
+    Rng r1(1), r2(1);
+    so.use_cache = true;
+    std::vector<int> a = generate(model, {2, 7}, 6, so, r1);
+    so.use_cache = false;
+    std::vector<int> b = generate(model, {2, 7}, 6, so, r2);
+    CHECK(a == b);
+}
+
+// Optimizer and RNG state must survive a save/load round trip exactly.
+static void TestTrainState(const std::string& dir) {
+    std::printf("[train state]\n");
+    GPTConfig c;
+    c.vocab_size = 6;
+    c.block_size = 4;
+    c.n_layer = 1;
+    c.n_head = 1;
+    c.n_embd = 4;
+    Rng rng(8);
+    MiniGPT model(c, rng);
+    AdamW opt(model.parameters(), 0.01f);
+    SoftmaxCrossEntropy ce;
+    std::vector<int> x = {1, 2, 3, 4}, y = {2, 3, 4, 5};
+    auto train_step = [&](MiniGPT& m, AdamW& o) {
+        o.zero_grad();
+        ce.forward(m.forward(x, 1, 4), y);
+        m.backward(ce.backward());
+        o.step();
+    };
+    for (int i = 0; i < 3; ++i) train_step(model, opt);
+    TrainProgress prog;
+    prog.step = 3;
+    prog.best_val = 1.25;
+    prog.best_step = 2;
+    const std::string path = dir + "/test_state.bin";
+    save_train_state(path, prog, rng, model.parameters(), opt);
+
+    // Restore into a differently initialized model / optimizer / rng
+    Rng other(99);
+    MiniGPT model2(c, other);
+    AdamW opt2(model2.parameters(), 0.01f);
+    TrainProgress prog2;
+    load_train_state(path, prog2, other, model2.parameters(), opt2);
+    CHECK(prog2.step == 3 && prog2.best_step == 2 && prog2.best_val == 1.25);
+    CHECK(opt2.steps() == opt.steps());
+    CHECK(parameter_checksum(model.parameters()) == parameter_checksum(model2.parameters()));
+    CHECK(rng.uniform01() == other.uniform01());
+    CHECK(rng.normal() == other.normal());
+    // Continuing both runs gives identical weights
+    for (int i = 0; i < 3; ++i) {
+        train_step(model, opt);
+        train_step(model2, opt2);
+    }
+    CHECK(parameter_checksum(model.parameters()) == parameter_checksum(model2.parameters()));
+}
+
 int main(int argc, char** argv) {
     TestUtf8();
     TestBatches();
     TestCheckpoint(argc > 1 ? argv[1] : ".");
     TestCausality(argc > 1 ? argv[1] : ".");
+    TestKVCache(0);
+    TestKVCache(1);
+    TestTrainState(argc > 1 ? argv[1] : ".");
     return test::finish("test_lm");
 }

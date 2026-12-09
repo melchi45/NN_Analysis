@@ -177,11 +177,82 @@ static void TestTransformer(Rng& rng) {
     }
 }
 
+// Weight tying: wte is used twice (input lookup and output projection), so
+// its gradient is the sum of both paths.
+static void TestTiedGPT(Rng& rng) {
+    std::printf("[gpt with weight tying]\n");
+    GPTConfig c;
+    c.vocab_size = 9;
+    c.block_size = 6;
+    c.n_layer = 1;
+    c.n_head = 2;
+    c.n_embd = 8;
+    c.tie_weights = 1;
+    MiniGPT model(c, rng);
+    bool has_head = false;
+    for (Parameter* p : model.parameters()) has_head = has_head || p->name.find("lm_head") == 0;
+    CHECK(!has_head);  // no separate output matrix
+    const int B = 2, T = 4;
+    std::vector<int> x = {1, 2, 3, 4, 8, 7, 6, 0};
+    std::vector<int> y = {2, 3, 4, 5, 7, 6, 0, 1};
+    SoftmaxCrossEntropy ce;
+    auto f = [&]() { return static_cast<double>(ce.forward(model.forward(x, B, T), y)); };
+    model.zero_grad();
+    f();
+    model.backward(ce.backward());
+    for (Parameter* p : model.parameters()) {
+        Tensor g = p->grad;
+        test::check_grad("TiedGPT+CE " + p->name, p->value, g, f);
+    }
+}
+
+// Gradient accumulation: one batch of 4 sequences must give the same
+// gradient as two batches of 2 whose loss gradients are scaled by 1/2.
+static void TestGradAccumulation(Rng& rng) {
+    std::printf("[gradient accumulation]\n");
+    GPTConfig c;
+    c.vocab_size = 7;
+    c.block_size = 5;
+    c.n_layer = 1;
+    c.n_head = 1;
+    c.n_embd = 6;
+    MiniGPT model(c, rng);
+    const int T = 3;
+    std::vector<int> x = {1, 2, 3, 4, 5, 6, 0, 1, 2, 6, 5, 4};
+    std::vector<int> y = {2, 3, 4, 5, 6, 0, 1, 2, 3, 5, 4, 3};
+    SoftmaxCrossEntropy ce;
+
+    model.zero_grad();
+    ce.forward(model.forward(x, 4, T), y);
+    model.backward(ce.backward());
+    std::vector<Tensor> full;
+    for (Parameter* p : model.parameters()) full.push_back(p->grad);
+
+    model.zero_grad();
+    for (int half = 0; half < 2; ++half) {
+        std::vector<int> xs(x.begin() + half * 2 * T, x.begin() + (half + 1) * 2 * T);
+        std::vector<int> ys(y.begin() + half * 2 * T, y.begin() + (half + 1) * 2 * T);
+        ce.forward(model.forward(xs, 2, T), ys);
+        Tensor d = ce.backward();
+        for (size_t i = 0; i < d.size(); ++i) d[i] *= real(0.5);
+        model.backward(d);
+    }
+    double worst = 0;
+    std::vector<Parameter*> ps = model.parameters();
+    for (size_t k = 0; k < ps.size(); ++k)
+        for (size_t i = 0; i < ps[k]->grad.size(); ++i)
+            worst = std::fmax(worst, std::fabs(ps[k]->grad[i] - full[k][i]));
+    std::printf("  max |g(4) - g(2+2)| = %.3g\n", worst);
+    CHECK(worst < 1e-12);
+}
+
 int main() {
     Rng rng(1234);
     TestLayers(rng);
     TestLosses(rng);
     TestLanguageModels(rng);
     TestTransformer(rng);
+    TestTiedGPT(rng);
+    TestGradAccumulation(rng);
     return test::finish("test_gradcheck");
 }

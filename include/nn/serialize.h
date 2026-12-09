@@ -28,6 +28,14 @@ void write_i32(std::ostream& out, int32_t v);
 int32_t read_i32(std::istream& in);
 void write_string(std::ostream& out, const std::string& s);
 std::string read_string(std::istream& in);
+void write_u64(std::ostream& out, uint64_t v);
+uint64_t read_u64(std::istream& in);
+void write_f64(std::ostream& out, double v);
+double read_f64(std::istream& in);
+// Exact copy of a tensor's values in the build's own precision (float or
+// double); the element size is stored and checked on load.
+void write_tensor_exact(std::ostream& out, const Tensor& t);
+void read_tensor_exact(std::istream& in, Tensor& t);
 }  // namespace io
 
 struct CheckpointHeader {
