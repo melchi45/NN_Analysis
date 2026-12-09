@@ -504,7 +504,7 @@ sequenceDiagram
     autonumber
     participant App as gpt_train main
     participant DS as TextDataset
-    participant Opt as AdamW
+    participant Optim as AdamW
     participant M as MiniGPT
     participant Blk as TransformerBlock x L
     participant CE as SoftmaxCrossEntropy
@@ -512,8 +512,8 @@ sequenceDiagram
 
     App->>DS: sequence_batch(kTrain, B, T, rng)
     DS-->>App: x ids, y ids (B*T each)
-    App->>Opt: zero_grad()
-    Opt->>P: grad = 0 for every parameter
+    App->>Optim: zero_grad()
+    Optim->>P: grad = 0 for every parameter
     App->>M: forward(x, B, T)
     M->>M: wte + wpe embeddings
     loop for each block h0 .. h(L-1)
@@ -535,8 +535,8 @@ sequenceDiagram
     end
     M->>P: wte, wpe gradients
     App->>P: clip_grad_norm(params, 1.0)
-    App->>Opt: step()
-    Opt->>P: value -= lr * (m_hat / (sqrt(v_hat) + eps) + wd * value)
+    App->>Optim: step()
+    Optim->>P: value -= lr * (m_hat / (sqrt(v_hat) + eps) + wd * value)
 ```
 
 **How to read it.** Time runs downward. Solid arrows are calls, dashed arrows are return values, numbers give the order. The `loop` frames show the repeated calls over the blocks.
@@ -785,19 +785,19 @@ sequenceDiagram
     participant net as Generic_BackProp
     participant hid as BP_Hidden_Node
     participant out as BP_Output_Node
-    participant link as Epoch_BP_Link
+    participant lnk as Epoch_BP_Link
 
     tr->>+net: Epoch(n) at the start of each epoch
-    net->>+link: Epoch(n) for every link
-    link-->>-net: weight += accumulated / n + momentum * delta
+    net->>+lnk: Epoch(n) for every link
+    lnk-->>-net: weight += accumulated / n + momentum * delta
     net-->>-tr: done
     tr->>+net: Set_Value(pattern)
     net-->>-tr: input nodes hold the inputs
     tr->>+net: Run()
     loop every hidden and output node, in order
         net->>+hid: Run() = Feed_Forward_Node::Run
-        hid->>+link: Weighted_In_Value() per input link
-        link-->>-hid: input value * weight
+        hid->>+lnk: Weighted_In_Value() per input link
+        lnk-->>-hid: input value * weight
         hid->>hid: value = Transfer_Function(sum) = sigmoid
         hid-->>-net: done
     end
@@ -810,8 +810,8 @@ sequenceDiagram
         out->>out: error = Compute_Error() (virtual)
         Note right of out: output node: value(1-value)(target-value)<br/>hidden node: value(1-value) * sum Weighted_Out_Error
         loop every input link
-            out->>+link: Update_Weight(lr * error * In_Value())
-            link-->>-out: change added to the epoch accumulator
+            out->>+lnk: Update_Weight(lr * error * In_Value())
+            lnk-->>-out: change added to the epoch accumulator
         end
         out-->>-net: done
     end
