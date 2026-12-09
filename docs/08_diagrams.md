@@ -542,10 +542,10 @@ sequenceDiagram
 **How to read it.** Time runs downward. Solid arrows are calls, dashed arrows are return values, numbers give the order. The `loop` frames show the repeated calls over the blocks.
 
 - **Messages 1–4 (preparation).** A batch is sampled and all gradients are reset. Resetting is necessary because every `backward` *adds* to `Parameter::grad`.
-- **Forward (5–11).** `MiniGPT` embeds the tokens and calls the blocks in order. Each block keeps the inputs it will need for its backward pass (cached activations), which is why memory use grows with `B·T·C·L`.
-- **Loss (12–15).** The loss object computes the softmax once, keeps the probabilities, and its backward pass is just `(p − onehot)/N`. No exponentials need to be recomputed.
-- **Backward (16–21).** The blocks are visited in **reverse** order, and each one writes its parameter gradients into the shared `Parameters` while it hands the input gradient to the block below. The embeddings receive the final gradient last.
-- **Update (22–24).** Gradient clipping looks at *all* gradients together (a global norm), and then AdamW updates every parameter from its gradient and its moment estimates. Only this last message changes the model's weights.
+- **Forward (5–10).** `MiniGPT` embeds the tokens and calls the blocks in order. Each block keeps the inputs it will need for its backward pass (cached activations), which is why memory use grows with `B·T·C·L`.
+- **Loss (11–14).** The loss object computes the softmax once, keeps the probabilities, and its backward pass is just `(p − onehot)/N`. No exponentials need to be recomputed.
+- **Backward (15–20).** The blocks are visited in **reverse** order, and each one writes its parameter gradients into the shared `Parameters` while it hands the input gradient to the block below. The embeddings receive the final gradient last.
+- **Update (21–23).** Gradient clipping looks at *all* gradients together (a global norm), and then AdamW updates every parameter from its gradient and its moment estimates. Only this last message changes the model's weights.
 
 ---
 
