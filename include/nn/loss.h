@@ -21,4 +21,19 @@ private:
     int rows_ = 0;
 };
 
+// Softmax over the last dimension followed by negative log-likelihood of the
+// target class, averaged over rows. This is the loss of every language model:
+// logits [N, V] (V = vocabulary size), targets = N token ids.
+// Gradient: (softmax(logits) - onehot(target)) / N
+class SoftmaxCrossEntropy {
+public:
+    real forward(const Tensor& logits, const std::vector<int>& targets);
+    Tensor backward() const;
+    const Tensor& probs() const { return probs_; }
+
+private:
+    Tensor probs_;
+    std::vector<int> targets_;
+};
+
 }  // namespace nn

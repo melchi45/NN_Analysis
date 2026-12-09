@@ -74,11 +74,14 @@ int main(int argc, char** argv) {
     std::cout << "patterns " << ds.size() << ", inputs " << ds.n_in() << ", outputs " << ds.n_out()
               << "\n";
 
-    if (loss_name != "mse") {
+    if (loss_name != "mse" && loss_name != "ce") {
         std::cerr << "unknown --loss " << loss_name << "\n";
         return 2;
     }
-    auto net = make_mlp(sizes, args.str("act", "sigmoid"), "sigmoid", rng);
+    const bool use_ce = loss_name == "ce";
+    // MSE trains sigmoid outputs towards the one-hot targets (classic);
+    // cross-entropy works on raw logits and applies softmax inside the loss.
+    auto net = make_mlp(sizes, args.str("act", "sigmoid"), use_ce ? "none" : "sigmoid", rng);
     std::cout << "parameters " << net->num_parameters() << "\n";
 
     std::unique_ptr<Optimizer> opt;
@@ -86,12 +89,16 @@ int main(int argc, char** argv) {
         opt.reset(new SGD(net->parameters(), static_cast<real>(args.d("lr", 0.45)),
                           static_cast<real>(args.d("momentum", 0.9)),
                           static_cast<real>(args.d("weight-decay", 0.0))));
+    } else if (optim_name == "adamw") {
+        opt.reset(new AdamW(net->parameters(), static_cast<real>(args.d("lr", 0.01)), real(0.9),
+                            real(0.999), real(1e-8), static_cast<real>(args.d("weight-decay", 0.0))));
     } else {
         std::cerr << "unknown --optim " << optim_name << "\n";
         return 2;
     }
 
     MSELoss mse;
+    SoftmaxCrossEntropy ce;
     std::ofstream log(args.str("log", "mlp_log.csv"));
     log << "epoch,loss,accuracy\n";
     Tensor xb, yb;
@@ -106,8 +113,13 @@ int main(int argc, char** argv) {
             ds.gather(idx, b, e, xb, yb, lb);
             opt->zero_grad();
             Tensor out = net->forward(xb);
-            loss_sum += mse.forward(out, yb) * (e - b);
-            net->backward(mse.backward());
+            if (use_ce) {
+                loss_sum += ce.forward(out, lb) * (e - b);
+                net->backward(ce.backward());
+            } else {
+                loss_sum += mse.forward(out, yb) * (e - b);
+                net->backward(mse.backward());
+            }
             opt->step();
             for (int r = 0; r < out.rows(); ++r)
                 if (Argmax(out, r) == lb[static_cast<size_t>(r)]) ++correct;
