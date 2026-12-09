@@ -1,0 +1,83 @@
+# Static analysis with Coverity Scan (free for open-source projects).
+#
+# One-time setup (repository owner):
+#   1. Register the GitHub project at https://scan.coverity.com
+#   2. Add repository secrets (Settings > Secrets and variables > Actions):
+#        COVERITY_SCAN_TOKEN   project token from the Coverity Scan project settings
+#        COVERITY_SCAN_EMAIL   e-mail address that receives the analysis notification
+#   3. Optionally add the repository variable COVERITY_SCAN_PROJECT if the
+#      Coverity project name differs from "<owner>/<repo>".
+#
+# Coverity Scan limits the number of submitted builds per week, so this runs
+# weekly and on demand instead of on every push. Without the token secret the
+# job skips itself.
+
+name: Coverity Scan
+
+on:
+  schedule:
+    - cron: "0 3 * * 1"   # Mondays 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverity:
+    runs-on: ubuntu-latest
+    env:
+      COVERITY_TOKEN: ${{ secrets.COVERITY_SCAN_TOKEN }}
+      COVERITY_EMAIL: ${{ secrets.COVERITY_SCAN_EMAIL }}
+      COVERITY_PROJECT: ${{ vars.COVERITY_SCAN_PROJECT || github.repository }}
+    steps:
+      - name: Check configuration
+        id: cfg
+        run: |
+          if [ -z "$COVERITY_TOKEN" ] || [ -z "$COVERITY_EMAIL" ]; then
+            echo "COVERITY_SCAN_TOKEN / COVERITY_SCAN_EMAIL secrets are not set - skipping." >> "$GITHUB_STEP_SUMMARY"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.enabled == 'true'
+
+      - name: Download Coverity build tool
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          # URL-encoded POST (same as the documented `wget --post-data`)
+          curl -fsSL -o cov-analysis-linux64.tar.gz \
+            --data-urlencode "token=$COVERITY_TOKEN" \
+            --data-urlencode "project=$COVERITY_PROJECT" \
+            https://scan.coverity.com/download/cxx/linux64
+          mkdir cov-analysis
+          tar xzf cov-analysis-linux64.tar.gz --strip-components 1 -C cov-analysis
+
+      - name: Configure
+        if: steps.cfg.outputs.enabled == 'true'
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build under cov-build
+        if: steps.cfg.outputs.enabled == 'true'
+        run: ./cov-analysis/bin/cov-build --dir cov-int cmake --build build --parallel
+
+      - name: Submit to Coverity Scan
+        if: steps.cfg.outputs.enabled == 'true'
+        run: |
+          tar czf nn_analysis-cov.tgz cov-int
+          curl -fsS \
+            --form-string "token=$COVERITY_TOKEN" \
+            --form-string "email=$COVERITY_EMAIL" \
+            --form "file=@nn_analysis-cov.tgz" \
+            --form-string "version=${GITHUB_SHA}" \
+            --form-string "description=GitHub Actions build ${GITHUB_RUN_ID}" \
+            "https://scan.coverity.com/builds?project=$(printf '%s' "$COVERITY_PROJECT" | jq -sRr @uri)"
+
+      - name: Upload cov-build log
+        if: always() && steps.cfg.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverity-build-log
+          path: cov-int/build-log.txt
+          if-no-files-found: ignore

@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# An explicit `shell: bash` runs steps with `-eo pipefail`, so a failing
+# training command is not hidden by `| tee`.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1) Build + unit / gradient-check / short training tests on every platform
+  # ---------------------------------------------------------------------------
+  build-test:
+    name: build-test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-gcc
+            os: ubuntu-latest
+            cc: gcc
+            cxx: g++
+          - name: ubuntu-clang
+            os: ubuntu-latest
+            cc: clang
+            cxx: clang++
+          - name: windows-msvc
+            os: windows-latest
+          - name: macos-clang
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        shell: bash
+        run: |
+          if [ -n "${{ matrix.cxx }}" ]; then
+            export CC=${{ matrix.cc }} CXX=${{ matrix.cxx }}
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        working-directory: build
+        run: ctest -C Release --output-on-failure --timeout 900
+
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs-${{ matrix.name }}
+          path: |
+            build/tests/*.csv
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: ignore
+
+  # ---------------------------------------------------------------------------
+  # 2) Training run: every stage end to end, results kept as artifacts
+  # ---------------------------------------------------------------------------
+  train:
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN_BUILD_TESTS=OFF
+          cmake --build build --parallel
+
+      - name: Stage 1 - classic node/link network (iris)
+        run: ./build/bin/classic_train --seed 1 --max-epochs 5000 --target-acc 0.95 --print-every 1000
+               --save out_classic.net --log out_classic.csv | tee out_classic.txt
+
+      - name: Stage 2/3 - tensor MLP (iris, cross)
+        run: |
+          ./build/bin/mlp_train --epochs 300 --target-acc 0.95 --log out_mlp_mse.csv | tee out_mlp.txt
+          ./build/bin/mlp_train --layers 4,16,3 --act relu --loss ce --optim adamw --lr 0.01 \
+            --batch 16 --epochs 200 --standardize --target-acc 0.95 --log out_mlp_ce.csv | tee -a out_mlp.txt
+
+      - name: Stage 4 - character MLP language model
+        run: ./build/bin/charlm_train --steps 3000 --target-val-loss 2.2
+               --save charlm.ckpt --log out_charlm.csv | tee out_charlm.txt
+
+      - name: Stage 5 - mini GPT
+        run: ./build/bin/gpt_train --steps 1500 --target-val-loss 2.0
+               --save gpt.ckpt --log out_gpt.csv | tee out_gpt.txt
+
+      - name: Generate text from the checkpoints
+        run: |
+          ./build/bin/lm_generate --ckpt charlm.ckpt --prompt "The " --tokens 300 | tee out_generate.txt
+          ./build/bin/lm_generate --ckpt gpt.ckpt --prompt "Attention " --tokens 300 | tee -a out_generate.txt
+
+      - name: Summary
+        run: |
+          {
+            echo "## Training results"
+            for f in out_classic.txt out_mlp.txt out_charlm.txt out_gpt.txt; do
+              echo "### $f"; echo '```'; tail -n 12 "$f"; echo '```'
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload training artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-results
+          path: |
+            out_*
+            *.ckpt
+
+  # ---------------------------------------------------------------------------
+  # 3) Performance benchmark (hosted runners are noisy: recorded, not gated)
+  # ---------------------------------------------------------------------------
+  benchmark:
+    needs: build-test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN_BUILD_TESTS=OFF
+          cmake --build build --parallel
+
+      - name: Benchmark (all threads)
+        run: ./build/bin/nn_bench --json bench_mt.json | tee bench_mt.txt
+
+      - name: Benchmark (1 thread)
+        env:
+          OMP_NUM_THREADS: 1
+        run: ./build/bin/nn_bench --json bench_1t.json | tee bench_1t.txt
+
+      - name: Summary
+        run: |
+          {
+            echo "## Benchmark ($(nproc) cores)"
+            echo '### all threads'; echo '```'; cat bench_mt.txt; echo '```'
+            echo '### 1 thread';    echo '```'; cat bench_1t.txt; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark
+          path: bench_*
