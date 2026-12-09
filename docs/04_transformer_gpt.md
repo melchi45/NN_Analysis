@@ -1,6 +1,6 @@
 # 4. Transformer and mini GPT
 
-The character MLP of chapter 3 only sees a fixed window and uses different weights for each position. **Self-attention** looks at all earlier positions of the context and decides dynamically, based on the input, which of them matter. This chapter explains the equations and backward passes of `include/nn/layers/{layernorm,attention,transformer_block}.h` and `include/nn/models/minigpt.h`.
+The character MLP of chapter 3 only sees a fixed window and uses different weights for each position. **Self-attention** looks at all earlier positions of the context[^bahdanau][^vaswani][^patent_p1] and decides dynamically, based on the input, which of them matter. This chapter explains the equations and backward passes of `include/nn/layers/{layernorm,attention,transformer_block}.h` and `include/nn/models/minigpt.h`.
 
 ---
 
@@ -44,13 +44,13 @@ s_{t,s} = \frac{q_t \cdot k_s}{\sqrt{d_h}}, \qquad
 o_t = \sum_s \alpha_{t,s}\, v_s
 $$
 
-- Why divide by $\sqrt{d_h}$: with a large dimension $d_h$ the variance of the dot product grows proportionally to $d_h$, the softmax concentrates on one position (saturates) and the gradients vanish.
+- Why divide by $\sqrt{d_h}$[^vaswani]: with a large dimension $d_h$ the variance of the dot product grows proportionally to $d_h$, the softmax concentrates on one position (saturates) and the gradients vanish.
 - **Causal mask** $M_{t,s} = 0$ for $s\le t$ and $-\infty$ for $s>t$: the model cannot see future characters. The implementation simply never computes the terms with $s>t$ and leaves them at 0 (the `t2 <= t` loops in `attention.cpp`).
 
 Thanks to the causal mask, one sequence of length $T$ trains **T next-token predictions at the same time**, because the output at position $t$ depends only on $x_1..x_t$. `TestCausality` in `tests/test_lm.cpp` checks this: changing the token at position 5 must leave the outputs at positions 0–4 bit-identical.
 
 ### Multiple heads
-The $C$ dimensions are split into $H$ heads ($d_h = C/H$ each). Attention is computed independently $H$ times, the results are concatenated and mixed by `proj` (Linear(C,C)). Each head can learn a different relation (previous character, last space, start of a word, …).
+The $C$ dimensions are split into $H$ heads[^vaswani] ($d_h = C/H$ each). Attention is computed independently $H$ times, the results are concatenated and mixed by `proj` (Linear(C,C)). Each head can learn a different relation (previous character, last space, start of a word, …).
 
 ---
 
@@ -82,7 +82,7 @@ $$
 
 ## 4.4 LayerNorm
 
-Each position vector is normalized to mean 0 and variance 1, then scaled and shifted by learned parameters:
+Each position vector is normalized to mean 0 and variance 1[^layernorm], then scaled and shifted by learned parameters:
 
 $$
 \mu = \frac1C\sum_c x_c,\quad \sigma^2 = \frac1C\sum_c (x_c-\mu)^2,\quad
@@ -99,7 +99,7 @@ $$
 
 ($\overline{\cdot}$ is the mean over the $C$ dimensions.) The mean and the variance depend on every $x_c$, which produces the two mean-correction terms.
 
-LayerNorm keeps the magnitude of activations from exploding or vanishing in deep stacks. As in GPT-2, it is placed **before** each sub-layer (pre-LN): the residual path is never normalized, which makes deep networks train stably.
+LayerNorm keeps the magnitude of activations from exploding or vanishing in deep stacks. As in GPT-2, it is placed **before** each sub-layer (pre-LN)[^xiong][^gpt2]: the residual path is never normalized, which makes deep networks train stably.
 
 ---
 
@@ -109,7 +109,7 @@ $$
 x \leftarrow x + F(x) \quad\Longrightarrow\quad \frac{\partial L}{\partial x} = \frac{\partial L}{\partial x_{out}} + \frac{\partial L}{\partial F}\frac{\partial F}{\partial x}
 $$
 
-The gradient gets a "highway" straight down to the lower layers without passing through $F$, so it does not vanish in deep stacks. In `TransformerBlock::backward` this is nothing more than adding the upstream gradient to the result of the sub-layer's backward pass with `add_`.
+The gradient gets a "highway" straight down to the lower layers[^resnet] without passing through $F$, so it does not vanish in deep stacks. In `TransformerBlock::backward` this is nothing more than adding the upstream gradient to the result of the sub-layer's backward pass with `add_`.
 
 ---
 
@@ -119,7 +119,7 @@ $$
 \mathrm{GELU}(x) \approx \tfrac12 x\left(1+\tanh\!\left(\sqrt{2/\pi}\,(x + 0.044715x^3)\right)\right)
 $$
 
-Like ReLU, GELU passes positive values almost unchanged and pushes negative values toward 0, but it is smooth around 0, which gives more stable gradients. The tanh approximation is the one used by GPT-2.
+Like ReLU, GELU passes positive values almost unchanged and pushes negative values toward 0, but it is smooth around 0, which gives more stable gradients. The tanh approximation is the one used by GPT-2.[^gelu]
 
 ---
 
@@ -132,7 +132,7 @@ Like ReLU, GELU passes positive values almost unchanged and pushes negative valu
 | Biases, LayerNorm β | 0 |
 | LayerNorm γ | 1 |
 
-Each block adds to the residual stream twice ($2L$ additions in total). Scaling the output projections by $1/\sqrt{2L}$ keeps the variance of the initial activations independent of the number of layers.
+Each block adds to the residual stream twice ($2L$ additions in total). Scaling the output projections by $1/\sqrt{2L}$[^gpt2] keeps the variance of the initial activations independent of the number of layers.
 
 ---
 
@@ -150,7 +150,7 @@ Total: $VC + TC + L(12C^2+13C) + 2C + CV$ (lm_head has no bias).
 |---|---|---|---|---|---|
 | `gpt_train` default | 49 | 64 | 4 | 64 | 210,432 |
 | `nn_bench` | 64 | 64 | 4 | 128 | 817,920 |
-| GPT-2 small (reference) | 50,257 | 1,024 | 12 | 768 | ≈124 M (weight tying) |
+| GPT-2 small (reference) | 50,257 | 1,024 | 12 | 768 | ≈124 M (weight tying)[^gpt2][^presswolf] |
 
 (The first two rows are what the programs print, and they match the formula.)
 
@@ -194,4 +194,22 @@ The structure is the same as the classic training loop of chapter 1 (`Set_Value 
 | Positions | learned absolute position embeddings | absolute (GPT-2) / RoPE, … |
 | Post-training | none | instruction tuning, RLHF, … |
 
-**The training principle (next-token prediction + cross-entropy + back-propagation + AdamW) is the same.** The differences are about scale and efficiency.
+**The training principle (next-token prediction + cross-entropy + back-propagation + AdamW) is the same.**[^gpt1][^kaplan] The differences are about scale and efficiency.
+
+---
+
+### Footnotes
+
+Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
+
+[^bahdanau]: D. Bahdanau, K. Cho and Y. Bengio, "Neural machine translation by jointly learning to align and translate," *ICLR*, 2015. arXiv:1409.0473.
+[^vaswani]: A. Vaswani et al., "Attention is all you need," *NeurIPS*, 2017. arXiv:1706.03762.
+[^patent_p1]: US 10,452,978 B2, "Attention-based sequence transduction neural networks," Google LLC, priority 2017-05-23, granted 2019-10-22, status Active (patent P1 in chapter 9.5). Not legal advice.
+[^layernorm]: J. L. Ba, J. R. Kiros and G. E. Hinton, "Layer normalization," arXiv:1607.06450, 2016.
+[^xiong]: R. Xiong et al., "On layer normalization in the transformer architecture," *ICML*, 2020. arXiv:2002.04745 (pre-LN).
+[^gpt2]: A. Radford et al., "Language models are unsupervised multitask learners," OpenAI technical report, 2019 (GPT-2: pre-LN, residual projection initialization scaled by 1/√N of residual layers, model sizes).
+[^resnet]: K. He, X. Zhang, S. Ren and J. Sun, "Deep residual learning for image recognition," *CVPR*, 2016. arXiv:1512.03385.
+[^gelu]: D. Hendrycks and K. Gimpel, "Gaussian error linear units (GELUs)," arXiv:1606.08415, 2016.
+[^presswolf]: O. Press and L. Wolf, "Using the output embedding to improve language models," *EACL*, 2017. arXiv:1608.05859 (weight tying).
+[^gpt1]: A. Radford, K. Narasimhan, T. Salimans and I. Sutskever, "Improving language understanding by generative pre-training," OpenAI technical report, 2018.
+[^kaplan]: J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020 (training compute ≈ 6 × parameters × tokens).

@@ -45,7 +45,7 @@ $$
 $G^\top X$ collects the weight gradients $\delta_k a_j$ of chapter 1 for all $k, j$ and all samples at once. $GW$ collects the hidden-layer errors $\sum_k w_{kj}\delta_k$. **The equations are the same; only the unit of computation changed.**
 
 Implementation: `src/ops.cpp`
-- `linear_forward`: every row $n$ is independent, so the loop over rows is parallelized with OpenMP. The dot product uses 8 independent accumulators, so the compiler can vectorize it with SIMD without `-ffast-math`.
+- `linear_forward`: every row $n$ is independent, so the loop over rows is parallelized with OpenMP. The dot product uses 8 independent accumulators, so the compiler can vectorize it with SIMD without `-ffast-math`.[^ieee754]
 - `linear_backward`: $dX$ is parallelized over rows and $dW$ over output neurons $o$. Each thread writes only its own rows, so there are no race conditions.
 - Work below $N\cdot I\cdot O < 2^{15}$ is not parallelized, because opening a parallel region costs more than the computation (tiny networks such as iris).
 
@@ -68,7 +68,7 @@ class Layer : public Module {
 | weight update in `Learn()` | moved to `Optimizer::step()` |
 | `Epoch()` | training loop: `zero_grad()` → accumulate → `step()` |
 
-**Separating gradient computation from the weight update** is the most important design change. It lets the same layer be trained with SGD or AdamW, and it lets the gradients be checked against numerical differentiation.
+**Separating gradient computation from the weight update**[^llmc] is the most important design change. It lets the same layer be trained with SGD or AdamW, and it lets the gradients be checked against numerical differentiation.
 
 Implemented layers:
 
@@ -77,8 +77,8 @@ Implemented layers:
 | Linear | `layers/linear.h` | $XW^\top+b$ | section 2.2 |
 | Sigmoid | `layers/activations.h` | $\sigma(x)$ | $dy\cdot y(1-y)$ |
 | Tanh | 〃 | $\tanh x$ | $dy\cdot(1-y^2)$ |
-| ReLU | 〃 | $\max(0,x)$ | $dy\cdot[x>0]$ |
-| GELU | 〃 | $\tfrac12 x(1+\tanh(\sqrt{2/\pi}(x+0.044715x^3)))$ | analytic derivative |
+| ReLU[^relu] | 〃 | $\max(0,x)$ | $dy\cdot[x>0]$ |
+| GELU[^gelu] | 〃 | $\tfrac12 x(1+\tanh(\sqrt{2/\pi}(x+0.044715x^3)))$ | analytic derivative |
 | Sequential | `layers/sequential.h` | in order | in reverse order |
 | Embedding | `layers/embedding.h` | row lookup | accumulate into the used rows (chapter 3) |
 | LayerNorm | `layers/layernorm.h` | chapter 4 | chapter 4 |
@@ -108,13 +108,13 @@ Because the MSE loss is defined as $L=\frac{1}{2N}\sum (a-t)^2$, a batch size of
 
 ## 2.5 Portable random numbers
 
-Standard distributions such as `std::normal_distribution` are implementation-defined: with the same seed, MSVC and libstdc++ produce different initial weights. `nn::Rng` (`include/nn/random.h`) builds uniform and normal (Box–Muller) sampling and shuffling only on top of the output of `std::mt19937_64`, which the standard specifies bit for bit. As a result, **the same seed gives the same learning curve on Windows (MSVC) and Linux (g++)**. In chapter 6 the final iris loss is 0.0214841 with both compilers.
+Standard distributions such as `std::normal_distribution` are implementation-defined: with the same seed, MSVC and libstdc++ produce different initial weights. `nn::Rng` (`include/nn/random.h`) builds uniform and normal (Box–Muller) sampling and shuffling only on top of the output of `std::mt19937_64`, which the standard specifies bit for bit.[^mt][^boxmuller][^shuffle] As a result, **the same seed gives the same learning curve on Windows (MSVC) and Linux (g++)**. In chapter 6 the final iris loss is 0.0214841 with both compilers.
 
 ---
 
 ## 2.6 Gradient checking
 
-When back-propagation is written by hand, a single wrong sign tends to fail silently: the model still learns, just worse. `tests/test_gradcheck.cpp` compares the analytic gradient of every layer with central differences, element by element:
+When back-propagation is written by hand, a single wrong sign tends to fail silently: the model still learns, just worse. `tests/test_gradcheck.cpp` compares the analytic gradient of every layer with central differences, element by element:[^bengio2012]
 
 $$
 \frac{\partial L}{\partial \theta_i} \approx \frac{L(\theta_i + h) - L(\theta_i - h)}{2h}, \qquad h = 10^{-5}
@@ -133,6 +133,22 @@ Checked: Linear, Sigmoid, Tanh, ReLU, GELU, MLP, MSE, softmax CE, Embedding, Cha
 Putting `#pragma omp parallel for` before a loop splits its independent iterations across cores.
 
 - The CMake option is `NN_USE_OPENMP` (ON by default). If the compiler has no OpenMP, the project is built single-threaded automatically.
-- MSVC only supports OpenMP 2.0, so loop variables are always signed `int` and `collapse` is not used.
+- MSVC only supports OpenMP 2.0[^openmp], so loop variables are always signed `int` and `collapse` is not used.
 - Cygwin's libgomp has a very large delay per parallel region, so the default is OFF on Cygwin.
 - The number of threads is controlled with the environment variable `OMP_NUM_THREADS`.
+
+---
+
+### Footnotes
+
+Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
+
+[^ieee754]: IEEE Std 754-2019, *IEEE Standard for Floating-Point Arithmetic* (floating-point addition is not associative, so reordering a sum changes the result).
+[^mt]: M. Matsumoto and T. Nishimura, "Mersenne Twister," *ACM TOMACS* 8(1), 3–30, 1998; T. Nishimura, "Tables of 64-bit Mersenne twisters," *ACM TOMACS* 10(4), 348–357, 2000; `std::mt19937_64` is specified exactly by ISO/IEC 14882:2017.
+[^boxmuller]: G. E. P. Box and M. E. Muller, "A note on the generation of random normal deviates," *Annals of Mathematical Statistics* 29(2), 610–611, 1958.
+[^shuffle]: R. Durstenfeld, "Algorithm 235: Random permutation," *Communications of the ACM* 7(7), 420, 1964 (Fisher–Yates shuffle).
+[^bengio2012]: Y. Bengio, "Practical recommendations for gradient-based training of deep architectures," arXiv:1206.5533, 2012 (mini-batches, finite-difference gradient checking).
+[^openmp]: OpenMP Architecture Review Board, *OpenMP C and C++ Application Program Interface*, Version 2.0, March 2002.
+[^llmc]: A. Karpathy, *llm.c*, https://github.com/karpathy/llm.c (explicit forward/backward passes of GPT-2 in C; used as inspiration, no code copied).
+[^relu]: V. Nair and G. E. Hinton, "Rectified linear units improve restricted Boltzmann machines," *ICML*, 2010.
+[^gelu]: D. Hendrycks and K. Gimpel, "Gaussian error linear units (GELUs)," arXiv:1606.08415, 2016.

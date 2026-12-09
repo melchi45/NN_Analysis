@@ -4,7 +4,7 @@ Every number below was obtained by actually running the programs in this reposit
 
 - **Environment**: Windows 11, 20 logical cores. Compilers: g++ 14.4 (Cygwin, `-O3`, single thread) and MSVC 2022 (Visual Studio 17, `/O2`, OpenMP 2.0).
 - Unless stated otherwise, results are from the g++ single-thread build with `--seed 1`.
-- With the same seed, MSVC and g++ give the same results (deterministic RNG, section 2.5). For example, the final stage-2 iris loss is 0.0214841 with both compilers.
+- With the same seed, MSVC and g++ give the same results (deterministic RNG, section 2.5). For example, the final stage-2 iris loss is 0.0214841 with both compilers.[^iris]
 
 ---
 
@@ -31,7 +31,7 @@ Every number below was obtained by actually running the programs in this reposit
 ### Observations
 1. **Same equations, same result.** With the classic hyper-parameters, the stage-2 tensor MLP reaches the same accuracy (98%) as the classic network. The remaining difference is the convergence speed, which comes from the bias and from how accuracy is measured.
 2. **The original hyper-parameters (lr 0.45 + momentum 0.9) are meant for batch training.** Updating after every sample with the same values is unstable or diverges in both implementations. This is why the original MFC application used `Epoch_BP_Link`.
-3. **Input scale matters.** The cross coordinates lie roughly between 12 and 66, so the sigmoids saturate immediately. Without standardization the MLP reaches 42%, with it 99.5%. The classic network also lacks a bias node and cannot solve this data.
+3. **Input scale matters.**[^lecun98] The cross coordinates lie roughly between 12 and 66, so the sigmoids saturate immediately. Without standardization the MLP reaches 42%, with it 99.5%. The classic network also lacks a bias node and cannot solve this data.
 4. **Softmax CE + AdamW is faster and more stable.** On iris, the number of epochs to reach 95% drops from 34 to 16. It gives the best accuracy on every data set, and this combination is the default for the language models of stages 4 and 5.
 
 ---
@@ -72,7 +72,7 @@ The run took 8.6 seconds with g++ on a single thread.
 
 **Overfitting**: after step 1250 the training loss keeps falling (0.51 → 0.20) while the validation loss rises (1.90 → 2.13). The 63k parameters start to memorize the 8k-character text. That is why `charlm_train` keeps the weights with the lowest validation loss (early stopping, section 3.8).
 
-A validation loss of 1.898 is a perplexity of $e^{1.898}\approx 6.7$: from a uniform guess among 49 characters down to "one of about 6.7 candidates on average".
+A validation loss of 1.898 is a perplexity of $e^{1.898}\approx 6.7$[^shannon]: from a uniform guess among 49 characters down to "one of about 6.7 candidates on average".
 
 ### Samples and temperature (`lm_generate --prompt "A neuron " --seed 3`)
 
@@ -125,7 +125,7 @@ With a fixed 8-character context, the model learns the shape of words but has li
 - The advantage of attention (using a 64-character context with position-independent weights) shows up when there is enough data. At the same size, the small GPT performs about as well as the MLP.
 - With a larger text (for example the 1.1 MB tiny-shakespeare of section 5.5), overfitting should start much later and the advantage of the GPT should grow. **This was not run in this repository, so it is unverified.**
 
-This matches the scaling view that LLMs do not improve through architecture alone: **data and model size have to grow together**.
+This matches the scaling view that LLMs do not improve through architecture alone: **data and model size have to grow together**.[^kaplan][^chinchilla]
 
 ### Samples (`lm_generate --prompt "Attention " --top-k 10 --seed 7`)
 
@@ -157,7 +157,7 @@ At a validation loss around 1.9, the models learn frequent words (`the`, `large`
 - **On a single thread g++ is about 1.8–3× faster than MSVC.** The likely cause is a difference in auto-vectorization: g++ `-O3` vectorizes the 8-accumulator dot product with SIMD, while MSVC `/O2` targets SSE2 by default. Enabling `/arch:AVX2` for MSVC may help (not measured).
 - **Scaling to 20 threads gives only about 5×.** The matrices are small (a few hundred dimensions), so each thread gets little work. Memory bandwidth, OpenMP synchronization and the parts that remain single-threaded (LayerNorm parameter gradients, AdamW, embeddings) are the bottlenecks. Larger models scale better.
 - For reference, optimized BLAS libraries reach tens to over 100 GFLOP/s per core on modern CPUs. This implementation uses simple loops for readability; cache blocking, BLAS integration and GPUs are the next performance steps.
-- The stage-5 training throughput differs from the benchmark because the model sizes differ (C=64 vs. 128). The amount of computation is roughly $6 \times$ parameters $\times$ tokens.
+- The stage-5 training throughput differs from the benchmark because the model sizes differ (C=64 vs. 128). The amount of computation is roughly $6 \times$ parameters $\times$ tokens.[^kaplan]
 
 ---
 
@@ -194,3 +194,15 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | 3 | softmax CE, AdamW, gradient checks | converges 2× faster; 78 tensors pass the gradient check |
 | 4 | tokenization, embeddings, next-character prediction | val loss 3.89 → 1.90 (perplexity 49 → 6.7) |
 | 5 | self-attention, transformer, GPT | val loss 1.93; overfitting is the bottleneck on small data; 5× speed-up with 20 threads |
+
+---
+
+### Footnotes
+
+Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
+
+[^iris]: R. A. Fisher, "The use of multiple measurements in taxonomic problems," *Annals of Eugenics* 7(2), 179–188, 1936. Data set: Fisher, R. (1936). *Iris* [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76 (CC BY 4.0).
+[^lecun98]: Y. LeCun, L. Bottou, G. B. Orr and K.-R. Müller, "Efficient BackProp," in *Neural Networks: Tricks of the Trade*, LNCS 1524, Springer, 1998 (input standardization, 1/√fan-in weight scale).
+[^shannon]: C. E. Shannon, "Prediction and entropy of printed English," *Bell System Technical Journal* 30(1), 50–64, 1951.
+[^kaplan]: J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020 (training compute ≈ 6 × parameters × tokens).
+[^chinchilla]: J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022.

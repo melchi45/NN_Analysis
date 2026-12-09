@@ -59,6 +59,9 @@ The project builds on Windows (Visual Studio 2022), Linux (GCC/Clang) and macOS 
 | [docs/06_results.md](docs/06_results.md) | **measured results**: accuracy, learning curves, generated samples, gradient checks, performance benchmark |
 | [docs/07_ci.md](docs/07_ci.md) | GitHub Actions (build matrix, training, benchmark) and **how to set up Coverity Scan** |
 | [docs/08_diagrams.md](docs/08_diagrams.md) | **Mermaid diagrams** with explanations: architecture, class structure, model and transformer data flow, training and generation flows, sequence diagrams, call stacks |
+| [docs/09_references_ip.md](docs/09_references_ip.md) | **References, patents and IP**: papers behind every method, standards, related software, data-set provenance and licenses, relevant patents, licensing of this repository |
+
+Every chapter cites its sources in footnotes at the point where a method is introduced.
 
 ## Plan
 
@@ -134,6 +137,28 @@ The MFC dialog version is still available in the history before this branch (com
 
 ![original MFC application](ann.png)
 
+## Key references
+
+The methods are taken from the published literature. The most important sources are:
+
+| Topic | Reference |
+|---|---|
+| Back-propagation | Rumelhart, Hinton and Williams, "Learning representations by back-propagating errors," *Nature* 323, 1986 |
+| Neural language model | Bengio et al., "A neural probabilistic language model," *JMLR* 3, 2003 |
+| Adam / AdamW | Kingma and Ba, *ICLR* 2015 (arXiv:1412.6980); Loshchilov and Hutter, *ICLR* 2019 (arXiv:1711.05101) |
+| Transformer | Vaswani et al., "Attention is all you need," *NeurIPS* 2017 (arXiv:1706.03762) |
+| LayerNorm, residuals, GELU | Ba et al. 2016 (arXiv:1607.06450); He et al., *CVPR* 2016 (arXiv:1512.03385); Hendrycks and Gimpel 2016 (arXiv:1606.08415) |
+| GPT | Radford et al., OpenAI reports 2018 and 2019; Brown et al., *NeurIPS* 2020 (arXiv:2005.14165) |
+| Iris data | Fisher 1936; UCI Machine Learning Repository, https://doi.org/10.24432/C56C76 (CC BY 4.0) |
+
+The full list is in [docs/09_references_ip.md](docs/09_references_ip.md).
+
+## Intellectual property
+
+- **License**: the code is distributed under the **GNU GPL v3.0** ([LICENSE](LICENSE)). No third-party code is vendored. Data-set sources and licenses are listed in [chapter 9.4](docs/09_references_ip.md).
+- **Patents**: self-attention-based networks are covered by **US 10,452,978 B2** (Google LLC, active, anticipated expiration 2038-05-23). This repository implements such a network in stage 5. Dropout, which is only on the roadmap, is covered by **US 9,406,017 B2** (Google LLC / DNNresearch Inc, active, expires 2034-09-03). Details are in [chapter 9.5](docs/09_references_ip.md).
+- This information is a summary of public records and **not legal advice**. No freedom-to-operate analysis has been performed. Seek professional advice before commercial use.
+
 ## License
 
-See [LICENSE](LICENSE).
+GNU General Public License v3.0. See [LICENSE](LICENSE).

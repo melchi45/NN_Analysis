@@ -6,7 +6,7 @@ This chapter writes down, as equations, **what the starting point of the reposit
 
 ## 1.1 A single neuron: weighted sum and activation
 
-A neuron takes an input vector $x \in \mathbb{R}^n$ and computes
+A neuron takes an input vector $x \in \mathbb{R}^n$ and computes[^rosenblatt]
 
 $$
 z = \sum_{i=1}^{n} w_i x_i + b, \qquad a = f(z)
@@ -25,10 +25,10 @@ $$
 | $f(z)$ | `BP_Node::Transfer_Function()` = `1/(1+exp(-value))` |
 | $w_i$ | `value[WEIGHT]` of a `BP_Link` |
 
-> The classic `BackProp_Network` has no bias node (only the ADALINE network has a `Bias_Node`), so every decision boundary must pass through the origin. The tensor `Linear` layer includes a bias by default.
+> The classic `BackProp_Network` has no bias node (only the ADALINE network has a `Bias_Node`)[^widrow], so every decision boundary must pass through the origin. The tensor `Linear` layer includes a bias by default.
 
 ### What one neuron cannot do
-The decision boundary of one neuron, $w^\top x + b = 0$, is a hyperplane (a straight line in 2-D). Data such as `data/cross.dat`, where the two classes are mixed in an X shape, cannot be separated by one neuron. This is why hidden layers are needed.
+The decision boundary of one neuron, $w^\top x + b = 0$, is a hyperplane (a straight line in 2-D). Data such as `data/cross.dat`, where the two classes are mixed in an X shape, cannot be separated by one neuron. This is why hidden layers are needed.[^minsky][^cybenko]
 
 ---
 
@@ -74,7 +74,7 @@ $\eta$ is the learning rate (0.45 by default in the classic dialog).
 
 ## 1.5 Deriving back-propagation
 
-To apply the chain rule, define the **error signal** of each neuron, $\delta = \partial L / \partial z$.
+To apply the chain rule, define the **error signal** of each neuron[^werbos][^rumelhart], $\delta = \partial L / \partial z$.
 
 **Output layer** ($a_k = \sigma(z_k)$):
 
@@ -113,7 +113,7 @@ $$
 \Delta w_t = -\eta\, g_t + \mu\, \Delta w_{t-1}, \qquad w \leftarrow w + \Delta w_t
 $$
 
-$\mu$ is the momentum term (0.9 by default) and `value[DELTA]` holds $\Delta w_{t-1}$. Momentum damps oscillation in narrow, long valleys and speeds up progress along them. The tensor version `nn::SGD` uses exactly the same equation (`src/optim.cpp`).
+$\mu$ is the momentum term (0.9 by default) and `value[DELTA]` holds $\Delta w_{t-1}$. Momentum damps oscillation in narrow, long valleys[^polyak][^rumelhart] and speeds up progress along them. The tensor version `nn::SGD` uses exactly the same equation (`src/optim.cpp`).
 
 ---
 
@@ -125,7 +125,7 @@ $\mu$ is the momentum term (0.9 by default) and `value[DELTA]` holds $\Delta w_{
 | Epoch (batch) | `Epoch_BP_Link` | end of epoch, accumulated change / #patterns | `mlp_train --batch 0` (default, full batch) |
 | Mini-batch | – | average gradient of B patterns | `mlp_train --batch 16` |
 
-The original MFC application (`OScopeThread::Run`) used `Epoch_BP_Link`, so the defaults of `mlp_train` are also full batch, lr 0.45 and momentum 0.9. With the same hyper-parameters, online updates diverged (see chapter 6). An averaged mini-batch gradient keeps the meaning of the learning rate independent of the batch size and is the standard for LLM training.
+The original MFC application (`OScopeThread::Run`) used `Epoch_BP_Link`, so the defaults of `mlp_train` are also full batch, lr 0.45 and momentum 0.9. With the same hyper-parameters, online updates diverged (see chapter 6). An averaged mini-batch gradient keeps the meaning of the learning rate independent of the batch size and is the standard for LLM training.[^bengio2012]
 
 ---
 
@@ -147,3 +147,18 @@ The next chapter rewrites the same equations **in matrix form**.
 - `Pattern::Load()` only skipped `'\n'`, so a CRLF file read on Linux/macOS produced a garbage pattern at the end
 - `Base_Node` / `Base_Link` had no virtual destructor (undefined behaviour when deleting derived objects)
 - `Base.h` converted from CP949 to UTF-8; portability issues such as `#endif BASE` and missing `std::` fixed
+
+---
+
+### Footnotes
+
+Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
+
+[^rosenblatt]: F. Rosenblatt, "The perceptron: A probabilistic model for information storage and organization in the brain," *Psychological Review* 65(6), 386–408, 1958.
+[^widrow]: B. Widrow and M. E. Hoff, "Adaptive switching circuits," *IRE WESCON Convention Record*, Part 4, 96–104, 1960 (ADALINE, delta rule).
+[^minsky]: M. Minsky and S. Papert, *Perceptrons*, MIT Press, 1969 (limits of single-layer networks).
+[^cybenko]: G. Cybenko, "Approximation by superpositions of a sigmoidal function," *Mathematics of Control, Signals and Systems* 2, 303–314, 1989.
+[^werbos]: P. J. Werbos, *Beyond Regression*, PhD thesis, Harvard University, 1974.
+[^rumelhart]: D. E. Rumelhart, G. E. Hinton and R. J. Williams, "Learning representations by back-propagating errors," *Nature* 323, 533–536, 1986.
+[^polyak]: B. T. Polyak, "Some methods of speeding up the convergence of iteration methods," *USSR Computational Mathematics and Mathematical Physics* 4(5), 1–17, 1964.
+[^bengio2012]: Y. Bengio, "Practical recommendations for gradient-based training of deep architectures," arXiv:1206.5533, 2012 (mini-batches, finite-difference gradient checking).

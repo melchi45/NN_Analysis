@@ -16,7 +16,7 @@ $$
 p_i = \mathrm{softmax}(z)_i = \frac{e^{z_i}}{\sum_j e^{z_j}}
 $$
 
-The loss is the negative log-probability of the correct class $y$:
+The loss is the negative log-probability of the correct class $y$:[^bengio2003]
 
 $$
 L = -\log p_y
@@ -32,13 +32,13 @@ That is **"predicted probability minus one-hot target"**. The sigmoid + MSE grad
 
 For numerical stability, $\max_j z_j$ is subtracted before exponentiation (`ops::softmax_row`).
 
-**Baseline**: a model that knows nothing gives every character probability $1/V$, so its loss is $\ln V$ (for the sample text V=49 → 3.89). **Everything the loss drops below $\ln V$ is what the model has learned.** The exponential of the loss, $e^{L}$, is the perplexity: roughly "how many characters the model is choosing between on average".
+**Baseline**: a model that knows nothing gives every character probability $1/V$, so its loss is $\ln V$ (for the sample text V=49 → 3.89). **Everything the loss drops below $\ln V$ is what the model has learned.** The exponential of the loss, $e^{L}$, is the perplexity[^shannon]: roughly "how many characters the model is choosing between on average".
 
 ---
 
 ## 3.2 AdamW
 
-In a language model, gradient magnitudes differ a lot between parameters (for example, the embeddings of frequent and of rare characters). Adam tracks the first and second moments of each parameter's gradient and adapts the step size per parameter:
+In a language model, gradient magnitudes differ a lot between parameters (for example, the embeddings of frequent and of rare characters). Adam tracks the first and second moments[^adam] of each parameter's gradient and adapts the step size per parameter:
 
 $$
 \begin{aligned}
@@ -50,12 +50,12 @@ v_t &= \beta_2 v_{t-1} + (1-\beta_2) g_t^2 \\
 $$
 
 - Bias correction ($1-\beta^t$) compensates for the underestimate caused by initializing $m, v$ at 0.
-- **Decoupled weight decay** (the $\lambda\theta$ term, AdamW) pulls weights toward 0 independently of the gradient. It is applied only to matrices (2 or more dimensions), not to biases or LayerNorm parameters (`src/optim.cpp`).
-- GPT training uses $\beta_2=0.95$ and $\lambda=0.1$ (GPT-2/3 practice).
+- **Decoupled weight decay** (the $\lambda\theta$ term, AdamW)[^adamw] pulls weights toward 0 independently of the gradient. It is applied only to matrices (2 or more dimensions), not to biases or LayerNorm parameters (`src/optim.cpp`).
+- GPT training uses $\beta_2=0.95$ and $\lambda=0.1$ (GPT-2/3 practice).[^gpt3]
 
 ### Learning-rate schedule and gradient clipping
-- **Warmup + cosine decay** (`cosine_lr`): for the first few percent of the steps, the learning rate rises linearly from 0 to its maximum, because Adam's variance estimates are unreliable at the start. It then decays along a cosine curve to 10% of the maximum.
-- **Global norm clipping** (`clip_grad_norm`): if the L2 norm of all gradients exceeds 1.0, all gradients are scaled down proportionally. This prevents the occasional gradient spikes early in attention training.
+- **Warmup + cosine decay** (`cosine_lr`): for the first few percent of the steps, the learning rate rises linearly from 0 to its maximum, because Adam's variance estimates are unreliable at the start. It then decays along a cosine curve[^sgdr] to 10% of the maximum.
+- **Global norm clipping** (`clip_grad_norm`): if the L2 norm of all gradients exceeds 1.0, all gradients are scaled down proportionally. This prevents the occasional gradient spikes[^pascanu] early in attention training.
 
 ---
 
@@ -64,7 +64,7 @@ $$
 `CharTokenizer` in `include/nn/data/tokenizer.h`:
 
 1. Reads the file as UTF-8, normalizes CRLF to LF and strips a BOM, so Windows and Linux checkouts give the same tokens.
-2. Decodes UTF-8 into Unicode code points, so **one Korean syllable is also one token**.
+2. Decodes UTF-8 into Unicode code points[^rfc3629], so **one Korean syllable is also one token**.
 3. The sorted list of code points that occur is the vocabulary, and the index in it is the token ID.
 
 ```
@@ -72,7 +72,7 @@ $$
 ```
 (IDs follow the sort order; for example `\n` (U+000A) and the space (U+0020) have small code points and get the first IDs.)
 
-Real LLMs use sub-word tokenizers such as BPE (byte pair encoding). Sequences become 3–4× shorter than with characters, so the same context length covers more text. Character tokenization is simpler and has a small vocabulary, which makes it a good fit for learning.
+Real LLMs use sub-word tokenizers such as BPE (byte pair encoding).[^bpe] Sequences become 3–4× shorter than with characters, so the same context length covers more text. Character tokenization is simpler and has a small vocabulary, which makes it a good fit for learning.
 
 ---
 
@@ -115,7 +115,7 @@ previous n character ids ─ Embedding(V,D) ─▶ [B, n, D] ─ reshape ─▶ 
 ```
 
 - Defaults: n=8, D=24, H=256 → 63,177 parameters on the sample text (V=49)
-- Compared with the chapter 2 MLP, **only the embedding at the input and the V-way softmax at the output are new**.
+- Compared with the chapter 2 MLP, **only the embedding at the input and the V-way softmax at the output are new**.[^bengio2003]
 - The output weights are scaled by 0.1 at initialization, so the first predictions are close to uniform (loss ≈ ln V).
 
 **Limitation**: the context length $n$ is fixed and every input position has its own weights (`fc1` has a separate block of columns per position). What the model learns about "an e three characters back" is not shared with "an e five characters back", and the parameter count grows linearly with $n$. The attention in chapter 4 solves this.
@@ -136,8 +136,8 @@ repeat:
     prompt.append(next)
 ```
 
-- **Temperature** $\tau$: $\mathrm{softmax}(z/\tau)$. With $\tau<1$ the distribution gets sharper (safe but repetitive text); with $\tau>1$ it gets flatter (creative but more errors).
-- **Top-k**: sample only among the k most likely tokens, so unlikely odd characters do not slip in. `top_k=1` always picks the maximum (greedy decoding); a test checks that it is deterministic.
+- **Temperature** $\tau$[^temperature]: $\mathrm{softmax}(z/\tau)$. With $\tau<1$ the distribution gets sharper (safe but repetitive text); with $\tau>1$ it gets flatter (creative but more errors).
+- **Top-k**: sample only among the k most likely tokens[^topk][^holtzman], so unlikely odd characters do not slip in. `top_k=1` always picks the maximum (greedy decoding); a test checks that it is deterministic.
 
 ---
 
@@ -150,7 +150,7 @@ With little data (the sample text has about 9,300 characters) the model **memori
 | Early stopping (save at the lowest validation loss) | ✅ `charlm_train` and `gpt_train` save the best-validation checkpoint |
 | Weight decay | ✅ AdamW |
 | More data | the user passes a larger text with `--text` (chapter 5) |
-| Dropout | ❌ (future work) |
+| Dropout[^dropout] | ❌ (future work) |
 
 ---
 
@@ -167,3 +167,23 @@ u32 P,  P × (string name, u32 ndim, ndim × i32, float32[])   # parameters
 ```
 
 `lm_generate` looks at `model_type`, constructs the matching model and loads the weights. Any mismatch in a parameter name or shape is an error.
+
+---
+
+### Footnotes
+
+Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
+
+[^bengio2003]: Y. Bengio, R. Ducharme, P. Vincent and C. Jauvin, "A neural probabilistic language model," *JMLR* 3, 1137–1155, 2003.
+[^shannon]: C. E. Shannon, "Prediction and entropy of printed English," *Bell System Technical Journal* 30(1), 50–64, 1951.
+[^adam]: D. P. Kingma and J. Ba, "Adam: A method for stochastic optimization," *ICLR*, 2015. arXiv:1412.6980.
+[^adamw]: I. Loshchilov and F. Hutter, "Decoupled weight decay regularization," *ICLR*, 2019. arXiv:1711.05101.
+[^gpt3]: T. B. Brown et al., "Language models are few-shot learners," *NeurIPS*, 2020. arXiv:2005.14165 (Adam β₂ = 0.95, weight decay 0.1).
+[^sgdr]: I. Loshchilov and F. Hutter, "SGDR: Stochastic gradient descent with warm restarts," *ICLR*, 2017. arXiv:1608.03983 (cosine schedule).
+[^pascanu]: R. Pascanu, T. Mikolov and Y. Bengio, "On the difficulty of training recurrent neural networks," *ICML*, 2013. arXiv:1211.5063 (gradient-norm clipping).
+[^rfc3629]: F. Yergeau, "UTF-8, a transformation format of ISO 10646," RFC 3629, IETF, 2003.
+[^bpe]: R. Sennrich, B. Haddow and A. Birch, "Neural machine translation of rare words with subword units," *ACL*, 2016. arXiv:1508.07909.
+[^temperature]: G. Hinton, O. Vinyals and J. Dean, "Distilling the knowledge in a neural network," arXiv:1503.02531, 2015 (softmax temperature).
+[^topk]: A. Fan, M. Lewis and Y. Dauphin, "Hierarchical neural story generation," *ACL*, 2018. arXiv:1805.04833 (top-k sampling).
+[^holtzman]: A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751.
+[^dropout]: N. Srivastava et al., "Dropout: A simple way to prevent neural networks from overfitting," *JMLR* 15, 1929–1958, 2014. Dropout is also covered by US 9,406,017 B2 (patent P2 in chapter 9.5).

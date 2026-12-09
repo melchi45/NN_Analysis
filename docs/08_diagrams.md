@@ -1,6 +1,6 @@
 # 8. Diagrams: architecture, flows, sequences and call stacks
 
-This chapter shows the structure and the runtime behaviour of the project as [Mermaid](https://mermaid.js.org/) diagrams, which GitHub renders directly. Each diagram is followed by an explanation of what it shows and how to read it. Function and class names are the real ones from the source, so every box can be looked up in the code.
+This chapter shows the structure and the runtime behaviour of the project as [Mermaid](https://mermaid.js.org/) diagrams, which GitHub renders directly.[^mermaid] Each diagram is followed by an explanation of what it shows and how to read it. Function and class names are the real ones from the source, so every box can be looked up in the code.
 
 | # | Diagram | Type | Question it answers |
 |---|---|---|---|
@@ -45,7 +45,7 @@ flowchart LR
 - **Stage 1 → 2**: the *mathematics* stays the same (sigmoid, squared error, momentum), but instead of one object per neuron and per weight, a layer is a weight matrix and the forward pass is a matrix product. The test `mlp_iris_classic_settings` shows that the accuracy is the same.
 - **Stage 2 → 3**: the loss and the optimizer that every language model uses (softmax cross-entropy and AdamW) are added, together with gradient checks that prove that every hand-written backward pass is correct.
 - **Stage 3 → 4**: the input becomes text. A tokenizer maps characters to IDs and an embedding maps IDs to vectors. The model is still an MLP, but it now predicts the next character.
-- **Stage 4 → 5**: the fixed window of the MLP is replaced by causal self-attention inside transformer blocks. The result is a small GPT with the same architecture family as GPT-2.
+- **Stage 4 → 5**: the fixed window of the MLP is replaced by causal self-attention inside transformer blocks. The result is a small GPT with the same architecture family as GPT-2.[^gpt2][^patent_p1]
 
 ---
 
@@ -416,7 +416,7 @@ flowchart LR
 **How to read it.** `hs = C / H` is the size of one head. Shapes are shown as if the heads had their own axis; in the code they are column slices `h*hs .. (h+1)*hs` of the same `[B,T,3C]` buffer.
 
 1. **One projection, three roles.** A single `Linear(C, 3C)` produces the query, key and value vectors of every position. Splitting the 3C columns gives q, k and v; splitting each of them into H slices gives the heads.
-2. **Scores.** For each head, position `t` compares its query with the key of every position `s`. Dividing by `sqrt(hs)` keeps the scores in a range where softmax still has useful gradients.
+2. **Scores.** For each head[^vaswani], position `t` compares its query with the key of every position `s`. Dividing by `sqrt(hs)` keeps the scores in a range where softmax still has useful gradients.
 3. **Causal mask.** Scores for `s > t` (the future) are never computed and their attention weight stays 0. This one rule lets the model train on all T positions in parallel without cheating, and `TestCausality` verifies it bit for bit.
 4. **Softmax and weighted sum.** Each row of `att` is a probability distribution over the visible positions. The output of position `t` is the corresponding mix of value vectors: information is *copied* from the positions that matter.
 5. **Merge.** The heads are concatenated back to C columns and mixed by `proj`. The attention weights of the last forward pass can be inspected with `CausalSelfAttention::attention()`.
@@ -818,9 +818,21 @@ sequenceDiagram
     net-->>-tr: pattern learned
 ```
 
-**How to read it.** This is one iteration of the inner loop of `Train()` in `apps/classic_train.cpp` (formerly `OScopeThread::Run()` in the MFC application), with the `Epoch_BP_Link` variant that the original application used.
+**How to read it.** This is one iteration of the inner loop of `Train()` in `apps/classic_train.cpp` (formerly `OScopeThread::Run()` in the MFC application), with the `Epoch_BP_Link` variant that the original application used.[^rumelhart]
 
 - **Granularity.** Every call operates on **one node** or **one link**. For the 4-5-3 iris network, one pattern means 8 node `Run()` calls, 35 link reads, 8 `Learn()` calls and 35 `Update_Weight()` calls, each through virtual dispatch and linked-list traversal. Compare 8.13, where one call to `linear_forward` handles a whole layer for a whole batch.
 - **Virtual dispatch implements the two δ formulas.** `BP_Hidden_Node` inherits `Learn()` from `BP_Output_Node` and only overrides `Compute_Error()`. The same `Learn()` therefore applies the output formula `(t−a)a(1−a)` or the hidden formula `a(1−a)·Σ w·δ`, depending on the node's class (chapter 1.5).
 - **Order matters.** `Learn()` walks the nodes from the last to the first hidden node. Each hidden node reads the errors of the nodes above it (`Weighted_Out_Error`), which must already have been computed. This hand-written reverse order is exactly what `Sequential::backward` and `MiniGPT::backward` do with reverse iterators.
 - **Epoch accumulation.** With `Epoch_BP_Link`, `Update_Weight` only *accumulates* the change. The weights change once per epoch, in `Epoch(n)`, using the average change plus momentum. This is the full-batch gradient descent that `mlp_train` reproduces with `--batch 0`.
+
+---
+
+### Footnotes
+
+Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
+
+[^mermaid]: Mermaid (MIT License), https://mermaid.js.org; GitHub renders `mermaid` code blocks in Markdown.
+[^gpt2]: A. Radford et al., "Language models are unsupervised multitask learners," OpenAI technical report, 2019 (GPT-2: pre-LN, residual projection initialization scaled by 1/√N of residual layers, model sizes).
+[^patent_p1]: US 10,452,978 B2, "Attention-based sequence transduction neural networks," Google LLC, priority 2017-05-23, granted 2019-10-22, status Active (patent P1 in chapter 9.5). Not legal advice.
+[^vaswani]: A. Vaswani et al., "Attention is all you need," *NeurIPS*, 2017. arXiv:1706.03762.
+[^rumelhart]: D. E. Rumelhart, G. E. Hinton and R. J. Williams, "Learning representations by back-propagating errors," *Nature* 323, 533–536, 1986.

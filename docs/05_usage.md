@@ -154,12 +154,12 @@ Both CRLF and LF line endings are accepted. Outputs are one-hot; the position of
 
 | File | Patterns | Inputs | Outputs | Suggested `--layers` |
 |---|---|---|---|---|
-| iris.dat | 150 | 4 | 3 | 4,5,3 |
+| iris.dat[^iris] | 150 | 4 | 3 | 4,5,3 |
 | twoclass.dat | 242 | 4 | 2 | 4,5,2 |
 | cross.dat | 200 | 2 | 2 | 2,10,2 / 2,16,16,2 |
 
 ### Text files
-Any UTF-8 text works (Korean included). The last 10% is used for validation. To train on a larger public text, download for example tiny-shakespeare (about 1.1 MB, public domain) and pass it with `--text`:
+Any UTF-8 text works (Korean included). The last 10% is used for validation. To train on a larger public text, download for example tiny-shakespeare (about 1.1 MB, public domain)[^charrnn] and pass it with `--text`:
 
 ```bash
 curl -L -o data/tinyshakespeare.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
@@ -167,3 +167,12 @@ curl -L -o data/tinyshakespeare.txt https://raw.githubusercontent.com/karpathy/c
     --batch 32 --steps 5000 --eval-every 250
 ```
 (This data is not included in the repository. Larger data reduces overfitting and improves the generated text.)
+
+---
+
+### Footnotes
+
+Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
+
+[^charrnn]: A. Karpathy, *char-rnn* (MIT License), https://github.com/karpathy/char-rnn. The text is the works of William Shakespeare (public domain).
+[^iris]: R. A. Fisher, "The use of multiple measurements in taxonomic problems," *Annals of Eugenics* 7(2), 179–188, 1936. Data set: Fisher, R. (1936). *Iris* [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76 (CC BY 4.0).
