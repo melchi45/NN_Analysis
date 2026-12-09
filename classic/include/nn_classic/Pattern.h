@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <fstream>	// std::ifstream, std::ofstream
 #include <stdarg.h>
+#include <iomanip>
+#include <iostream>
 
 #ifndef PATTERN
 #define PATTERN
@@ -48,6 +50,7 @@ public:
 
 Pattern::Pattern(int in, int out)
 {
+	id = 0;
 	in_size = in;
 	out_size = out;
 	in_set = new double[in_size];
@@ -95,8 +98,7 @@ Pattern::Pattern(int in, int out, int data_id,
 	out_set = new double[out_size];
 
 	id = data_id;
-	
-	in_set = new double[in_size];
+
 	for(int i=0; i < in_size; i++)
 	{
 		in_set[i] = in_array[i];
@@ -179,16 +181,10 @@ void Pattern::Load(std::ifstream &infile)
 		infile >> out_set[i];
 	}
 
-	char ch;
-	ch = infile.peek();
-
-	while(ch == '\n' || ch == EOF)
-	{
-		ch=infile.get();
-		if(ch == EOF)
-			break;
-		ch=infile.peek();
-	}
+	// Skip trailing whitespace (CR, LF, tabs) so both CRLF and LF files work.
+	// (The old loop only skipped '\n' and left a '\r' behind on Linux/macOS.)
+	if(infile.good())
+		infile >> std::ws;
 };
 
 void Pattern::Print(void)

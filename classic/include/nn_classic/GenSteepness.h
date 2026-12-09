@@ -48,7 +48,7 @@ template<class INPUT_NODE, class HIDDEN_NODE, class OUTPUT_NODE, class LINK>
 	Generic_Steepness(char filename[]) : 
 		Steepness_Network()
 {
-	ifstream infile(filename);
+	std::ifstream infile(filename);
 	Load(infile);
 	infile.close();
 };

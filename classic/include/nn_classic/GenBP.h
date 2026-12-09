@@ -39,7 +39,7 @@ template<class INPUT_NODE, class HIDDEN_NODE, class OUTPUT_NODE, class LINK>
 	Generic_BackProp(char filename[]) : 
 		BackProp_Network()
 {
-	ifstream infile(filename);
+	std::ifstream infile(filename);
 	Load(infile);
 	infile.close();
 };

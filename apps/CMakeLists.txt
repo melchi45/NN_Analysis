@@ -1,0 +1,2 @@
+add_executable(classic_train classic_train.cpp)
+target_link_libraries(classic_train PRIVATE nn_classic)

@@ -40,7 +40,7 @@ protected:
 
 public:
 	Base_Link( int size=1);	// Constructor
-	~Base_Link(void);		// Destructor
+	virtual ~Base_Link(void);	// Destructor
 
 	virtual void Save( std::ofstream &outfile );		// Save to Outfile
 	virtual void Load( std::ifstream &infile );		// Load to Infile
@@ -126,10 +126,8 @@ void Base_Link::Save( std::ofstream &outfile)
 {
 	outfile << id << std::endl;
 	outfile << value_size;		// Store value set
-
-	if(value)
-		delete []value;
-	value = new double[value_size];
+	// (fixed: the value set used to be freed and re-allocated here,
+	//  so uninitialized memory was written instead of the weights)
 	for(int i=0; i<value_size; i++)
 		outfile << " " << std::setprecision(18) << value[i];
 
@@ -221,7 +219,7 @@ protected:
 
 public:
 	Base_Node(int v_size=1, int e_size=1);	// Constructor
-	~Base_Node(void);						// Destructor
+	virtual ~Base_Node(void);				// Destructor
 
 	LList *In_Links(void);
 	LList *Out_Links(void);
@@ -533,7 +531,7 @@ double Base_Link::Weighted_Out_Error(int mode)
 class Feed_Forward_Node : public Base_Node  
 {
 protected:
-	virtual double Transfer_Function(double value); // Transfer_Function(Activatve Funztion)À» À§ÇÑ °¡»óÇÔ¼ö
+	virtual double Transfer_Function(double value); // Transfer_Function(Activatve Funztion)ì„ ìœ„í•œ ê°€ìƒí•¨ìˆ˜
 public:
 	Feed_Forward_Node(int v_size = 1, int e_size = 1);	// Constructor
 	virtual void Run(int mode =0);
@@ -860,4 +858,4 @@ void LList::Prev(void)
 		curr = curr->prev;
 }
 
-#endif BASE
+#endif // BASE
