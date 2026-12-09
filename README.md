@@ -1,64 +1,139 @@
-# NN_Analysis — 단순 MLP에서 LLM(GPT) 학습까지
+# NN_Analysis: from a simple MLP to training an LLM (GPT)
 
 [![CI](https://github.com/melchi45/NN_Analysis/actions/workflows/ci.yml/badge.svg)](https://github.com/melchi45/NN_Analysis/actions/workflows/ci.yml)
 [![Coverity Scan](https://github.com/melchi45/NN_Analysis/actions/workflows/coverity.yml/badge.svg)](https://github.com/melchi45/NN_Analysis/actions/workflows/coverity.yml)
 
-원래 이 저장소는 노드·링크 객체로 역전파 신경망을 구현한 Windows MFC 테스트 앱이었습니다. 이 버전은 MFC를 제거하고 **CMake 기반의 이식 가능한 C++17 프로젝트**로 바꿨습니다. 그리고 같은 역전파 원리를 **다섯 단계에 걸쳐 확장해 문자 단위 GPT 언어 모델을 학습**합니다. 외부 라이브러리는 쓰지 않습니다.
+This repository started as a Windows MFC test application that implemented a back-propagation network with node and link objects. This version removes MFC and turns it into a **portable C++17 project built with CMake**. It then extends the same back-propagation principle **in five stages until it trains a character-level GPT language model**. No external libraries are used.
+
+## Abstract
+
+Large language models are trained with the same three ingredients as a textbook multi-layer perceptron: a forward pass, a loss, and back-propagation of its gradient. This project makes that continuity concrete. It starts from an existing C++ back-propagation network in which every neuron and every weight is a separate object. It then evolves that code step by step into a decoder-only transformer (a "mini GPT") that learns to write text one character at a time.
+
+Each step adds exactly one idea:
+
+1. the same equations as matrix operations,
+2. the loss and optimizer used for language models,
+3. tokens and embeddings,
+4. causal self-attention.
+
+Every step is verified before the next one builds on it. The verification uses finite-difference gradient checks of every layer, training regression tests, and results that are bit-identical across compilers and thread counts.
+
+The implementation is dependency-free C++17 and runs on Windows, Linux and macOS. It is meant to be read, so the code favours explicit forward and backward passes over automatic differentiation. Each derivation is written out in the documentation next to the code that implements it.
+
+The measured results show that the original network and its tensor rewrite reach the same accuracy (98% on iris). The character MLP reduces the validation loss from 3.89 (uniform guess) to 1.90. The mini GPT reaches 1.93 on the small bundled text. That last result also illustrates that, without more data, a better architecture alone does not help: overfitting becomes the bottleneck.
 
 ```
-1단계 classic     노드·링크 객체 MLP (원래 코드, CLI로 구동)            iris 98%
-2단계 tensor MLP  같은 수식을 행렬(텐서) 연산으로                       iris 98%, 같은 결과를 MSVC/GCC에서 재현
-3단계 CE + AdamW  언어 모델에 필요한 손실·옵티마이저 + 기울기 검증        iris 98.7%, cross 99.5%
-4단계 Char MLP LM 임베딩 + 다음 글자 예측 (Bengio 2003)                 val loss 1.90 (ln V = 3.89)
-5단계 Mini GPT    셀프 어텐션 + Transformer 블록 (GPT-2 구조)            val loss 1.93, MSVC/GCC 동일 재현
+Stage 1 classic     node/link object MLP (original code, driven from a CLI)    iris 98%
+Stage 2 tensor MLP  the same equations as matrix (tensor) operations          iris 98%, same result on MSVC and GCC
+Stage 3 CE + AdamW  loss and optimizer needed for LMs + gradient checks       iris 98.7%, cross 99.5%
+Stage 4 char MLP LM embeddings + next-character prediction (Bengio 2003)      val loss 1.90 (ln V = 3.89)
+Stage 5 mini GPT    self-attention + transformer blocks (GPT-2 architecture)  val loss 1.93, identical on MSVC/GCC
 ```
 
-## 빠른 시작
+## Quick start
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
-ctest --test-dir build --output-on-failure     # Windows(Visual Studio): -C Release 추가
+ctest --test-dir build --output-on-failure     # Windows (Visual Studio): add -C Release
 
-./build/bin/classic_train                      # 1단계: 원래 신경망으로 iris 학습
+./build/bin/classic_train                      # stage 1: train iris with the original network
 ./build/bin/mlp_train --loss ce --optim adamw --layers 4,16,3 --act relu --batch 16 --lr 0.01 --standardize
-./build/bin/charlm_train                       # 4단계: 문자 MLP 언어 모델
-./build/bin/gpt_train                          # 5단계: Mini GPT 학습 + 텍스트 생성
+./build/bin/charlm_train                       # stage 4: character MLP language model
+./build/bin/gpt_train                          # stage 5: train the mini GPT and generate text
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompt "Attention " --tokens 300
-./build/bin/nn_bench                           # 성능 측정
+./build/bin/nn_bench                           # performance benchmark
 ```
 
-Windows(Visual Studio 2022), Linux(GCC/Clang), macOS(AppleClang)에서 빌드됩니다. OpenMP가 있으면 자동으로 멀티코어를 사용합니다.
+The project builds on Windows (Visual Studio 2022), Linux (GCC/Clang) and macOS (AppleClang). When OpenMP is available, multiple cores are used automatically.
 
-## 문서
+## Documentation
 
-| 문서 | 내용 |
+| Document | Contents |
 |---|---|
-| [docs/01_mlp_backprop.md](docs/01_mlp_backprop.md) | 뉴런, MLP, 손실, 경사 하강, **역전파 유도**, 모멘텀. classic 코드와의 대응. classic 구조의 한계와 수정한 버그 |
-| [docs/02_tensor_mlp.md](docs/02_tensor_mlp.md) | 텐서 설계, Linear의 행렬 미분, Module/Layer, 결정적 난수, **기울기 검증**, OpenMP |
-| [docs/03_language_model.md](docs/03_language_model.md) | Softmax-CE 유도, AdamW·스케줄·클리핑, 토큰화, **임베딩**, 다음 토큰 예측, 문자 MLP LM, 샘플링, 과적합, 체크포인트 |
-| [docs/04_transformer_gpt.md](docs/04_transformer_gpt.md) | **셀프 어텐션과 역전파**, 인과 마스크, 멀티헤드, LayerNorm 미분, 잔차, GELU, 초기화, 파라미터 수, 실제 LLM과의 차이 |
-| [docs/05_usage.md](docs/05_usage.md) | 빌드(OS별), 디렉터리 구조, 모든 프로그램의 옵션과 예제, 데이터 형식 |
-| [docs/06_results.md](docs/06_results.md) | **실측 결과**: 정확도, 학습 곡선, 생성 샘플, 기울기 검증, 성능 벤치마크 |
-| [docs/07_ci.md](docs/07_ci.md) | GitHub Actions(빌드 매트릭스, 학습, 벤치마크), **Coverity Scan 설정 방법** |
+| [docs/01_mlp_backprop.md](docs/01_mlp_backprop.md) | neuron, MLP, loss, gradient descent, **derivation of back-propagation**, momentum; mapping to the classic code; limits of the classic design and the bugs that were fixed |
+| [docs/02_tensor_mlp.md](docs/02_tensor_mlp.md) | tensor design, matrix derivatives of Linear, Module/Layer, deterministic RNG, **gradient checking**, OpenMP |
+| [docs/03_language_model.md](docs/03_language_model.md) | softmax CE derivation, AdamW, schedule and clipping, tokenization, **embeddings**, next-token prediction, character MLP LM, sampling, overfitting, checkpoints |
+| [docs/04_transformer_gpt.md](docs/04_transformer_gpt.md) | **self-attention and its backward pass**, causal mask, multiple heads, LayerNorm derivative, residuals, GELU, initialization, parameter count, differences from real LLMs |
+| [docs/05_usage.md](docs/05_usage.md) | building on each OS, directory layout, options and examples of every program, data formats |
+| [docs/06_results.md](docs/06_results.md) | **measured results**: accuracy, learning curves, generated samples, gradient checks, performance benchmark |
+| [docs/07_ci.md](docs/07_ci.md) | GitHub Actions (build matrix, training, benchmark) and **how to set up Coverity Scan** |
+| [docs/08_diagrams.md](docs/08_diagrams.md) | **Mermaid diagrams** with explanations: architecture, class structure, model and transformer data flow, training and generation flows, sequence diagrams, call stacks |
 
-## 구조
+## Plan
+
+The work follows five stages. Every stage is a separate commit that builds and passes its tests on its own.
+
+| Stage | Goal | Key deliverables | Exit criterion (automated test) |
+|---|---|---|---|
+| 1. Portability | Remove MFC; keep the original network working | CMake build, `classic_train` CLI, classic bug fixes | `classic_iris`: ≥ 95% on iris |
+| 2. Tensors | Re-express the network as matrix operations | `Tensor`, `Module/Layer`, `Linear`, activations, MSE, SGD+momentum, `mlp_train` | `mlp_iris_classic_settings`: same accuracy with the original hyper-parameters |
+| 3. LM training tools | Add what language models need for training | softmax cross-entropy, AdamW, clipping, cosine schedule, double-precision gradient checks | `test_gradcheck`, `mlp_*_ce_adamw` |
+| 4. Language model | Learn from text | UTF-8 tokenizer, `Embedding`, `TextDataset`, `CharMLP`, checkpoints, sampling | `charlm_sample_text`: val loss < 2.3 (ln V = 3.89) |
+| 5. Transformer | Replace the fixed window with attention | `LayerNorm`, `CausalSelfAttention`, `TransformerBlock`, `MiniGPT`, `nn_bench` | `gpt_sample_text`, causality test, GPT gradient check |
+| Cross-cutting | Make it trustworthy and repeatable | docs, GitHub Actions on 4 platforms, training and benchmark jobs, Coverity Scan | CI green on every push |
+
+Design principles:
+- **Explicit math over magic.** Every layer has a hand-written `backward()` that matches a derivation in `docs/`, and every one is gradient-checked.
+- **One idea per stage.** The diff from one stage to the next is small enough to read.
+- **Reproducible everywhere.** Portable RNG, little-endian checkpoints and race-free parallel loops give identical results across compilers, operating systems and thread counts.
+- **No dependencies.** C++17 and the standard library only; OpenMP is optional.
+
+## Roadmap / TODO
+
+Done:
+- [x] Remove MFC, build with CMake on Windows, Linux and macOS
+- [x] Fix the classic code (`Save` writing uninitialized memory, `Pattern` leak, CRLF loading, virtual destructors)
+- [x] Tensor library with explicit forward/backward and gradient checks
+- [x] Softmax cross-entropy, AdamW, gradient clipping, cosine learning-rate schedule
+- [x] Character tokenizer, embeddings, character MLP language model
+- [x] Causal self-attention, transformer blocks, mini GPT, sampling with temperature/top-k
+- [x] Portable checkpoints, early stopping on validation loss
+- [x] OpenMP kernels, benchmark program
+- [x] GitHub Actions (build matrix, training, benchmark) and Coverity Scan workflow
+- [x] Documentation with derivations, measured results and diagrams
+
+Next (models and training):
+- [ ] Train on a larger public-domain corpus (e.g. tiny-shakespeare) and document the results
+- [ ] Dropout (attention and residual) to reduce overfitting on small data
+- [ ] Byte-pair encoding (BPE) tokenizer as an alternative to characters
+- [ ] Weight tying between `wte` and `lm_head`
+- [ ] KV cache for O(T) generation per token
+- [ ] Save optimizer state in checkpoints to resume training
+- [ ] Gradient accumulation for larger effective batch sizes
+- [ ] Rotary position embeddings (RoPE) as an alternative to learned positions
+
+Next (performance):
+- [ ] Cache-blocked matrix multiplication; optional BLAS backend
+- [ ] Enable `/arch:AVX2` for MSVC and measure (single-thread MSVC is currently slower than GCC)
+- [ ] Parallelize the remaining single-threaded parts (AdamW, LayerNorm parameter gradients, embedding backward)
+- [ ] Mixed precision (bf16/fp16) storage
+- [ ] Optional CUDA backend for the kernels in `ops`
+
+Next (tooling and quality):
+- [ ] Port the unused classic `Steepness.h` / `GenSteepness.h` (old VC6-style code, currently not compiled)
+- [ ] Register the project on Coverity Scan and add the `COVERITY_SCAN_TOKEN` / `COVERITY_SCAN_EMAIL` secrets
+- [ ] Track benchmark results over time (e.g. github-action-benchmark) on a dedicated runner
+- [ ] Attention-map export and visualization
+- [ ] Sanitizer (ASan/UBSan) build in CI
+
+## Layout
 
 ```
-classic/include/nn_classic/  1단계: 원래 노드·링크 신경망 (헤더 전용)
-include/nn/, src/            2~5단계: 텐서 라이브러리 (tensor, layers, data, models, optim, loss)
+classic/include/nn_classic/  stage 1: the original node/link network (header-only)
+include/nn/, src/            stages 2–5: tensor library (tensor, layers, data, models, optim, loss)
 apps/                        classic_train, mlp_train, charlm_train, gpt_train, lm_generate, nn_bench
-tests/                       단위 테스트, 기울기 검증, 학습 회귀 테스트 (ctest)
+tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
 .github/workflows/           ci.yml, coverity.yml
 ```
 
-## 원래 버전
+## Original version
 
-MFC 다이얼로그 버전은 이 브랜치 이전의 커밋(`17946a7`)에 그대로 남아 있습니다. 화면 예시: `ann.png`
+The MFC dialog version is still available in the history before this branch (commit `17946a7`). Screenshot: `ann.png`
 
 ![original MFC application](ann.png)
 
-## 라이선스
+## License
 
-[LICENSE](LICENSE) 참조.
+See [LICENSE](LICENSE).

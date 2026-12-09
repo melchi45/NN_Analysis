@@ -1,0 +1,826 @@
+# 8. Diagrams: architecture, flows, sequences and call stacks
+
+This chapter shows the structure and the runtime behaviour of the project as [Mermaid](https://mermaid.js.org/) diagrams, which GitHub renders directly. Each diagram is followed by an explanation of what it shows and how to read it. Function and class names are the real ones from the source, so every box can be looked up in the code.
+
+| # | Diagram | Type | Question it answers |
+|---|---|---|---|
+| 8.1 | Stage evolution | flowchart | How did the project grow from the MFC app to a GPT? |
+| 8.2 | Component architecture | flowchart | Which modules exist and who depends on whom? |
+| 8.3 | Class architecture | class diagram | How are layers, models and optimizers related? |
+| 8.4 | Classic vs. tensor representation | flowchart | What does "node/link objects → tensors" mean concretely? |
+| 8.5 | Mini GPT model architecture | flowchart | What happens to a batch of token IDs, with tensor shapes? |
+| 8.6 | Transformer block internals | flowchart | How do LayerNorm, attention, the MLP and the residuals connect, forward and backward? |
+| 8.7 | Causal self-attention data flow | flowchart | How are Q, K, V, the mask and the heads combined? |
+| 8.8 | Training loop | flowchart | What does `gpt_train` do every step, including evaluation and early stopping? |
+| 8.9 | Text generation | flowchart | How does sampling turn a model into a text writer? |
+| 8.10 | One training step | sequence | Which objects talk to each other during one optimizer step? |
+| 8.11 | Checkpoint save and load | sequence | How is a model written to disk and rebuilt by `lm_generate`? |
+| 8.12 | CI pipeline | sequence | What happens on GitHub after a push? |
+| 8.13 | Forward call stack | call stack | What is on the stack while the GPT computes logits? |
+| 8.14 | Backward call stack | call stack | In which order are the gradients computed? |
+| 8.15 | Classic call stack | call stack | How does the original node/link network learn one pattern? |
+
+---
+
+## 8.1 Stage evolution
+
+```mermaid
+flowchart LR
+    M["Original MFC app<br/>dialog + oscilloscope<br/>Windows only"]
+    S1["Stage 1: classic<br/>node/link objects<br/>CLI classic_train<br/>CMake, bugs fixed"]
+    S2["Stage 2: tensor MLP<br/>Tensor, Linear, Sigmoid<br/>MSE + SGD momentum"]
+    S3["Stage 3: CE + AdamW<br/>softmax cross-entropy<br/>AdamW, clipping<br/>gradient checks"]
+    S4["Stage 4: char MLP LM<br/>tokenizer, Embedding<br/>next-character prediction<br/>checkpoints, sampling"]
+    S5["Stage 5: mini GPT<br/>LayerNorm, attention<br/>transformer blocks<br/>benchmark"]
+    M -->|"remove MFC"| S1
+    S1 -->|"same equations<br/>as matrices"| S2
+    S2 -->|"LM loss and<br/>optimizer"| S3
+    S3 -->|"text as data"| S4
+    S4 -->|"replace fixed window<br/>with attention"| S5
+```
+
+**How to read it.** Each box is one stage of the project and one commit on the branch. An arrow is labelled with the single idea that the next stage adds. Each stage keeps everything from the previous one:
+
+- **Original → Stage 1**: the dialog, the oscilloscope control and the Visual Studio project files are removed. The neural network headers are kept unchanged in spirit (only bugs fixed) and are driven from the command line by `classic_train`, which re-implements the old `OScopeThread::Run()` loop.
+- **Stage 1 → 2**: the *mathematics* stays the same (sigmoid, squared error, momentum), but instead of one object per neuron and per weight, a layer is a weight matrix and the forward pass is a matrix product. The test `mlp_iris_classic_settings` shows that the accuracy is the same.
+- **Stage 2 → 3**: the loss and the optimizer that every language model uses (softmax cross-entropy and AdamW) are added, together with gradient checks that prove that every hand-written backward pass is correct.
+- **Stage 3 → 4**: the input becomes text. A tokenizer maps characters to IDs and an embedding maps IDs to vectors. The model is still an MLP, but it now predicts the next character.
+- **Stage 4 → 5**: the fixed window of the MLP is replaced by causal self-attention inside transformer blocks. The result is a small GPT with the same architecture family as GPT-2.
+
+---
+
+## 8.2 Component architecture
+
+```mermaid
+flowchart TB
+    subgraph APPS["apps/ (executables)"]
+        CT["classic_train"]
+        MT["mlp_train"]
+        CLT["charlm_train"]
+        GT["gpt_train"]
+        LG["lm_generate"]
+        NB["nn_bench"]
+    end
+
+    subgraph CLASSIC["classic/include/nn_classic (header-only, stage 1)"]
+        CB["Base.h, Common.h<br/>Base_Node, Base_Link, LList"]
+        CBP["BackProp.h, EpochBP.h, GenBP.h<br/>BP_Node, BP_Link, BackProp_Network"]
+        CP["Pattern.h"]
+    end
+
+    subgraph LIB["nn library: include/nn + src (stages 2 to 5)"]
+        subgraph MODELS["models/"]
+            MLP["mlp.h make_mlp"]
+            CM["CharMLP"]
+            GPT["MiniGPT"]
+            LMI["LanguageModel<br/>generate, save/load"]
+        end
+        subgraph LAYERS["layers/"]
+            LIN["Linear"]
+            ACT["Sigmoid, Tanh, ReLU, GELU"]
+            SEQ["Sequential"]
+            EMB["Embedding"]
+            LN["LayerNorm"]
+            ATT["CausalSelfAttention"]
+            BLK["TransformerBlock"]
+        end
+        subgraph DATA["data/"]
+            PD["PatternDataset"]
+            TOK["CharTokenizer"]
+            TXD["TextDataset"]
+        end
+        subgraph CORE["core"]
+            TEN["Tensor, Parameter"]
+            RNG["Rng"]
+            OPS["ops: linear_forward/backward,<br/>softmax_row"]
+            MOD["Module, Layer"]
+            LOSS["MSELoss, SoftmaxCrossEntropy"]
+            OPT["SGD, AdamW,<br/>clip_grad_norm, cosine_lr"]
+            SER["serialize: NNCK checkpoints"]
+            ARGS["Args"]
+        end
+    end
+
+    OMP[("OpenMP<br/>optional")]
+
+    CT --> CBP
+    CT --> CP
+    CBP --> CB
+    MT --> MLP
+    MT --> PD
+    CLT --> CM
+    CLT --> TXD
+    GT --> GPT
+    GT --> TXD
+    LG --> LMI
+    NB --> GPT
+    NB --> LIN
+    APPS --> ARGS
+    APPS --> LOSS
+    APPS --> OPT
+
+    MLP --> SEQ
+    MLP --> LIN
+    MLP --> ACT
+    CM --> EMB
+    CM --> LIN
+    GPT --> EMB
+    GPT --> BLK
+    GPT --> LN
+    BLK --> ATT
+    BLK --> LN
+    BLK --> LIN
+    ATT --> LIN
+    CM --> LMI
+    GPT --> LMI
+    LMI --> SER
+    LMI --> TOK
+    TXD --> RNG
+    TOK --> SER
+
+    LIN --> OPS
+    LAYERS --> MOD
+    MOD --> TEN
+    OPS --> TEN
+    LOSS --> OPS
+    OPT --> TEN
+    OPS -.-> OMP
+```
+
+**How to read it.** Boxes are source components; an arrow `A --> B` means "A uses B" (A includes B's header and calls it). The dotted arrow to OpenMP means the dependency is optional.
+
+- **Two independent libraries.** `nn_classic` (stage 1) and `nn` (stages 2–5) do not depend on each other. `classic_train` is the only program that uses the classic headers. This keeps the original code intact as a reference while the new library is free to use a different design. The only shared file is `include/nn/args.h`, the command-line parser.
+- **Layered library.** Inside `nn` the dependencies point downward only:
+  1. `models/` combine layers into complete networks (`make_mlp`, `CharMLP`, `MiniGPT`).
+  2. `layers/` implement one operation each, with its forward and backward pass.
+  3. `core` provides the data type (`Tensor`, `Parameter`), the hot loops (`ops`), losses, optimizers, random numbers and serialization.
+  Nothing in `core` knows about layers or models, which keeps the low-level code easy to test (`test_core`).
+- **`LanguageModel` is the hub for text.** `CharMLP` and `MiniGPT` both implement it, and `generate`, `save_language_model` and `load_language_model` only talk to that interface. That is why a single program, `lm_generate`, can generate from either kind of checkpoint.
+- **Apps own the training loop.** Losses and optimizers are used directly by the apps rather than hidden inside the models. The training loop (`zero_grad → forward → loss → backward → clip → step`) is therefore visible in one place in each program.
+- **OpenMP only touches the kernels.** Parallel loops are confined to `ops` and a few layer loops (GELU, LayerNorm, attention, softmax). Building without OpenMP changes speed, not results.
+
+---
+
+## 8.3 Class architecture
+
+```mermaid
+classDiagram
+    direction TB
+    class Tensor {
+        -vector~int~ shape_
+        -vector~real~ data_
+        +rows() int
+        +cols() int
+        +reshape(shape)
+        +add_(other)
+    }
+    class Parameter {
+        +string name
+        +Tensor value
+        +Tensor grad
+    }
+    class Module {
+        +collect_parameters(out)
+        +parameters() vector~Parameter*~
+        +zero_grad()
+        +num_parameters() size_t
+    }
+    class Layer {
+        <<abstract>>
+        +forward(x) Tensor
+        +backward(dy) Tensor
+        +name() string
+    }
+    class Linear {
+        +Parameter weight
+        +Parameter bias
+        +init_normal(rng, std)
+    }
+    class Sequential {
+        -vector~LayerPtr~ layers_
+        +add(layer)
+    }
+    class Embedding {
+        +Parameter weight
+        +forward(ids, shape) Tensor
+        +backward(dy)
+    }
+    class LayerNorm {
+        +Parameter gamma
+        +Parameter beta
+    }
+    class CausalSelfAttention {
+        +Linear qkv
+        +Linear proj
+        +attention() Tensor
+    }
+    class TransformerBlock {
+        +LayerNorm ln1
+        +CausalSelfAttention attn
+        +LayerNorm ln2
+        +Linear fc
+        +GELU gelu
+        +Linear fc_proj
+    }
+    class Activation["Sigmoid / Tanh / ReLU / GELU"]
+    class LanguageModel {
+        <<abstract>>
+        +type() string
+        +config() map
+        +vocab_size() int
+        +context_size() int
+        +next_token_logits(context) Tensor
+    }
+    class CharMLP {
+        +forward(ids, B) Tensor
+        +backward(dlogits)
+    }
+    class MiniGPT {
+        +forward(ids, B, T) Tensor
+        +backward(dlogits)
+    }
+    class Optimizer {
+        <<abstract>>
+        #vector~Parameter*~ params_
+        +step()
+        +zero_grad()
+        +set_lr(lr)
+    }
+    class SGD
+    class AdamW {
+        -vector~Tensor~ m_
+        -vector~Tensor~ v_
+    }
+
+    Parameter *-- Tensor : value and grad
+    Module <|-- Layer
+    Module <|-- Embedding
+    Module <|-- LanguageModel
+    Layer <|-- Linear
+    Layer <|-- Activation
+    Layer <|-- Sequential
+    Layer <|-- LayerNorm
+    Layer <|-- CausalSelfAttention
+    Layer <|-- TransformerBlock
+    LanguageModel <|-- CharMLP
+    LanguageModel <|-- MiniGPT
+    Linear *-- Parameter
+    Embedding *-- Parameter
+    LayerNorm *-- Parameter
+    Sequential o-- Layer : owns many
+    CausalSelfAttention *-- Linear
+    TransformerBlock *-- LayerNorm
+    TransformerBlock *-- CausalSelfAttention
+    TransformerBlock *-- Linear
+    CharMLP *-- Embedding
+    CharMLP *-- Linear
+    MiniGPT *-- Embedding : wte, wpe
+    MiniGPT *-- TransformerBlock : n_layer
+    MiniGPT *-- LayerNorm : ln_f
+    MiniGPT *-- Linear : lm_head
+    Optimizer <|-- SGD
+    Optimizer <|-- AdamW
+    Optimizer ..> Parameter : updates value from grad
+```
+
+**How to read it.** Hollow triangles (`<|--`) are inheritance, filled diamonds (`*--`) are composition (the owner contains the part as a member), the hollow diamond (`o--`) is ownership through pointers, and the dotted arrow is a "uses" relation.
+
+- **Everything trainable is a `Module`.** The only thing a module must do is `collect_parameters`: append pointers to its `Parameter`s (and its children's). `parameters()`, `zero_grad()` and `num_parameters()` are built on top of it. A checkpoint is simply the list returned by `parameters()`, in that order.
+- **`Layer` adds the tensor-to-tensor contract**: `forward(x)` stores what it needs and returns the output; `backward(dy)` returns `dL/dx` and *adds* `dL/dθ` into each `Parameter::grad`. Because gradients are accumulated, `zero_grad()` must be called before every step. Accumulation is what makes shared weights (for example the same `Linear` applied at all `B·T` positions) correct.
+- **`Embedding` is a `Module` but not a `Layer`**, because its input is a list of integer IDs, not a tensor.
+- **Composition mirrors the math.** A `TransformerBlock` *contains* two `LayerNorm`s, one `CausalSelfAttention` (which contains two `Linear`s) and the MLP (`fc`, `gelu`, `fc_proj`). `MiniGPT` contains the embeddings, `n_layer` blocks, the final `LayerNorm` and the `lm_head`. The parameter names in checkpoints follow this tree (for example `h1.attn.qkv.weight`).
+- **Optimizers know nothing about layers.** An optimizer receives a flat `vector<Parameter*>` and updates `value` from `grad`. `AdamW` keeps two extra tensors per parameter (`m_`, `v_`). This separation is the replacement for `BP_Link::Update_Weight()` of the classic code.
+
+---
+
+## 8.4 Classic vs. tensor representation
+
+```mermaid
+flowchart LR
+    subgraph OLD["Classic: one object per neuron and per weight"]
+        direction LR
+        I1(("Input_Node x1")) -- "BP_Link w11" --> H1(("BP_Hidden_Node h1"))
+        I1 -- "BP_Link w21" --> H2(("BP_Hidden_Node h2"))
+        I2(("Input_Node x2")) -- "BP_Link w12" --> H1
+        I2 -- "BP_Link w22" --> H2
+        H1 -- "BP_Link" --> O1(("BP_Output_Node y1"))
+        H2 -- "BP_Link" --> O1
+    end
+    subgraph NEW["Tensor: one object per layer"]
+        direction LR
+        X["X: Tensor N x 2<br/>all patterns of a batch"] --> L1["Linear 2 to 2<br/>weight: Tensor 2 x 2<br/>bias: Tensor 2"]
+        L1 --> A1["Sigmoid"]
+        A1 --> L2["Linear 2 to 1<br/>weight: Tensor 1 x 2"]
+        L2 --> Y["Y: Tensor N x 1"]
+    end
+    OLD -. "same equations,<br/>different bookkeeping" .-> NEW
+```
+
+**How to read it.** Both sides compute exactly the same 2-2-1 network.
+
+- **Left (classic)**: every circle is a heap-allocated node object and every arrow is a heap-allocated `BP_Link` object holding one weight. Nodes keep linked lists (`LList`) of their input and output links. The forward pass of `h1` walks its input-link list and adds `Weighted_In_Value()` of each link, so the number of objects and pointer jumps grows with the number of weights.
+- **Right (tensor)**: a layer is one object with one contiguous weight matrix. The forward pass for **all N patterns of a batch** is one call to `ops::linear_forward`, a tight loop that the compiler can vectorize and OpenMP can split across cores.
+- **What stays the same**: the weights, the activation function and the gradient formulas. Chapter 2 shows that `dL/dW = Gᵀ X` is just the classic `δ_k · a_j` written for all neurons and patterns at once. This is the step that makes models with hundreds of thousands of weights practical.
+
+---
+
+## 8.5 Mini GPT model architecture
+
+```mermaid
+flowchart TB
+    IDS["token ids<br/>B x T integers"] --> WTE["wte: Embedding V x C<br/>token vectors"]
+    POS["positions 0 .. T-1"] --> WPE["wpe: Embedding T_max x C<br/>position vectors"]
+    WTE --> ADD(("+"))
+    WPE --> ADD
+    ADD -->|"x: B x T x C"| B0["TransformerBlock h0"]
+    B0 -->|"B x T x C"| B1["TransformerBlock h1"]
+    B1 -->|"B x T x C"| BD["..."]
+    BD -->|"B x T x C"| BL["TransformerBlock h(L-1)"]
+    BL --> LNF["ln_f: LayerNorm C"]
+    LNF --> HEAD["lm_head: Linear C to V<br/>no bias"]
+    HEAD -->|"logits: B x T x V"| CE["SoftmaxCrossEntropy<br/>targets = ids shifted by one"]
+    CE --> LOSS(["scalar loss"])
+    HEAD -->|"last position only"| SAMPLE["generate: softmax, sample<br/>next token"]
+```
+
+**How to read it.** Data flows from top to bottom; edge labels give the tensor shape at that point (B = batch size, T = sequence length, C = embedding size, V = vocabulary size).
+
+1. **Embeddings.** Each token ID selects a row of `wte`, and each position 0..T−1 selects a row of `wpe`. Their sum gives every position a vector that encodes both *which* character it is and *where* it is. Without `wpe` the model could not tell "ab" from "ba", because attention itself is order-independent.
+2. **Transformer blocks.** `n_layer` identical blocks (default 4) each map `B×T×C` to `B×T×C`. The shape never changes inside the stack, which is what makes the residual connections possible (8.6).
+3. **Output head.** `ln_f` normalizes the final vectors and `lm_head` projects each of the `B·T` positions to `V` scores (logits) for the next character.
+4. **Two consumers of the logits.** During training, `SoftmaxCrossEntropy` compares *every* position with the following token (the target sequence is the input shifted by one), so one batch yields `B·T` training examples. During generation only the logits of the last position are used to sample the next token (8.9).
+
+With the defaults (V=49, T=64, L=4, C=64) this network has 210,432 parameters (section 4.8).
+
+---
+
+## 8.6 Transformer block internals (forward and backward)
+
+```mermaid
+flowchart TB
+    subgraph FWD["Forward: TransformerBlock::forward"]
+        direction TB
+        X["x"] --> LN1["ln1: LayerNorm"]
+        LN1 --> ATT["attn: CausalSelfAttention"]
+        ATT --> R1(("+"))
+        X -->|"residual 1"| R1
+        R1 -->|"h"| LN2["ln2: LayerNorm"]
+        LN2 --> FC["fc: Linear C to 4C"]
+        FC --> GELU["gelu: GELU"]
+        GELU --> FCP["fc_proj: Linear 4C to C"]
+        FCP --> R2(("+"))
+        R1 -->|"residual 2"| R2
+        R2 --> Y["y"]
+    end
+    subgraph BWD["Backward: TransformerBlock::backward"]
+        direction TB
+        DY["dy"] --> BFCP["fc_proj.backward"]
+        BFCP --> BGELU["gelu.backward"]
+        BGELU --> BFC["fc.backward"]
+        BFC --> BLN2["ln2.backward"]
+        BLN2 --> S2(("+"))
+        DY -->|"gradient highway 2"| S2
+        S2 -->|"dh"| BATT["attn.backward"]
+        BATT --> BLN1["ln1.backward"]
+        BLN1 --> S1(("+"))
+        S2 -->|"gradient highway 1"| S1
+        S1 --> DX["dx"]
+    end
+```
+
+**How to read it.** The left half is the forward pass, the right half the backward pass of the same block. Circles marked `+` are element-wise additions (`Tensor::add_`).
+
+- **Forward (pre-LayerNorm design).** The input `x` takes two paths: through `ln1 → attention`, and directly to the adder (*residual 1*). The sum `h` again takes two paths: through `ln2 → fc → GELU → fc_proj` (the position-wise MLP, the same kind of network as stage 2) and directly to the second adder (*residual 2*). Each sub-layer therefore only computes a *correction* that is added to the stream.
+- **Backward is the mirror image.** The gradient `dy` is sent through the MLP in reverse order (`fc_proj` first) **and** copied unchanged around it (gradient highway 2). Their sum `dh` is then sent through attention and `ln1` and again copied around them. These copies are the "highways": even if a sub-layer's own gradient is tiny, `dx` still receives `dy` unchanged. This is why deep stacks of blocks remain trainable.
+- **Where parameter gradients appear.** Every `*.backward` box with parameters (`fc_proj`, `fc`, `ln2`, `attn`, `ln1`) adds into its `Parameter::grad` while it passes `dL/dinput` on. In code, the whole right half is just four lines of `TransformerBlock::backward`.
+
+---
+
+## 8.7 Causal self-attention data flow
+
+```mermaid
+flowchart LR
+    X["x: B x T x C"] --> QKV["qkv: Linear C to 3C"]
+    QKV --> SPLIT{"split into<br/>q, k, v<br/>and H heads"}
+    SPLIT -->|"q: B x H x T x hs"| SC["scores = q k^T / sqrt(hs)"]
+    SPLIT -->|"k: B x H x T x hs"| SC
+    SC --> MASK["causal mask:<br/>keep s up to t,<br/>drop future positions"]
+    MASK --> SM["softmax over s<br/>att: B x H x T x T"]
+    SM --> WSUM["out = att v"]
+    SPLIT -->|"v: B x H x T x hs"| WSUM
+    WSUM --> CAT["concatenate heads<br/>B x T x C"]
+    CAT --> PROJ["proj: Linear C to C"]
+    PROJ --> Y["y: B x T x C"]
+```
+
+**How to read it.** `hs = C / H` is the size of one head. Shapes are shown as if the heads had their own axis; in the code they are column slices `h*hs .. (h+1)*hs` of the same `[B,T,3C]` buffer.
+
+1. **One projection, three roles.** A single `Linear(C, 3C)` produces the query, key and value vectors of every position. Splitting the 3C columns gives q, k and v; splitting each of them into H slices gives the heads.
+2. **Scores.** For each head, position `t` compares its query with the key of every position `s`. Dividing by `sqrt(hs)` keeps the scores in a range where softmax still has useful gradients.
+3. **Causal mask.** Scores for `s > t` (the future) are never computed and their attention weight stays 0. This one rule lets the model train on all T positions in parallel without cheating, and `TestCausality` verifies it bit for bit.
+4. **Softmax and weighted sum.** Each row of `att` is a probability distribution over the visible positions. The output of position `t` is the corresponding mix of value vectors: information is *copied* from the positions that matter.
+5. **Merge.** The heads are concatenated back to C columns and mixed by `proj`. The attention weights of the last forward pass can be inspected with `CausalSelfAttention::attention()`.
+
+---
+
+## 8.8 Training loop (`gpt_train`)
+
+```mermaid
+flowchart TD
+    START(["start"]) --> LOAD["read_text_file<br/>CharTokenizer::build<br/>TextDataset: 90% train, 10% val"]
+    LOAD --> INIT["MiniGPT model(cfg, rng)<br/>AdamW(params, lr, 0.9, 0.95, wd)"]
+    INIT --> LOOP{"step less than<br/>or equal to steps?"}
+    LOOP -- no --> DONE["load best checkpoint<br/>generate sample"]
+    DONE --> GATE{"best val loss<br/>above target?"}
+    GATE -- yes --> FAIL(["exit code 1"])
+    GATE -- no --> OK(["exit code 0"])
+    LOOP -- yes --> LRS["lr = cosine_lr(step, warmup, steps)"]
+    LRS --> EV{"step % eval_every == 0<br/>or last step?"}
+    EV -- yes --> EVAL["Evaluate train and val<br/>on fixed batches (seed 4242)"]
+    EVAL --> LOG["print and append CSV row"]
+    LOG --> BEST{"val lower than<br/>best so far?"}
+    BEST -- yes --> SAVE["save_language_model<br/>best_val = val"]
+    BEST -- no --> LAST
+    SAVE --> LAST{"last step?"}
+    EV -- no --> LAST
+    LAST -- yes --> DONE
+    LAST -- no --> BATCH["sequence_batch: B random windows<br/>x and y = x shifted by one"]
+    BATCH --> ZG["opt.zero_grad"]
+    ZG --> FW["logits = model.forward(x, B, T)"]
+    FW --> CEF["loss = ce.forward(logits, y)"]
+    CEF --> BW["model.backward(ce.backward())"]
+    BW --> CLIP["clip_grad_norm(params, 1.0)"]
+    CLIP --> STEP["opt.step: AdamW update"]
+    STEP --> INC["step = step + 1"]
+    INC --> LOOP
+```
+
+**How to read it.** Diamonds are decisions, rounded boxes are start and end points. The loop on the right-hand side is executed once per optimizer step.
+
+- **Setup.** The text is read (CRLF normalized), the vocabulary is built from the characters that occur, and the token stream is split into a training part and a held-out validation part.
+- **Learning-rate schedule.** Every step first computes its learning rate: a linear warmup, then cosine decay to 10% of the peak.
+- **Evaluation and early stopping.** Every `eval_every` steps the model is evaluated on a *fixed* set of training and validation batches (a separate RNG with seed 4242, so the numbers are comparable over time). Whenever the validation loss reaches a new minimum, the weights are written to the checkpoint. The file on disk therefore always holds the best model, not the last one, which matters because small data sets overfit (chapter 6).
+- **The six-step update** (`zero_grad → forward → loss → backward → clip → step`) is the modern form of the classic `Set_Value → Run → Set_Error → Learn` sequence.
+- **Exit code as a quality gate.** With `--target-val-loss`, the program fails if the best validation loss is too high. ctest and the CI training job use this to catch regressions.
+
+`charlm_train` follows the same flow with `window_batch` instead of `sequence_batch` and `CharMLP` instead of `MiniGPT`.
+
+---
+
+## 8.9 Text generation
+
+```mermaid
+flowchart TD
+    P["prompt text"] --> ENC["CharTokenizer::encode<br/>unknown characters skipped"]
+    ENC --> CTX["context = prompt ids"]
+    CTX --> MORE{"generated fewer than<br/>max_new_tokens?"}
+    MORE -- no --> DEC["CharTokenizer::decode"]
+    DEC --> OUT(["text"])
+    MORE -- yes --> CROP["crop context to the last<br/>context_size tokens"]
+    CROP --> NTL["logits = next_token_logits(context)<br/>forward with B = 1, keep last row"]
+    NTL --> TOPK{"top_k set?"}
+    TOPK -- yes --> MASKK["set logits outside the k best to -1e9"]
+    TOPK -- no --> TEMP
+    MASKK --> TEMP["p = softmax_row(logits / temperature)"]
+    TEMP --> DRAW["r = rng.uniform01<br/>pick first token whose cumulative p exceeds r"]
+    DRAW --> APP["append token to context"]
+    APP --> MORE
+```
+
+**How to read it.** This is `generate()` in `src/models/language_model.cpp`. It works the same way for `CharMLP` and `MiniGPT` because it only uses the `LanguageModel` interface.
+
+- **Autoregression.** The model only ever predicts *one* next token. Writing longer text means feeding each sampled token back as input, so the loop runs once per generated character.
+- **Context cropping.** A `MiniGPT` has `block_size` position embeddings, so only the last `block_size` tokens can be used. A `CharMLP` uses exactly its last `n` tokens (padding on the left if the prompt is shorter).
+- **Top-k, then temperature.** Top-k removes unlikely tokens; temperature then sharpens (below 1) or flattens (above 1) the remaining distribution. Chapter 6 shows the effect on real samples.
+- **Sampling** draws one token in proportion to its probability with inverse-CDF sampling. With the same seed and weights the output is reproducible on every platform, which `test_lm` checks.
+- **Cost.** Each iteration runs a full forward pass over the context (no KV cache), so generating with a GPT is O(T²) per token (section 4.10).
+
+---
+
+## 8.10 Sequence: one training step
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as gpt_train main
+    participant DS as TextDataset
+    participant Opt as AdamW
+    participant M as MiniGPT
+    participant Blk as TransformerBlock x L
+    participant CE as SoftmaxCrossEntropy
+    participant P as Parameters
+
+    App->>DS: sequence_batch(kTrain, B, T, rng)
+    DS-->>App: x ids, y ids (B*T each)
+    App->>Opt: zero_grad()
+    Opt->>P: grad = 0 for every parameter
+    App->>M: forward(x, B, T)
+    M->>M: wte + wpe embeddings
+    loop for each block h0 .. h(L-1)
+        M->>Blk: forward(x)
+        Blk-->>M: x (B x T x C), activations cached
+    end
+    M->>M: ln_f, lm_head
+    M-->>App: logits (B x T x V)
+    App->>CE: forward(logits, y)
+    CE-->>App: mean loss (probabilities cached)
+    App->>CE: backward()
+    CE-->>App: dlogits = (p - onehot) / N
+    App->>M: backward(dlogits)
+    M->>M: lm_head, ln_f backward
+    loop for each block h(L-1) .. h0
+        M->>Blk: backward(g)
+        Blk->>P: add parameter gradients
+        Blk-->>M: g for the block below
+    end
+    M->>P: wte, wpe gradients
+    App->>P: clip_grad_norm(params, 1.0)
+    App->>Opt: step()
+    Opt->>P: value -= lr * (m_hat / (sqrt(v_hat) + eps) + wd * value)
+```
+
+**How to read it.** Time runs downward. Solid arrows are calls, dashed arrows are return values, numbers give the order. The `loop` frames show the repeated calls over the blocks.
+
+- **Messages 1–4 (preparation).** A batch is sampled and all gradients are reset. Resetting is necessary because every `backward` *adds* to `Parameter::grad`.
+- **Forward (5–11).** `MiniGPT` embeds the tokens and calls the blocks in order. Each block keeps the inputs it will need for its backward pass (cached activations), which is why memory use grows with `B·T·C·L`.
+- **Loss (12–15).** The loss object computes the softmax once, keeps the probabilities, and its backward pass is just `(p − onehot)/N`. No exponentials need to be recomputed.
+- **Backward (16–21).** The blocks are visited in **reverse** order, and each one writes its parameter gradients into the shared `Parameters` while it hands the input gradient to the block below. The embeddings receive the final gradient last.
+- **Update (22–24).** Gradient clipping looks at *all* gradients together (a global norm), and then AdamW updates every parameter from its gradient and its moment estimates. Only this last message changes the model's weights.
+
+---
+
+## 8.11 Sequence: checkpoint save and load
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as gpt_train
+    participant LM as language_model.cpp
+    participant S as serialize.cpp
+    participant F as checkpoint file
+    participant G as lm_generate
+    participant Tok as CharTokenizer
+    participant M as MiniGPT
+
+    Note over T,F: Saving (whenever the validation loss improves)
+    T->>LM: save_language_model(path, model, tok)
+    LM->>M: type(), config(), parameters()
+    LM->>S: save_checkpoint(path, header, tok, params)
+    S->>F: "NNCK", version 1, model_type
+    S->>F: config key/value pairs
+    S->>Tok: save(out)
+    Tok->>F: vocabulary code points
+    S->>F: per parameter: name, shape, float32 data
+
+    Note over G,M: Loading (in a later process)
+    G->>LM: load_language_model(path, tok)
+    LM->>S: read_checkpoint_header(path, header, tok)
+    S->>F: read magic, version, type, config
+    S->>Tok: load(in)
+    S-->>LM: header (model_type "gpt"), tokenizer
+    LM->>M: new MiniGPT(config_from(header.config), rng)
+    LM->>S: load_checkpoint_params(path, model.parameters())
+    S->>F: read names, shapes, values
+    S->>S: check every name and shape
+    S-->>LM: weights copied into the model
+    LM-->>G: unique_ptr LanguageModel
+    G->>M: generate(...) uses next_token_logits
+```
+
+**How to read it.** The upper half happens inside the training program, the lower half in a separate `lm_generate` process, possibly on another machine.
+
+- **Self-describing file.** The checkpoint stores the model type and its configuration *before* the weights. A reader can therefore construct an empty model of the right shape first (`new MiniGPT(config_from(...))`) and then fill in the values. The tokenizer vocabulary is stored too, so the same IDs map to the same characters.
+- **Two-pass load.** `read_checkpoint_header` reads only the header and the tokenizer; `load_checkpoint_params` re-opens the file and reads the parameters. This keeps the model factory simple: the right class is created before any weights are read.
+- **Strict validation.** Every parameter name and shape is compared with the model's own `parameters()` list. A mismatch (for example a checkpoint from a model with a different `n_embd`) is an error instead of silently loading wrong weights.
+- **Portability.** Integers are written byte by byte in little-endian order and weights as float32. A checkpoint written on Windows can be read on Linux or macOS, and by the double-precision test build.
+
+---
+
+## 8.12 Sequence: CI pipeline
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Dev as Developer
+    participant GH as GitHub
+    participant BT as build-test matrix
+    participant TR as train job
+    participant BM as benchmark job
+    participant CV as coverity.yml
+    participant CS as scan.coverity.com
+
+    Dev->>GH: push or pull request
+    GH->>BT: start 4 runners (ubuntu gcc, ubuntu clang, windows msvc, macos clang)
+    BT->>BT: cmake configure, build, ctest (12 tests)
+    BT-->>GH: pass or fail, test logs as artifacts
+    alt all build-test runners passed
+        par
+            GH->>TR: start
+            TR->>TR: stages 1 to 5 with quality gates
+            TR-->>GH: job summary, training-results artifact
+        and
+            GH->>BM: start
+            BM->>BM: nn_bench all threads and 1 thread
+            BM-->>GH: job summary, benchmark JSON artifact
+        end
+    else a runner failed
+        GH-->>Dev: CI failed, train and benchmark skipped
+    end
+    Note over GH,CS: weekly schedule or manual run
+    GH->>CV: start
+    alt COVERITY_SCAN_TOKEN and EMAIL secrets set
+        CV->>CS: download cov-analysis (token)
+        CV->>CV: cov-build cmake --build
+        CV->>CS: upload cov-int.tgz
+        CS-->>Dev: analysis results by e-mail and dashboard
+    else secrets missing
+        CV-->>GH: summary "not configured", job skipped
+    end
+```
+
+**How to read it.** `alt` frames are alternatives, `par` frames run in parallel. The Coverity part is a separate workflow with its own trigger.
+
+- **Fail fast, then do expensive work.** The training and benchmark jobs declare `needs: build-test`, so they only start when every platform has built and passed all unit, gradient and training regression tests. The two follow-up jobs then run in parallel.
+- **Different purposes.** `build-test` answers "is the code correct on every platform?". `train` answers "does the whole pipeline still learn to the documented quality?". `benchmark` answers "how fast is it?" and records numbers without failing, because shared runners are noisy.
+- **Coverity is opt-in and rate-limited.** It runs weekly or on demand, only when the repository secrets exist, and skips cleanly otherwise (chapter 7).
+
+---
+
+## 8.13 Call stack: forward pass of the mini GPT
+
+The diagram below uses activation bars: a bar opens when a function is called and closes when it returns, so the nesting of the bars is the call stack.
+
+```mermaid
+sequenceDiagram
+    participant main as gpt_train main
+    participant gpt as MiniGPT
+    participant emb as Embedding
+    participant blk as TransformerBlock
+    participant ln as LayerNorm
+    participant att as CausalSelfAttention
+    participant lin as Linear
+    participant ops as ops
+
+    main->>+gpt: forward(ids, B, T)
+    gpt->>+emb: wte.forward(ids)
+    emb-->>-gpt: tok
+    gpt->>+emb: wpe.forward(pos)
+    emb-->>-gpt: pos
+    gpt->>+blk: h0.forward(x)
+    blk->>+ln: ln1.forward(x)
+    ln-->>-blk: normalized
+    blk->>+att: attn.forward(...)
+    att->>+lin: qkv.forward(...)
+    lin->>+ops: linear_forward(y, x, W, b, N, C, 3C)
+    ops-->>-lin: done
+    lin-->>-att: qkv B x T x 3C
+    att->>att: scores, causal softmax, att v (OpenMP over b, t, h)
+    att->>+lin: proj.forward(out)
+    lin->>+ops: linear_forward
+    ops-->>-lin: done
+    lin-->>-att: B x T x C
+    att-->>-blk: attention output
+    blk->>blk: add residual 1
+    blk->>+ln: ln2.forward(h)
+    ln-->>-blk: normalized
+    blk->>+lin: fc.forward, gelu, fc_proj.forward
+    lin->>+ops: linear_forward (twice)
+    ops-->>-lin: done
+    lin-->>-blk: MLP output
+    blk->>blk: add residual 2
+    blk-->>-gpt: x
+    Note over gpt,blk: h1 .. h(L-1) repeat the same nested calls
+    gpt->>+ln: ln_f.forward(x)
+    ln-->>-gpt: normalized
+    gpt->>+lin: lm_head.forward(x)
+    lin->>+ops: linear_forward(N = B*T, C, V)
+    ops-->>-lin: done
+    lin-->>-gpt: logits
+    gpt-->>-main: logits B x T x V
+```
+
+**Deepest stack (snapshot while the attention input projection runs):**
+
+```mermaid
+flowchart TB
+    F0["#0 nn::ops::linear_forward(y, x, W, b, N, C, 3C)<br/>src/ops.cpp - OpenMP loop over rows"]
+    F1["#1 nn::Linear::forward(x)<br/>src/layers/linear.cpp - qkv"]
+    F2["#2 nn::CausalSelfAttention::forward(x)<br/>src/layers/attention.cpp"]
+    F3["#3 nn::TransformerBlock::forward(x)<br/>src/layers/transformer_block.cpp - block h0"]
+    F4["#4 nn::MiniGPT::forward(ids, B, T)<br/>src/models/minigpt.cpp"]
+    F5["#5 main()<br/>apps/gpt_train.cpp - training step"]
+    F0 --- F1 --- F2 --- F3 --- F4 --- F5
+```
+
+**How to read it.** In the first diagram, follow the bars: everything between `forward(ids, B, T)` and its returning arrow happens *inside* `MiniGPT::forward`. The second diagram is what a debugger would show at a breakpoint in `ops::linear_forward`, frame `#0` at the top.
+
+- **Depth stays small and fixed.** The deepest stack is only six frames: program → model → block → attention → linear → kernel. Model depth (`n_layer`) does not make the stack deeper, because the blocks are called one after another in a loop, not recursively.
+- **Almost all the work is in the leaves.** Embeddings and LayerNorm are cheap; the time goes to `ops::linear_forward` (four calls per block plus `lm_head`) and to the attention loop. These are the only places that are parallelized, which is consistent with the benchmark in chapter 6.
+- **Every frame caches its inputs.** `Linear` keeps `x`, `LayerNorm` keeps `xhat` and `rstd`, attention keeps `qkv` and `att`. The backward call stack (8.14) reads these caches instead of recomputing the forward pass.
+
+---
+
+## 8.14 Call stack: backward pass of the mini GPT
+
+```mermaid
+sequenceDiagram
+    participant main as gpt_train main
+    participant ce as SoftmaxCrossEntropy
+    participant gpt as MiniGPT
+    participant blk as TransformerBlock
+    participant att as CausalSelfAttention
+    participant lin as Linear
+    participant ops as ops
+    participant emb as Embedding
+
+    main->>+ce: backward()
+    ce-->>-main: dlogits = (p - onehot) / N
+    main->>+gpt: backward(dlogits)
+    gpt->>+lin: lm_head.backward(dlogits)
+    lin->>+ops: linear_backward(dx, dW, db, dy, x, W)
+    ops-->>-lin: dW accumulated, dx returned
+    lin-->>-gpt: d(ln_f output)
+    gpt->>gpt: ln_f.backward
+    gpt->>+blk: h(L-1).backward(g)
+    blk->>+lin: fc_proj.backward, gelu.backward, fc.backward
+    lin->>+ops: linear_backward (twice)
+    ops-->>-lin: done
+    lin-->>-blk: d(ln2 output)
+    blk->>blk: ln2.backward, add gradient highway 2
+    blk->>+att: attn.backward(dh)
+    att->>+lin: proj.backward(dh)
+    lin->>+ops: linear_backward
+    ops-->>-lin: done
+    lin-->>-att: dout
+    att->>att: dv, softmax backward, dq, dk (OpenMP over b, h)
+    att->>+lin: qkv.backward(dqkv)
+    lin->>+ops: linear_backward
+    ops-->>-lin: done
+    lin-->>-att: d(ln1 output)
+    att-->>-blk: d(ln1 output)
+    blk->>blk: ln1.backward, add gradient highway 1
+    blk-->>-gpt: g for the block below
+    Note over gpt,blk: h(L-2) .. h0 repeat the same nested calls
+    gpt->>+emb: wte.backward(g)
+    emb-->>-gpt: rows of wte.grad accumulated
+    gpt->>+emb: wpe.backward(g)
+    emb-->>-gpt: rows of wpe.grad accumulated
+    gpt-->>-main: all Parameter::grad filled
+```
+
+**How to read it.** This is the exact reverse of 8.13: the last layer of the forward pass (`lm_head`) is the first to run backward, and the embeddings are last.
+
+- **Each frame does two things.** It returns the gradient with respect to its *input* to the caller (the value that travels down the stack), and as a side effect it adds the gradient with respect to its *parameters* into `Parameter::grad`. `linear_backward` shows this most clearly: `dW += dyᵀ x` (side effect) and `dx = dy W` (return value).
+- **Highways inside the stack.** After `ln2.backward` and `ln1.backward` the block adds the incoming gradient back (8.6). In the call stack these are plain additions in the `TransformerBlock::backward` frame, not extra calls.
+- **The attention frame is the most complex one.** Between its two `Linear` calls it runs the hand-written attention backward (values, softmax, queries and keys, section 4.3). The loop is parallelized over (batch, head) pairs so that no two threads write the same gradient.
+- **Why both embeddings get the same gradient.** In the forward pass `x = tok + pos`, and the derivative of a sum with respect to each term is 1. `wte.backward` and `wpe.backward` therefore both receive `g` and scatter it into the rows that were used.
+
+---
+
+## 8.15 Call stack: the classic node/link network learning one pattern
+
+```mermaid
+sequenceDiagram
+    participant tr as Train (classic_train)
+    participant net as Generic_BackProp
+    participant hid as BP_Hidden_Node
+    participant out as BP_Output_Node
+    participant link as Epoch_BP_Link
+
+    tr->>+net: Epoch(n) at the start of each epoch
+    net->>+link: Epoch(n) for every link
+    link-->>-net: weight += accumulated / n + momentum * delta
+    net-->>-tr: done
+    tr->>+net: Set_Value(pattern)
+    net-->>-tr: input nodes hold the inputs
+    tr->>+net: Run()
+    loop every hidden and output node, in order
+        net->>+hid: Run() = Feed_Forward_Node::Run
+        hid->>+link: Weighted_In_Value() per input link
+        link-->>-hid: input value * weight
+        hid->>hid: value = Transfer_Function(sum) = sigmoid
+        hid-->>-net: done
+    end
+    net-->>-tr: outputs computed
+    tr->>+net: Set_Error(pattern)
+    net-->>-tr: output nodes hold the targets
+    tr->>+net: Learn()
+    loop every node from last to first hidden node
+        net->>+out: Learn() = BP_Output_Node::Learn
+        out->>out: error = Compute_Error() (virtual)
+        Note right of out: output node: value(1-value)(target-value)<br/>hidden node: value(1-value) * sum Weighted_Out_Error
+        loop every input link
+            out->>+link: Update_Weight(lr * error * In_Value())
+            link-->>-out: change added to the epoch accumulator
+        end
+        out-->>-net: done
+    end
+    net-->>-tr: pattern learned
+```
+
+**How to read it.** This is one iteration of the inner loop of `Train()` in `apps/classic_train.cpp` (formerly `OScopeThread::Run()` in the MFC application), with the `Epoch_BP_Link` variant that the original application used.
+
+- **Granularity.** Every call operates on **one node** or **one link**. For the 4-5-3 iris network, one pattern means 8 node `Run()` calls, 35 link reads, 8 `Learn()` calls and 35 `Update_Weight()` calls, each through virtual dispatch and linked-list traversal. Compare 8.13, where one call to `linear_forward` handles a whole layer for a whole batch.
+- **Virtual dispatch implements the two δ formulas.** `BP_Hidden_Node` inherits `Learn()` from `BP_Output_Node` and only overrides `Compute_Error()`. The same `Learn()` therefore applies the output formula `(t−a)a(1−a)` or the hidden formula `a(1−a)·Σ w·δ`, depending on the node's class (chapter 1.5).
+- **Order matters.** `Learn()` walks the nodes from the last to the first hidden node. Each hidden node reads the errors of the nodes above it (`Weighted_Out_Error`), which must already have been computed. This hand-written reverse order is exactly what `Sequential::backward` and `MiniGPT::backward` do with reverse iterators.
+- **Epoch accumulation.** With `Epoch_BP_Link`, `Update_Weight` only *accumulates* the change. The weights change once per epoch, in `Epoch(n)`, using the average change plus momentum. This is the full-batch gradient descent that `mlp_train` reproduces with `--batch 0`.
