@@ -1,6 +1,6 @@
-# 2. 텐서 기반 구조 — 같은 수식을 행렬로
+# 2. Tensor-based design: the same equations as matrices
 
-1장의 역전파 식을 **배치 전체에 대한 행렬 연산**으로 바꿔 쓰면, 노드·링크 객체 없이 연속 메모리 배열 몇 개로 같은 네트워크를 표현할 수 있습니다. 이 장은 `include/nn/`의 핵심 설계를 설명합니다.
+When the back-propagation equations of chapter 1 are written as **matrix operations over a whole batch**, the same network can be represented by a few contiguous arrays instead of node and link objects. This chapter explains the core design of `include/nn/`.
 
 ---
 
@@ -8,33 +8,33 @@
 
 ```cpp
 class Tensor {            // include/nn/tensor.h
-    std::vector<int>  shape_;   // 예: {B, T, C}
-    std::vector<real> data_;    // row-major 연속 메모리
+    std::vector<int>  shape_;   // e.g. {B, T, C}
+    std::vector<real> data_;    // contiguous, row-major
 };
 struct Parameter { std::string name; Tensor value; Tensor grad; };
 ```
 
-- `real`은 기본이 `float`입니다. `NN_REAL_DOUBLE`을 정의하면 `double`이 되며, 기울기 검증 테스트가 이 모드(`nn_f64` 라이브러리)를 씁니다.
-- 마지막 차원을 열(`cols()`), 나머지를 합친 것을 행(`rows()`)으로 보는 규칙을 씁니다. 그래서 `[B,T,C]` 텐서를 `B*T × C` 행렬로 다룰 수 있고, Linear·LayerNorm이 2D·3D 입력을 구분 없이 처리합니다.
+- `real` is `float` by default. Defining `NN_REAL_DOUBLE` makes it `double`; the gradient-check tests use that mode (the `nn_f64` library).
+- The last dimension is treated as the columns (`cols()`) and all others together as the rows (`rows()`). A `[B,T,C]` tensor is therefore a `B*T × C` matrix, and Linear and LayerNorm handle 2-D and 3-D inputs the same way.
 
-| classic | 텐서 버전 |
+| Classic | Tensor version |
 |---|---|
-| `BP_Link` × (in·out)개 | `Linear::weight` 텐서 하나 `[out, in]` |
-| 링크의 `value[DELTA]` | `SGD`의 `delta_` 텐서 |
-| `Base_Node::value` | 레이어 출력 텐서 |
-| `Pattern` 하나 | 배치 텐서의 한 행 |
+| (in·out) `BP_Link` objects | one `Linear::weight` tensor `[out, in]` |
+| `value[DELTA]` of a link | the `delta_` tensors of `SGD` |
+| `Base_Node::value` | a layer's output tensor |
+| one `Pattern` | one row of a batch tensor |
 
 ---
 
-## 2.2 Linear 레이어의 순전파·역전파 (행렬 형태)
+## 2.2 Forward and backward pass of a Linear layer (matrix form)
 
-미니배치 $X \in \mathbb{R}^{N\times I}$, 가중치 $W \in \mathbb{R}^{O\times I}$, 바이어스 $b\in\mathbb{R}^{O}$에 대해:
+For a mini-batch $X \in \mathbb{R}^{N\times I}$, weights $W \in \mathbb{R}^{O\times I}$ and bias $b\in\mathbb{R}^{O}$:
 
 $$
 Y = X W^\top + \mathbf{1} b^\top \qquad (N \times O)
 $$
 
-출력 기울기 $G = \partial L/\partial Y$가 주어지면:
+Given the output gradient $G = \partial L/\partial Y$:
 
 $$
 \frac{\partial L}{\partial X} = G\,W \quad (N\times I),\qquad
@@ -42,97 +42,113 @@ $$
 \frac{\partial L}{\partial b} = \sum_{n} G_{n,:}
 $$
 
-1장의 $\delta_k a_j$(가중치 기울기)를 모든 $k, j$와 모든 샘플에 대해 한꺼번에 모은 것이 $G^\top X$이고, $\sum_k w_{kj}\delta_k$(은닉층 오차)를 모은 것이 $GW$입니다. **식은 같고 계산 단위만 바뀌었습니다.**
+$G^\top X$ collects the weight gradients $\delta_k a_j$ of chapter 1 for all $k, j$ and all samples at once. $GW$ collects the hidden-layer errors $\sum_k w_{kj}\delta_k$. **The equations are the same; only the unit of computation changed.**
 
-구현: `src/ops.cpp`
-- `linear_forward`: 행 $n$마다 독립적이라 OpenMP로 행 단위 병렬화합니다. 내적은 8개의 독립 누산기로 나눠 `-ffast-math` 없이도 컴파일러가 SIMD 벡터화하도록 했습니다.
-- `linear_backward`: $dX$는 행 단위, $dW$는 출력 뉴런 $o$ 단위로 병렬화합니다. 각 스레드가 서로 다른 행에만 쓰므로 경쟁 조건이 없습니다.
-- 작업량이 $N\cdot I\cdot O < 2^{15}$이면 병렬화하지 않습니다. 병렬 영역을 여는 비용이 계산보다 크기 때문입니다(iris 같은 작은 망).
+Implementation: `src/ops.cpp`
+- `linear_forward`: every row $n$ is independent, so the loop over rows is parallelized with OpenMP. The dot product uses 8 independent accumulators, so the compiler can vectorize it with SIMD without `-ffast-math`.[^ieee754]
+- `linear_backward`: $dX$ is parallelized over rows and $dW$ over output neurons $o$. Each thread writes only its own rows, so there are no race conditions.
+- Work below $N\cdot I\cdot O < 2^{15}$ is not parallelized, because opening a parallel region costs more than the computation (tiny networks such as iris).
 
 ---
 
-## 2.3 Module / Layer 인터페이스
+## 2.3 The Module / Layer interface
 
 ```cpp
 class Module { virtual void collect_parameters(std::vector<Parameter*>&); ... };
 class Layer : public Module {
-    virtual Tensor forward(const Tensor& x)  = 0;  // 출력 계산 + 역전파용 캐시 저장
-    virtual Tensor backward(const Tensor& dy) = 0; // dL/dx 반환, dL/dθ는 grad에 누적
+    virtual Tensor forward(const Tensor& x)  = 0;  // compute output + cache what backward needs
+    virtual Tensor backward(const Tensor& dy) = 0; // return dL/dx, accumulate dL/dθ into grad
 };
 ```
 
-| classic 메서드 | 새 구조 |
+| Classic method | New structure |
 |---|---|
 | `Run()` | `forward()` |
-| `Learn()`의 오차 계산 | `backward()` |
-| `Learn()`의 가중치 갱신 | `Optimizer::step()`으로 분리 |
-| `Epoch()` | 학습 루프에서 `zero_grad()` → 누적 → `step()` |
+| error computation in `Learn()` | `backward()` |
+| weight update in `Learn()` | moved to `Optimizer::step()` |
+| `Epoch()` | training loop: `zero_grad()` → accumulate → `step()` |
 
-**미분 계산과 가중치 갱신을 분리한 것**이 가장 중요한 설계 변화입니다. 그래서 같은 레이어를 SGD·AdamW 어느 쪽으로든 학습할 수 있고, 기울기를 수치 미분과 비교해 검증할 수도 있습니다.
+**Separating gradient computation from the weight update**[^llmc] is the most important design change. It lets the same layer be trained with SGD or AdamW, and it lets the gradients be checked against numerical differentiation.
 
-구현된 레이어:
+Implemented layers:
 
-| 레이어 | 파일 | 순전파 | 역전파 |
+| Layer | File | Forward | Backward |
 |---|---|---|---|
-| Linear | `layers/linear.h` | $XW^\top+b$ | 2.2절 |
+| Linear | `layers/linear.h` | $XW^\top+b$ | section 2.2 |
 | Sigmoid | `layers/activations.h` | $\sigma(x)$ | $dy\cdot y(1-y)$ |
 | Tanh | 〃 | $\tanh x$ | $dy\cdot(1-y^2)$ |
-| ReLU | 〃 | $\max(0,x)$ | $dy\cdot[x>0]$ |
-| GELU | 〃 | $\tfrac12 x(1+\tanh(\sqrt{2/\pi}(x+0.044715x^3)))$ | 해석적 미분 |
-| Sequential | `layers/sequential.h` | 순서대로 | 역순으로 |
-| Embedding | `layers/embedding.h` | 행 조회 | 사용된 행에 누적 (3장) |
-| LayerNorm | `layers/layernorm.h` | 4장 | 4장 |
-| CausalSelfAttention | `layers/attention.h` | 4장 | 4장 |
-| TransformerBlock | `layers/transformer_block.h` | 4장 | 4장 |
+| ReLU[^relu] | 〃 | $\max(0,x)$ | $dy\cdot[x>0]$ |
+| GELU[^gelu] | 〃 | $\tfrac12 x(1+\tanh(\sqrt{2/\pi}(x+0.044715x^3)))$ | analytic derivative |
+| Sequential | `layers/sequential.h` | in order | in reverse order |
+| Embedding | `layers/embedding.h` | row lookup | accumulate into the used rows (chapter 3) |
+| LayerNorm | `layers/layernorm.h` | chapter 4 | chapter 4 |
+| CausalSelfAttention | `layers/attention.h` | chapter 4 | chapter 4 |
+| TransformerBlock | `layers/transformer_block.h` | chapter 4 | chapter 4 |
 
 ---
 
-## 2.4 학습 루프
+## 2.4 Training loop
 
 ```cpp
-// apps/mlp_train.cpp (요약)
+// apps/mlp_train.cpp (abridged)
 auto net = make_mlp({4,5,3}, "sigmoid", "sigmoid", rng);    // Generic_BackProp<...>(..., {4,5,3})
 SGD opt(net->parameters(), 0.45f, 0.9f);
 for (epoch...) for (batch...) {
     opt.zero_grad();
     Tensor out = net->forward(xb);           // Run()
-    loss = mse.forward(out, yb);             // 오차 계산
-    net->backward(mse.backward());           // Learn() 의 δ 전파
+    loss = mse.forward(out, yb);             // error
+    net->backward(mse.backward());           // δ propagation of Learn()
     opt.step();                              // Update_Weight()
 }
 ```
 
-MSE 손실을 $L=\frac{1}{2N}\sum (a-t)^2$로 정의했으므로, 배치 크기가 1이면 기울기는 1장의 식과 정확히 같습니다. 전체 배치면 `Epoch_BP_Link`처럼 에폭 평균 기울기가 됩니다.
+Because the MSE loss is defined as $L=\frac{1}{2N}\sum (a-t)^2$, a batch size of 1 gives exactly the gradient of chapter 1. With the full batch it becomes the epoch-averaged gradient, as in `Epoch_BP_Link`.
 
 ---
 
-## 2.5 이식 가능한 난수
+## 2.5 Portable random numbers
 
-`std::normal_distribution` 같은 표준 분포는 구현마다 결과가 다릅니다. 같은 시드라도 MSVC와 libstdc++에서 초기 가중치가 달라집니다. `nn::Rng`(`include/nn/random.h`)는 표준이 비트 단위까지 규정한 `std::mt19937_64`의 출력만으로 균등분포·정규분포(Box–Muller)·셔플을 직접 만듭니다. 그래서 **같은 시드면 Windows(MSVC)와 Linux(g++)에서 같은 학습 곡선**이 나옵니다(6장: iris 손실 0.0214841이 두 컴파일러에서 동일).
+Standard distributions such as `std::normal_distribution` are implementation-defined: with the same seed, MSVC and libstdc++ produce different initial weights. `nn::Rng` (`include/nn/random.h`) builds uniform and normal (Box–Muller) sampling and shuffling only on top of the output of `std::mt19937_64`, which the standard specifies bit for bit.[^mt][^boxmuller][^shuffle] As a result, **the same seed gives the same learning curve on Windows (MSVC) and Linux (g++)**. In chapter 6 the final iris loss is 0.0214841 with both compilers.
 
 ---
 
-## 2.6 기울기 검증 (Gradient Check)
+## 2.6 Gradient checking
 
-역전파를 직접 구현하면 부호 하나만 틀려도 학습이 "조금 덜 되는" 식으로 조용히 실패합니다. `tests/test_gradcheck.cpp`는 모든 레이어에 대해 중앙 차분과 해석적 기울기를 원소 단위로 비교합니다.
+When back-propagation is written by hand, a single wrong sign tends to fail silently: the model still learns, just worse. `tests/test_gradcheck.cpp` compares the analytic gradient of every layer with central differences, element by element:[^bengio2012]
 
 $$
 \frac{\partial L}{\partial \theta_i} \approx \frac{L(\theta_i + h) - L(\theta_i - h)}{2h}, \qquad h = 10^{-5}
 $$
 
-- float로는 반올림 오차 때문에 정밀한 비교가 어려워서, 같은 소스를 `double`로 빌드한 `nn_f64`를 씁니다.
-- 허용 오차: $|g_{num} - g_{ana}| \le 10^{-6} + 10^{-4}\max(|g_{num}|,|g_{ana}|)$
-- 레이어 검증에는 $L=\sum_i y_i w_i$($w$는 고정 난수)를 써서 $\partial L/\partial y = w$로 임의 방향의 기울기를 검사합니다.
+- Rounding errors make a precise comparison impossible in float, so the test uses `nn_f64`, the same sources built with `double`.
+- Tolerance: $|g_{num} - g_{ana}| \le 10^{-6} + 10^{-4}\max(|g_{num}|,|g_{ana}|)$
+- For layers, the test uses $L=\sum_i y_i w_i$ with a fixed random $w$, so $\partial L/\partial y = w$ checks the gradient in an arbitrary direction.
 
-검사 대상: Linear, Sigmoid, Tanh, ReLU, GELU, MLP, MSE, Softmax-CE, Embedding, CharMLP, LayerNorm, CausalSelfAttention, TransformerBlock, MiniGPT 전체입니다. 실제 결과는 6장에 있습니다.
+Checked: Linear, Sigmoid, Tanh, ReLU, GELU, MLP, MSE, softmax CE, Embedding, CharMLP, LayerNorm, CausalSelfAttention, TransformerBlock and the complete MiniGPT. The results are in chapter 6.
 
 ---
 
-## 2.7 OpenMP 병렬화
+## 2.7 OpenMP parallelization
 
-반복문 앞에 `#pragma omp parallel for`를 붙여 서로 독립인 반복을 여러 코어에 나눕니다.
+Putting `#pragma omp parallel for` before a loop splits its independent iterations across cores.
 
-- CMake 옵션 `NN_USE_OPENMP`(기본 ON)이고, 컴파일러가 OpenMP를 지원하지 않으면 자동으로 단일 스레드로 빌드됩니다.
-- MSVC는 OpenMP 2.0만 지원합니다. 그래서 반복 변수는 부호 있는 `int`만 쓰고 `collapse`는 쓰지 않습니다.
-- Cygwin의 libgomp는 병렬 영역마다 지연이 매우 커서, Cygwin에서는 기본값을 OFF로 둡니다.
-- 스레드 수는 환경 변수 `OMP_NUM_THREADS`로 조절합니다.
+- The CMake option is `NN_USE_OPENMP` (ON by default). If the compiler has no OpenMP, the project is built single-threaded automatically.
+- MSVC only supports OpenMP 2.0[^openmp], so loop variables are always signed `int` and `collapse` is not used.
+- Cygwin's libgomp has a very large delay per parallel region, so the default is OFF on Cygwin.
+- The number of threads is controlled with the environment variable `OMP_NUM_THREADS`.
+
+---
+
+### Sources
+
+Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
+
+[^ieee754]: IEEE Std 754-2019, *IEEE Standard for Floating-Point Arithmetic* (floating-point addition is not associative, so reordering a sum changes the result).
+[^mt]: M. Matsumoto and T. Nishimura, "Mersenne Twister," *ACM TOMACS* 8(1), 3–30, 1998; T. Nishimura, "Tables of 64-bit Mersenne twisters," *ACM TOMACS* 10(4), 348–357, 2000; `std::mt19937_64` is specified exactly by ISO/IEC 14882:2017.
+[^boxmuller]: G. E. P. Box and M. E. Muller, "A note on the generation of random normal deviates," *Annals of Mathematical Statistics* 29(2), 610–611, 1958.
+[^shuffle]: R. Durstenfeld, "Algorithm 235: Random permutation," *Communications of the ACM* 7(7), 420, 1964 (Fisher–Yates shuffle).
+[^bengio2012]: Y. Bengio, "Practical recommendations for gradient-based training of deep architectures," arXiv:1206.5533, 2012 (mini-batches, finite-difference gradient checking).
+[^openmp]: OpenMP Architecture Review Board, *OpenMP C and C++ Application Program Interface*, Version 2.0, March 2002.
+[^llmc]: A. Karpathy, *llm.c*, https://github.com/karpathy/llm.c (explicit forward/backward passes of GPT-2 in C; used as inspiration, no code copied).
+[^relu]: V. Nair and G. E. Hinton, "Rectified linear units improve restricted Boltzmann machines," *ICML*, 2010.
+[^gelu]: D. Hendrycks and K. Gimpel, "Gaussian error linear units (GELUs)," arXiv:1606.08415, 2016.

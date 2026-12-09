@@ -1,44 +1,44 @@
-# 3. 분류기에서 언어 모델로
+# 3. From a classifier to a language model
 
-iris 분류기와 언어 모델은 구조적으로 거의 같습니다. **"입력을 보고 K개 클래스 중 하나를 고르는 분류기"** 라는 점은 동일하고, 다음 세 가지만 다릅니다.
+Structurally, the iris classifier and a language model are almost the same thing. Both are **"a classifier that looks at an input and picks one of K classes"**. Only three things differ:
 
-1. 클래스가 꽃 3종이 아니라 **어휘(vocabulary) V개**입니다.
-2. 입력이 실수 벡터가 아니라 **이전 토큰들**이라서, 숫자로 바꾸는 **임베딩**이 필요합니다.
-3. 정답 레이블을 사람이 붙이지 않습니다. **텍스트 자체가 정답**(다음 글자)입니다. 이를 자기지도학습이라고 합니다.
+1. The classes are not 3 kinds of flowers but the **V tokens of a vocabulary**.
+2. The input is not a real-valued vector but **the previous tokens**, which need an **embedding** to become numbers.
+3. Nobody labels the data: **the text itself is the answer** (the next character). This is called self-supervised learning.
 
 ---
 
-## 3.1 Softmax와 Cross-Entropy
+## 3.1 Softmax and cross-entropy
 
-출력층의 원시 점수(logit) $z \in \mathbb{R}^V$를 확률로 바꿉니다.
+The raw output scores (logits) $z \in \mathbb{R}^V$ are turned into probabilities:
 
 $$
 p_i = \mathrm{softmax}(z)_i = \frac{e^{z_i}}{\sum_j e^{z_j}}
 $$
 
-정답 클래스 $y$의 음의 로그 확률이 손실입니다.
+The loss is the negative log-probability of the correct class $y$:[^bengio2003]
 
 $$
 L = -\log p_y
 $$
 
-**기울기 유도**: $\dfrac{\partial p_y}{\partial z_i} = p_y(\mathbb{1}[i=y] - p_i)$이므로
+**Gradient**: since $\dfrac{\partial p_y}{\partial z_i} = p_y(\mathbb{1}[i=y] - p_i)$,
 
 $$
 \frac{\partial L}{\partial z_i} = -\frac{1}{p_y}\, p_y(\mathbb{1}[i=y]-p_i) = p_i - \mathbb{1}[i=y]
 $$
 
-즉 **"예측 확률 − 원-핫 정답"** 입니다. 시그모이드+MSE의 기울기 $(a-t)\,a(1-a)$는 출력이 0이나 1 근처에서 포화되면 $a(1-a)\to 0$이 되어 학습이 멈춥니다. Softmax-CE에는 이 곱이 없어서, 틀린 예측일수록 큰 기울기를 받습니다. 배치 평균을 쓰므로 구현은 $(p - \text{onehot})/N$입니다(`src/loss.cpp`).
+That is **"predicted probability minus one-hot target"**. The sigmoid + MSE gradient $(a-t)\,a(1-a)$ goes to zero when an output saturates near 0 or 1 ($a(1-a)\to 0$), and learning stalls. Softmax CE has no such factor: the more wrong a prediction is, the larger its gradient. With the batch average, the implementation returns $(p - \text{onehot})/N$ (`src/loss.cpp`).
 
-수치 안정성을 위해 $\max_j z_j$를 빼고 지수를 계산합니다(`ops::softmax_row`).
+For numerical stability, $\max_j z_j$ is subtracted before exponentiation (`ops::softmax_row`).
 
-**기준선**: 모델이 아무것도 모르면 모든 글자에 $1/V$를 줍니다. 이때 손실은 $\ln V$입니다(샘플 텍스트는 V=49 → 3.89). **손실이 $\ln V$보다 낮아진 만큼이 모델이 배운 것**입니다. 손실을 지수로 바꾼 $e^{L}$을 perplexity(혼란도)라고 하며, "평균적으로 몇 개의 글자 중에서 고민하는가"로 해석할 수 있습니다.
+**Baseline**: a model that knows nothing gives every character probability $1/V$, so its loss is $\ln V$ (for the sample text V=49 → 3.89). **Everything the loss drops below $\ln V$ is what the model has learned.** The exponential of the loss, $e^{L}$, is the perplexity[^shannon]: roughly "how many characters the model is choosing between on average".
 
 ---
 
 ## 3.2 AdamW
 
-언어 모델은 파라미터마다 기울기 크기가 크게 다릅니다(자주 나오는 글자의 임베딩과 드문 글자의 임베딩 등). Adam은 파라미터별로 기울기의 1차·2차 모멘트를 추적해 보폭을 자동으로 조절합니다.
+In a language model, gradient magnitudes differ a lot between parameters (for example, the embeddings of frequent and of rare characters). Adam tracks the first and second moments[^adam] of each parameter's gradient and adapts the step size per parameter:
 
 $$
 \begin{aligned}
@@ -49,121 +49,141 @@ v_t &= \beta_2 v_{t-1} + (1-\beta_2) g_t^2 \\
 \end{aligned}
 $$
 
-- 편향 보정($1-\beta^t$): 초기 $m, v$가 0이어서 생기는 과소추정을 보정합니다.
-- **Decoupled weight decay**($\lambda\theta$ 항, AdamW): 기울기와 분리해 가중치를 0쪽으로 당깁니다. 행렬(2차원 이상)에만 적용하고 바이어스·LayerNorm 파라미터에는 적용하지 않습니다(`src/optim.cpp`).
-- GPT 학습에서는 $\beta_2=0.95$, $\lambda=0.1$을 씁니다(GPT-2/3 관행).
+- Bias correction ($1-\beta^t$) compensates for the underestimate caused by initializing $m, v$ at 0.
+- **Decoupled weight decay** (the $\lambda\theta$ term, AdamW)[^adamw] pulls weights toward 0 independently of the gradient. It is applied only to matrices (2 or more dimensions), not to biases or LayerNorm parameters (`src/optim.cpp`).
+- GPT training uses $\beta_2=0.95$ and $\lambda=0.1$ (GPT-2/3 practice).[^gpt3]
 
-### 학습률 스케줄과 기울기 클리핑
-- **워밍업 + 코사인 감쇠** (`cosine_lr`): 처음 몇 % 스텝은 학습률을 0에서 최대값까지 선형으로 올립니다(초기에 Adam의 분산 추정이 불안정하기 때문). 이후 코사인 곡선으로 최대값의 10%까지 내립니다.
-- **전역 노름 클리핑** (`clip_grad_norm`): 전체 기울기의 L2 노름이 1.0을 넘으면 비율을 유지한 채 줄입니다. 어텐션 학습 초기에 가끔 생기는 기울기 폭주를 막아 줍니다.
+### Learning-rate schedule and gradient clipping
+- **Warmup + cosine decay** (`cosine_lr`): for the first few percent of the steps, the learning rate rises linearly from 0 to its maximum, because Adam's variance estimates are unreliable at the start. It then decays along a cosine curve[^sgdr] to 10% of the maximum.
+- **Global norm clipping** (`clip_grad_norm`): if the L2 norm of all gradients exceeds 1.0, all gradients are scaled down proportionally. This prevents the occasional gradient spikes[^pascanu] early in attention training.
 
 ---
 
-## 3.3 토큰화 (Tokenization)
+## 3.3 Tokenization
 
-`include/nn/data/tokenizer.h`의 `CharTokenizer`:
+`CharTokenizer` in `include/nn/data/tokenizer.h`:
 
-1. 파일을 UTF-8로 읽고 CRLF를 LF로, BOM을 제거로 정규화합니다(Windows와 Linux 체크아웃이 같은 토큰을 내도록).
-2. UTF-8을 유니코드 코드포인트로 디코딩합니다. 그래서 **한글 한 글자도 토큰 하나**입니다.
-3. 등장한 코드포인트를 정렬한 목록이 어휘이고, 그 인덱스가 토큰 ID입니다.
+1. Reads the file as UTF-8, normalizes CRLF to LF and strips a BOM, so Windows and Linux checkouts give the same tokens.
+2. Decodes UTF-8 into Unicode code points[^rfc3629], so **one Korean syllable is also one token**.
+3. The sorted list of code points that occur is the vocabulary, and the index in it is the token ID.
 
 ```
 "The cat" → [T, h, e, ␠, c, a, t] → [id(T), id(h), id(e), id(␠), ...]
 ```
-(ID는 정렬 순서로 정해집니다. 예를 들어 `\n`(U+000A)과 공백(U+0020)은 코드포인트가 작아서 앞쪽 ID를 받습니다.)
+(IDs follow the sort order; for example `\n` (U+000A) and the space (U+0020) have small code points and get the first IDs.)
 
-실제 LLM은 BPE(Byte Pair Encoding) 같은 하위 단어(subword) 토크나이저를 씁니다. 문자 단위보다 시퀀스가 3~4배 짧아져 같은 문맥 길이로 더 많은 내용을 봅니다. 문자 단위는 구현이 단순하고 어휘가 작아서 학습용으로 적합합니다.
+Real LLMs use sub-word tokenizers such as BPE (byte pair encoding).[^bpe] Sequences become 3–4× shorter than with characters, so the same context length covers more text. Character tokenization is simpler and has a small vocabulary, which makes it a good fit for learning.
 
 ---
 
-## 3.4 임베딩 (Embedding)
+## 3.4 Embeddings
 
-토큰 ID는 범주형 값이라 크기에 의미가 없습니다(ID 2가 ID 1의 두 배라는 뜻이 아님). 원-핫 벡터 $e_{id}\in\{0,1\}^V$에 행렬 $E\in\mathbb{R}^{V\times D}$를 곱하면 $E$의 한 행이 선택됩니다.
+A token ID is a categorical value; its magnitude means nothing (ID 2 is not "twice" ID 1). Multiplying a one-hot vector $e_{id}\in\{0,1\}^V$ by a matrix $E\in\mathbb{R}^{V\times D}$ selects one row of $E$:
 
 $$
 \mathrm{emb}(id) = e_{id}^\top E = E_{id,:}
 $$
 
-그래서 Embedding은 "곱셈 없는 Linear"입니다. 순전파는 행 조회이고, 역전파는 사용된 행에 기울기를 **누적**합니다. 같은 토큰이 배치에 여러 번 나오면 기울기를 더해야 하며, 기울기 검증 테스트가 이 경우(반복 ID)를 확인합니다.
+An embedding is therefore "a Linear layer without the multiplication". The forward pass is a row lookup and the backward pass **accumulates** gradients into the used rows. If a token occurs several times in a batch, the gradients must be added; the gradient check tests exactly that case (repeated IDs).
 
 $$
 \frac{\partial L}{\partial E_{v,:}} = \sum_{k:\,id_k = v} \frac{\partial L}{\partial y_k}
 $$
 
-학습이 진행되면 비슷하게 쓰이는 글자(모음끼리, 숫자끼리)의 임베딩 벡터가 서로 가까워집니다.
+As training proceeds, the vectors of characters that are used in similar ways (vowels, digits, …) move closer together.
 
 ---
 
-## 3.5 다음 토큰 예측과 데이터 구성
+## 3.5 Next-token prediction and data layout
 
-텍스트 $t_1 t_2 \dots t_M$에서
+From a text $t_1 t_2 \dots t_M$:
 
-- **창(window) 방식** (CharMLP): 입력 $t_{i..i+n-1}$, 정답 $t_{i+n}$ → `TextDataset::window_batch`
-- **시퀀스 방식** (GPT): 입력 $t_{i..i+T-1}$, 정답 $t_{i+1..i+T}$. 한 시퀀스에서 $T$개 예측을 동시에 학습합니다 → `TextDataset::sequence_batch`
+- **Window** (CharMLP): input $t_{i..i+n-1}$, target $t_{i+n}$ → `TextDataset::window_batch`
+- **Sequence** (GPT): input $t_{i..i+T-1}$, targets $t_{i+1..i+T}$; one sequence trains $T$ predictions at once → `TextDataset::sequence_batch`
 
-텍스트의 마지막 10%는 **검증용**으로 떼어 두고 학습에 쓰지 않습니다. 학습 손실만 보면 암기와 일반화를 구분할 수 없기 때문입니다.
+The last 10% of the text is held out **for validation** and never used for training. The training loss alone cannot tell memorization from generalization.
 
 ---
 
-## 3.6 문자 MLP 언어 모델 (Bengio et al., 2003)
+## 3.6 Character MLP language model (Bengio et al., 2003)
 
 `include/nn/models/char_mlp.h`
 
 ```
-이전 n글자 ids ─ Embedding(V,D) ─▶ [B, n, D] ─ reshape ─▶ [B, n·D]
-   ─ Linear(n·D, H) ─ tanh ─ Linear(H, V) ─▶ logits [B, V] ─ Softmax-CE
+previous n character ids ─ Embedding(V,D) ─▶ [B, n, D] ─ reshape ─▶ [B, n·D]
+   ─ Linear(n·D, H) ─ tanh ─ Linear(H, V) ─▶ logits [B, V] ─ softmax CE
 ```
 
-- 기본값: n=8, D=24, H=256 → 샘플 텍스트(V=49)에서 파라미터 63,177개
-- 2장의 MLP와 다른 점은 **입력 쪽의 Embedding과 출력 쪽의 V-way softmax뿐**입니다.
-- 출력층 가중치를 0.1배로 작게 초기화해서 첫 예측이 균등분포에 가깝게(손실 ≈ ln V) 시작합니다.
+- Defaults: n=8, D=24, H=256 → 63,177 parameters on the sample text (V=49)
+- Compared with the chapter 2 MLP, **only the embedding at the input and the V-way softmax at the output are new**.[^bengio2003]
+- The output weights are scaled by 0.1 at initialization, so the first predictions are close to uniform (loss ≈ ln V).
 
-**한계**: 문맥 길이 $n$이 고정이고, 입력 위치마다 다른 가중치를 씁니다(`fc1`의 열 블록이 위치마다 따로 있음). 그래서 "3글자 전의 e"와 "5글자 전의 e"에서 배운 것이 공유되지 않고, $n$을 늘리면 파라미터가 선형으로 늘어납니다. 4장의 어텐션이 이 문제를 해결합니다.
+**Limitation**: the context length $n$ is fixed and every input position has its own weights (`fc1` has a separate block of columns per position). What the model learns about "an e three characters back" is not shared with "an e five characters back", and the parameter count grows linearly with $n$. The attention in chapter 4 solves this.
 
 ---
 
-## 3.7 텍스트 생성 (샘플링)
+## 3.7 Generating text (sampling)
 
-학습된 모델로 텍스트를 쓰는 방법(`generate()`, `src/models/language_model.cpp`):
+How a trained model writes text (`generate()`, `src/models/language_model.cpp`):
 
 ```
 prompt = encode("The ")
-반복:
-    logits = model.next_token_logits(prompt)     # 마지막 위치의 V개 점수
+repeat:
+    logits = model.next_token_logits(prompt)     # V scores for the last position
     p = softmax(logits / temperature)
-    (top-k이면 상위 k개 외에는 확률 0)
-    next ~ Categorical(p)                        # 확률에 비례해 무작위 선택
+    (with top-k, every token outside the k best gets probability 0)
+    next ~ Categorical(p)                        # random draw proportional to p
     prompt.append(next)
 ```
 
-- **temperature** $\tau$: $\mathrm{softmax}(z/\tau)$. $\tau<1$이면 분포가 뾰족해져 안전하지만 반복적인 글이 되고, $\tau>1$이면 평평해져 창의적이지만 오류가 늘어납니다.
-- **top-k**: 상위 k개 토큰 안에서만 고릅니다. 확률이 낮은 이상한 글자가 끼어드는 것을 막습니다. `top_k=1`은 항상 최댓값을 고르는 탐욕적(greedy) 디코딩입니다(테스트로 결정성을 확인).
+- **Temperature** $\tau$[^temperature]: $\mathrm{softmax}(z/\tau)$. With $\tau<1$ the distribution gets sharper (safe but repetitive text); with $\tau>1$ it gets flatter (creative but more errors).
+- **Top-k**: sample only among the k most likely tokens[^topk][^holtzman], so unlikely odd characters do not slip in. `top_k=1` always picks the maximum (greedy decoding); a test checks that it is deterministic.
 
 ---
 
-## 3.8 과적합과 조기 종료
+## 3.8 Overfitting and early stopping
 
-데이터가 작으면(샘플 텍스트는 약 9,300자) 모델이 텍스트를 **외웁니다**. 학습 손실은 계속 내려가지만 검증 손실은 어느 시점부터 올라갑니다(6장의 실제 곡선 참고). 대응 방법:
+With little data (the sample text has about 9,300 characters) the model **memorizes** the text: the training loss keeps falling while the validation loss starts to rise at some point (see the real curves in chapter 6). Countermeasures:
 
-| 방법 | 이 프로젝트 |
+| Method | In this project |
 |---|---|
-| 조기 종료(검증 손실 최저 시점 저장) | ✅ `charlm_train`, `gpt_train`이 최저 val 체크포인트를 저장 |
-| weight decay | ✅ AdamW |
-| 더 많은 데이터 | 사용자가 `--text`로 큰 텍스트 지정(5장) |
-| dropout | ❌ (향후 과제) |
+| Early stopping (save at the lowest validation loss) | ✅ `charlm_train` and `gpt_train` save the best-validation checkpoint |
+| Weight decay | ✅ AdamW |
+| More data | the user passes a larger text with `--text` (chapter 5) |
+| Dropout[^dropout] | ❌ (future work) |
 
 ---
 
-## 3.9 체크포인트 형식
+## 3.9 Checkpoint format
 
-`include/nn/serialize.h`. 리틀엔디언 바이너리 형식이라 OS나 컴파일러가 달라도 같은 파일을 읽습니다.
+`include/nn/serialize.h`. A little-endian binary format, so the same file can be read on any OS and with any compiler.
 
 ```
 "NNCK"  u32 version(=1)
 string  model_type            ("char_mlp" | "gpt")
-u32 n,  n × (string key, i32 value)     # 모델 설정 (vocab_size, n_layer, ...)
-u32 V,  V × u32 codepoint                # 토크나이저 어휘
-u32 P,  P × (string name, u32 ndim, ndim × i32, float32[])   # 파라미터
+u32 n,  n × (string key, i32 value)     # model config (vocab_size, n_layer, ...)
+u32 V,  V × u32 codepoint                # tokenizer vocabulary
+u32 P,  P × (string name, u32 ndim, ndim × i32, float32[])   # parameters
 ```
 
-`lm_generate`는 `model_type`을 보고 알맞은 모델을 생성한 뒤 가중치를 불러옵니다. 파라미터 이름과 모양이 하나라도 다르면 오류를 냅니다.
+`lm_generate` looks at `model_type`, constructs the matching model and loads the weights. Any mismatch in a parameter name or shape is an error.
+
+---
+
+### Sources
+
+Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
+
+[^bengio2003]: Y. Bengio, R. Ducharme, P. Vincent and C. Jauvin, "A neural probabilistic language model," *JMLR* 3, 1137–1155, 2003.
+[^shannon]: C. E. Shannon, "Prediction and entropy of printed English," *Bell System Technical Journal* 30(1), 50–64, 1951.
+[^adam]: D. P. Kingma and J. Ba, "Adam: A method for stochastic optimization," *ICLR*, 2015. arXiv:1412.6980.
+[^adamw]: I. Loshchilov and F. Hutter, "Decoupled weight decay regularization," *ICLR*, 2019. arXiv:1711.05101.
+[^gpt3]: T. B. Brown et al., "Language models are few-shot learners," *NeurIPS*, 2020. arXiv:2005.14165 (Adam β₂ = 0.95, weight decay 0.1).
+[^sgdr]: I. Loshchilov and F. Hutter, "SGDR: Stochastic gradient descent with warm restarts," *ICLR*, 2017. arXiv:1608.03983 (cosine schedule).
+[^pascanu]: R. Pascanu, T. Mikolov and Y. Bengio, "On the difficulty of training recurrent neural networks," *ICML*, 2013. arXiv:1211.5063 (gradient-norm clipping).
+[^rfc3629]: F. Yergeau, "UTF-8, a transformation format of ISO 10646," RFC 3629, IETF, 2003.
+[^bpe]: R. Sennrich, B. Haddow and A. Birch, "Neural machine translation of rare words with subword units," *ACL*, 2016. arXiv:1508.07909.
+[^temperature]: G. Hinton, O. Vinyals and J. Dean, "Distilling the knowledge in a neural network," arXiv:1503.02531, 2015 (softmax temperature).
+[^topk]: A. Fan, M. Lewis and Y. Dauphin, "Hierarchical neural story generation," *ACL*, 2018. arXiv:1805.04833 (top-k sampling).
+[^holtzman]: A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751.
+[^dropout]: N. Srivastava et al., "Dropout: A simple way to prevent neural networks from overfitting," *JMLR* 15, 1929–1958, 2014. Dropout is also covered by US 9,406,017 B2 (patent P2 in chapter 9.5).
