@@ -51,3 +51,18 @@ add_test(NAME charlm_sample_text
 add_test(NAME lm_generate_charlm
   COMMAND lm_generate --ckpt ${CMAKE_CURRENT_BINARY_DIR}/charlm.ckpt --tokens 50)
 set_tests_properties(lm_generate_charlm PROPERTIES DEPENDS charlm_sample_text)
+
+# Stage 5: a tiny GPT must learn the sample text (ln V = 3.89).
+add_test(NAME gpt_sample_text
+  COMMAND gpt_train --text ${PROJECT_SOURCE_DIR}/data/sample.txt
+          --block 32 --layers 2 --heads 2 --embd 32 --batch 8 --steps 300
+          --lr 0.003 --warmup 30 --eval-every 100 --eval-batches 4
+          --sample-tokens 80 --target-val-loss 2.6 --seed 1
+          --save ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt
+          --log ${CMAKE_CURRENT_BINARY_DIR}/gpt.csv)
+add_test(NAME lm_generate_gpt
+  COMMAND lm_generate --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt --tokens 50 --top-k 5)
+set_tests_properties(lm_generate_gpt PROPERTIES DEPENDS gpt_sample_text)
+
+# Performance smoke test (the full benchmark is run separately in CI)
+add_test(NAME bench_quick COMMAND nn_bench --quick --json ${CMAKE_CURRENT_BINARY_DIR}/bench.json)

@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "nn/models/char_mlp.h"
+#include "nn/models/minigpt.h"
 #include "nn/ops.h"
 #include "nn/serialize.h"
 
@@ -56,6 +57,8 @@ std::unique_ptr<LanguageModel> load_language_model(const std::string& path, Char
     std::unique_ptr<LanguageModel> model;
     if (h.model_type == "char_mlp") {
         model.reset(new CharMLP(CharMLP::config_from(h.config), rng));
+    } else if (h.model_type == "gpt") {
+        model.reset(new MiniGPT(MiniGPT::config_from(h.config), rng));
     }
     if (!model) throw std::runtime_error("unknown model type in checkpoint: " + h.model_type);
     load_checkpoint_params(path, model->parameters());

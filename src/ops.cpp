@@ -35,9 +35,15 @@ void linear_forward(real* y, const real* x, const real* W, const real* b, int N,
         real* yr = y + static_cast<size_t>(n) * O;
         for (int o = 0; o < O; ++o) {
             const real* wr = W + static_cast<size_t>(o) * I;
+            // 8 independent partial sums: lets the compiler use SIMD without
+            // -ffast-math (a single running sum forces strict sequential order).
+            real acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+            int i = 0;
+            for (; i + 8 <= I; i += 8)
+                for (int k = 0; k < 8; ++k) acc[k] += xr[i + k] * wr[i + k];
             real s = b ? b[o] : real(0);
-            for (int i = 0; i < I; ++i) s += xr[i] * wr[i];
-            yr[o] = s;
+            for (; i < I; ++i) s += xr[i] * wr[i];
+            yr[o] = s + ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
         }
     }
 }

@@ -1,6 +1,8 @@
 // Tokenizer, text batching, checkpoint round trip and generation.
 
+#include <cmath>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -8,6 +10,7 @@
 #include "nn/data/tokenizer.h"
 #include "nn/models/char_mlp.h"
 #include "nn/models/language_model.h"
+#include "nn/models/minigpt.h"
 #include "test_util.h"
 
 using namespace nn;
@@ -80,9 +83,42 @@ static void TestCheckpoint(const std::string& dir) {
     CHECK(generate(model, {2}, 10, so, r3) == generate(model, {2}, 10, so, r4));
 }
 
+// The causal mask must make position t independent of every token after t.
+static void TestCausality(const std::string& dir) {
+    std::printf("[gpt causality / checkpoint]\n");
+    GPTConfig c;
+    c.vocab_size = 10;
+    c.block_size = 8;
+    c.n_layer = 2;
+    c.n_head = 2;
+    c.n_embd = 16;
+    Rng rng(11);
+    MiniGPT model(c, rng);
+    std::vector<int> a = {1, 2, 3, 4, 5, 6, 7, 8};
+    std::vector<int> b = a;
+    b[5] = 0;  // change the token at position 5 only
+    Tensor la = model.forward(a, 1, 8), lb = model.forward(b, 1, 8);
+    for (int t = 0; t < 8; ++t) {
+        double diff = 0;
+        for (int v = 0; v < 10; ++v) diff += std::fabs(la.at(t, v) - lb.at(t, v));
+        if (t < 5) CHECK(diff == 0.0);   // the past cannot see the future
+        else CHECK(diff > 0.0);          // later positions do see it
+    }
+    // checkpoint round trip for the GPT
+    CharTokenizer tok = CharTokenizer::build("0123456789");
+    const std::string path = dir + "/test_gpt.ckpt";
+    save_language_model(path, model, tok);
+    CharTokenizer tok2;
+    std::unique_ptr<LanguageModel> loaded = load_language_model(path, tok2);
+    CHECK(loaded->type() == "gpt" && loaded->context_size() == 8);
+    Tensor l1 = model.next_token_logits(a), l2 = loaded->next_token_logits(a);
+    for (size_t i = 0; i < l1.size(); ++i) CHECK(l1[i] == l2[i]);
+}
+
 int main(int argc, char** argv) {
     TestUtf8();
     TestBatches();
     TestCheckpoint(argc > 1 ? argv[1] : ".");
+    TestCausality(argc > 1 ? argv[1] : ".");
     return test::finish("test_lm");
 }

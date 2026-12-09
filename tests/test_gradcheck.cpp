@@ -7,6 +7,10 @@
 #include "nn/layers/activations.h"
 #include "nn/layers/embedding.h"
 #include "nn/models/char_mlp.h"
+#include "nn/layers/layernorm.h"
+#include "nn/layers/attention.h"
+#include "nn/layers/transformer_block.h"
+#include "nn/models/minigpt.h"
 #include "nn/layers/linear.h"
 #include "nn/layers/sequential.h"
 #include "nn/loss.h"
@@ -134,10 +138,50 @@ static void TestLanguageModels(Rng& rng) {
     }
 }
 
+static void TestTransformer(Rng& rng) {
+    std::printf("[transformer]\n");
+    {
+        LayerNorm ln(6, "ln");
+        rng.fill_uniform(ln.gamma.value, real(0.5), real(1.5));
+        rng.fill_uniform(ln.beta.value, -1, 1);
+        test::check_layer("LayerNorm", ln, RandomTensor({4, 6}, rng, 2), rng);
+    }
+    {
+        CausalSelfAttention attn(8, 2, rng, "attn");
+        test::check_layer("CausalSelfAttention", attn, RandomTensor({2, 5, 8}, rng), rng);
+    }
+    {
+        TransformerBlock blk(8, 2, rng, "blk");
+        test::check_layer("TransformerBlock", blk, RandomTensor({2, 4, 8}, rng), rng);
+    }
+    {
+        GPTConfig c;
+        c.vocab_size = 9;
+        c.block_size = 6;
+        c.n_layer = 2;
+        c.n_head = 2;
+        c.n_embd = 8;
+        MiniGPT model(c, rng);
+        const int B = 2, T = 5;
+        std::vector<int> x = {1, 2, 3, 4, 5, 8, 7, 6, 0, 0};
+        std::vector<int> y = {2, 3, 4, 5, 6, 7, 6, 0, 0, 1};
+        SoftmaxCrossEntropy ce;
+        auto f = [&]() { return static_cast<double>(ce.forward(model.forward(x, B, T), y)); };
+        model.zero_grad();
+        f();
+        model.backward(ce.backward());
+        for (Parameter* p : model.parameters()) {
+            Tensor g = p->grad;
+            test::check_grad("MiniGPT+CE " + p->name, p->value, g, f);
+        }
+    }
+}
+
 int main() {
     Rng rng(1234);
     TestLayers(rng);
     TestLosses(rng);
     TestLanguageModels(rng);
+    TestTransformer(rng);
     return test::finish("test_gradcheck");
 }
