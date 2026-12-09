@@ -74,6 +74,26 @@ $$
 
 Real LLMs use sub-word tokenizers such as BPE (byte pair encoding).[^bpe] Sequences become 3–4× shorter than with characters, so the same context length covers more text. Character tokenization is simpler and has a small vocabulary, which makes it a good fit for learning.
 
+### BPE tokenizer (`--tokenizer bpe --vocab N`)
+
+`BpeTokenizer` (`include/nn/data/bpe_tokenizer.h`) starts from the character vocabulary and learns merges on the training text:
+
+```
+seq = characters of the text (ids 0 .. B-1)
+for new_id = B, B+1, ... until vocab_size:
+    count every adjacent pair (a, b) in seq
+    pick the most frequent pair (ties: smallest a, then smallest b -> deterministic)
+    stop if it occurs fewer than 2 times
+    record merge (a, b) -> new_id, replace every "a b" in seq by new_id
+```
+
+- **Encoding** splits a new text into characters and applies the learned merges **in training order**, which reproduces the training segmentation exactly. **Decoding** concatenates the strings of the tokens, so `decode(encode(text)) == text` (tested, including Korean text).
+- **Simplifications** compared with GPT-2: the base symbols are the characters (code points) of the training text instead of the 256 bytes, so unseen characters are skipped. There is also no pre-splitting into words, so merges may span spaces (for example `"e "` or `" the"`).
+- **Cost**: pair counting uses a dense $n \times n$ table, which is fast for a few hundred tokens but grows as $O(V^2)$ per merge (roadmap: faster training for large vocabularies).
+- **Comparing models**: a token now stands for several characters, so a loss per token is not comparable across tokenizers. `gpt_train` therefore also prints the **loss per character** $=$ loss per token $/$ (characters per token), measured on the whole text.
+
+On tiny-shakespeare, a 512-token vocabulary encodes 2.217 characters per token (chapter 6.9).
+
 ---
 
 ## 3.4 Embeddings
@@ -149,8 +169,8 @@ With little data (the sample text has about 9,300 characters) the model **memori
 |---|---|
 | Early stopping (save at the lowest validation loss) | ✅ `charlm_train` and `gpt_train` save the best-validation checkpoint |
 | Weight decay | ✅ AdamW |
-| More data | the user passes a larger text with `--text` (chapter 5) |
-| Dropout[^dropout] | ❌ (future work) |
+| More data | `--text FILE`; tiny-shakespeare results in chapter 6.9 |
+| Dropout[^dropout] | ✅ `gpt_train --dropout p` (off by default; see section 4.15) |
 
 ---
 
@@ -159,14 +179,18 @@ With little data (the sample text has about 9,300 characters) the model **memori
 `include/nn/serialize.h`. A little-endian binary format, so the same file can be read on any OS and with any compiler.
 
 ```
-"NNCK"  u32 version(=1)
+"NNCK"  u32 version(=2)
 string  model_type            ("char_mlp" | "gpt")
-u32 n,  n × (string key, i32 value)     # model config (vocab_size, n_layer, ...)
-u32 V,  V × u32 codepoint                # tokenizer vocabulary
+u32 n,  n × (string key, i32 value)     # model config (vocab_size, n_layer, rope, ...)
+string  tokenizer_kind        ("char" | "bpe")               # version 2 only
+u32 V,  V × u32 codepoint                # character vocabulary
+[bpe:  u32 M, M × (i32 a, i32 b)]        # merge table
 u32 P,  P × (string name, u32 ndim, ndim × i32, float32[])   # parameters
 ```
 
-`lm_generate` looks at `model_type`, constructs the matching model and loads the weights. Any mismatch in a parameter name or shape is an error.
+`lm_generate` looks at `model_type`, constructs the matching model and loads the weights. Any mismatch in a parameter name or shape is an error. Version-1 files (written before the tokenizer kind existed) are read as character-tokenizer checkpoints; a test writes such a file by hand and loads it. Model options added later (`tie_weights`, `dropout_permille`, `rope`) default to 0 when a key is missing, so older checkpoints keep working.
+
+A separate **training-state** file (`--state`, section 4.13) holds what is needed to resume training exactly. It is not needed for inference.
 
 ---
 

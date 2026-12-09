@@ -103,12 +103,15 @@ Every program prints its options with `--help`. They assume they are run from th
 | `--batch` | 0 | 0 means the full batch |
 | `--standardize` | off | z-score the inputs |
 | `--target-acc` | 0 | exit code 1 if the final accuracy is below this value (for CI) |
+| `--grad-accum` | 1 | mini-batches per optimizer step (their gradients are averaged) |
+| `--state` / `--resume` / `--stop-after` | | save the training state after every epoch / continue / stop after N epochs (bit-identical) |
 
 ### charlm_train
 ```bash
 ./build/bin/charlm_train --text data/sample.txt --context 8 --embd 24 --hidden 256 \
     --steps 3000 --lr 0.003 --save charlm.ckpt --prompt "The " --temperature 0.8
 ```
+It also accepts `--tokenizer bpe --vocab N`, `--grad-accum N` and `--state FILE` / `--resume` / `--stop-after N`, with the same meaning as for `gpt_train`.
 
 ### gpt_train
 ```bash
@@ -133,6 +136,11 @@ Every program prints its options with `--help`. They assume they are run from th
 | `--state` | (none) | save the full training state (weights, AdamW, RNG, progress) at every evaluation |
 | `--resume` | off | continue from `--state FILE`; the result is bit-identical to an uninterrupted run |
 | `--stop-after` | (none) | stop at the first evaluation at or after this step (for time-limited sessions) |
+| `--dropout` | 0 | dropout probability for embeddings, attention weights and residual branches (section 4.15; patent note in 9.5) |
+| `--rope` | off | rotary position embeddings instead of the learned `wpe` table (section 4.16); the head size must be even |
+| `--tokenizer` / `--vocab` | char / 256 | `bpe` trains a byte-pair-encoding vocabulary of N tokens on the text (section 3.3) |
+
+With `--tokenizer bpe` the losses are per token. The program also prints the best validation loss **per character**, which is comparable across tokenizers.
 
 The number of threads is controlled with the `OMP_NUM_THREADS` environment variable.
 
@@ -145,6 +153,13 @@ The number of threads is controlled with the `OMP_NUM_THREADS` environment varia
 ```
 Use the same model and training options in both sessions. The state file stores the parameter names and shapes and refuses a mismatching model. The CSV log is appended to when resuming. If a run is killed, `--resume` continues from the last evaluation.
 
+#### Regularization and modern options
+```bash
+# RoPE + dropout + BPE, as used for tiny-shakespeare in chapter 6.9
+./build/bin/gpt_train --text tinyshakespeare.txt --tokenizer bpe --vocab 512 --rope --dropout 0.1 \
+    --block 128 --layers 4 --heads 4 --embd 128 --batch 16 --steps 2000
+```
+
 #### Larger effective batches
 ```bash
 # 4 x 16 = 64 sequences per update, with the memory of 16
@@ -155,8 +170,9 @@ Use the same model and training options in both sessions. The state file stores 
 ```bash
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompt "Attention " --tokens 400 --temperature 0.8 --top-k 10
 ./build/bin/lm_generate --ckpt gpt.ckpt --tokens 400 --no-kv-cache    # full recomputation per token
+./build/bin/lm_generate --ckpt gpt.ckpt --prompts "ROMEO:|JULIET:|KING:" --tokens 200   # one batch
 ```
-Characters in `--prompt` that are not in the vocabulary are skipped. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window and may differ after the cache has been rebuilt. Checkpoints from before weight tying existed load unchanged (`tie_weights` defaults to 0).
+Characters in `--prompt` that are not in the vocabulary are skipped. The tokenizer (char or BPE) is read from the checkpoint. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window; after that the cache is rebuilt (learned positions) or slides (RoPE), and the output may differ. `--prompts` separates several prompts with `|` and generates them as one batch (section 4.17). Older checkpoints load unchanged: options added later default to off, and version-1 files are read as character checkpoints.
 
 ### nn_bench
 ```bash
@@ -185,9 +201,9 @@ Any UTF-8 text works (Korean included). The last 10% is used for validation. To 
 ```bash
 curl -L -o data/tinyshakespeare.txt https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt
 ./build/bin/gpt_train --text data/tinyshakespeare.txt --block 128 --layers 4 --heads 4 --embd 128 \
-    --batch 32 --steps 5000 --eval-every 250
+    --batch 16 --steps 2000 --eval-every 200
 ```
-(This data is not included in the repository. Larger data reduces overfitting and improves the generated text.)
+(This data is not included in the repository. Results of these settings are in chapter 6.9. In a network with TLS inspection, use a download tool that trusts the system certificate store, for example PowerShell `Invoke-WebRequest`, instead of disabling certificate checks.)
 
 ---
 

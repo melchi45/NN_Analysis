@@ -163,7 +163,7 @@ At a validation loss around 1.9, the models learn frequent words (`the`, `large`
 
 ## 6.6 Test results (ctest)
 
-All 12 tests pass with both toolchains.
+All 17 tests pass with both toolchains (MSVC: fresh build directory).
 
 | Test | g++ 14 (Cygwin, 1 thread) | MSVC 2022 + OpenMP |
 |---|---|---|
@@ -179,7 +179,12 @@ All 12 tests pass with both toolchains.
 | gpt_sample_text | ✅ | ✅ |
 | lm_generate_gpt | ✅ | ✅ |
 | bench_quick | ✅ | ✅ |
-| Total time | about 9 s | a few seconds (excluding the first-run delay of new executables on Windows) |
+| gpt_resume_bit_identical | ✅ | ✅ |
+| charlm_resume_bit_identical | ✅ | ✅ |
+| mlp_resume_bit_identical | ✅ | ✅ |
+| gpt_rope_dropout_bpe | ✅ | ✅ |
+| lm_generate_batch | ✅ | ✅ |
+| Total time | about 15 s | a few seconds per test (excluding the first-run delay of new executables on Windows) |
 
 On Windows, freshly built executables can be delayed by tens of seconds the first time they run (probably an antivirus scan). Running the same tests again takes 1–2 seconds each. The Linux/macOS results (GitHub Actions) can be seen in the CI of the pull request.
 
@@ -195,6 +200,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | 4 | tokenization, embeddings, next-character prediction | val loss 3.89 → 1.90 (perplexity 49 → 6.7) |
 | 5 | self-attention, transformer, GPT | val loss 1.93; overfitting is the bottleneck on small data; 5× speed-up with 20 threads |
 | + | KV cache, weight tying, gradient accumulation, resumable training (6.8) | 24× faster generation; exact equivalence checks pass |
+| + | dropout, RoPE, sliding KV cache, BPE, batched generation; tiny-shakespeare (6.9) | 1.1 MB text: val 1.60 nats/char (perplexity 5.0) with BPE + RoPE + dropout; no overfitting |
 
 ---
 
@@ -238,10 +244,74 @@ Tying removes 3,136 parameters (V·C) but does not improve the validation loss o
 
 ---
 
+## 6.9 Dropout, RoPE, BPE, batched generation and tiny-shakespeare
+
+### Correctness checks (g++ 14, all in ctest)
+
+| Feature | Check | Result |
+|---|---|---|
+| Defaults unchanged | MLP final loss, char-MLP best val, GPT val at step 100, before vs. after this change | 0.0214841 / 1.8984 @ 1250 / 2.5525: identical |
+| Dropout | finite-difference check with a fixed mask; evaluation mode is the identity | pass (0.0% of the tolerance) |
+| Dropout modes | GPT with p = 0.3 in evaluation mode vs. the same weights without dropout | difference **0**; training mode draws a new mask every pass |
+| RoPE | gradient check of attention with RoPE, and of a GPT with dropout + RoPE + tying | pass (worst 0.6% of the tolerance) |
+| RoPE sliding cache, 1 layer | cached logits vs. recomputing the last `block_size` tokens, 16 tokens with block 8 | difference **0** before and after sliding |
+| RoPE sliding cache, 2 layers | same | 0 inside the window, 0.003 after sliding (longer effective context, section 4.10) |
+| Batched generation | 3 prompts of lengths 1/3/6, 12 greedy tokens past the window, learned positions and RoPE | identical to separate generation |
+| BPE | round trip (English + Korean), deterministic training, checkpoint v2 save/load | pass |
+| Checkpoint v1 | hand-written version-1 file loads as a character checkpoint | identical logits |
+| Resume | `gpt_train` with dropout + RoPE + tying + accumulation; `charlm_train` with BPE + accumulation; `mlp_train` stopped after 40 of 80 epochs | all bit-identical to uninterrupted runs |
+
+### Generation speed (g++ 14, 1 thread, `nn_bench`: L4, C128, T64)
+
+| Mode | Tokens/s |
+|---|---|
+| one sequence, recompute the context per token | 241 |
+| one sequence, KV cache | 5,787 (24.0×) |
+| 8 prompts, one after another (KV cache) | 5,595 |
+| 8 prompts, batched (KV cache) | **7,623 (1.4×)** |
+
+Batching turns 8 matrix-vector products into one matrix-matrix product for the projections and the MLP. On one thread the gain is moderate (1.4×), because per-sequence attention and the small matrix sizes limit it. Batching pays off more with larger models and with multi-threading, where one bigger matrix product parallelizes better than eight small ones.
+
+### tiny-shakespeare (1.1 MB)
+
+Data: tiny-shakespeare, 1,115,394 characters (public domain; downloaded, not committed). The last 10% is used for validation. Build: MSVC 2022 + OpenMP, 20 threads. All three runs use the same model size and schedule: block 128, 4 layers, 4 heads, C = 128, batch 16 (2,048 tokens per step), 2,000 steps, AdamW lr 1e-3 with 100 warmup steps and cosine decay, seed 1.
+
+![tiny-shakespeare loss per character](images/tinyshakespeare_loss.png)
+
+| Run | Parameters | Tokens (train) | Chars/token | Val loss per token | **Val loss per character** | Train/val gap per char | Throughput | Time |
+|---|---|---|---|---|---|---|---|---|
+| A: char, learned positions | 826,368 | 1,003,855 | 1.000 | 1.770 | **1.770** | 0.15 | 5,184 tok/s | 13 min |
+| B: char, RoPE + dropout 0.1 | 809,984 | 1,003,855 | 1.000 | 1.687 | **1.687** | 0.15 | 4,039 tok/s | 17 min |
+| C: BPE 512, RoPE + dropout 0.1 | 924,416 | 452,833 | 2.217 | 3.550 | **1.601** | 0.20 | 3,877 tok/s | 18 min |
+
+(Loss per character = loss per token ÷ characters per token. The best validation loss of every run occurred at the last step, 2,000.)
+
+**Observations**
+
+1. **More data removes the overfitting seen on the 9 KB text.** In all three runs the validation loss is still falling at step 2,000, and train and validation stay close. On the sample text the same architecture overfitted after about 900 steps (6.4).
+2. **RoPE + dropout beat learned positions:** 1.770 → 1.687 per character with 16,384 fewer parameters (no `wpe` table). This run changes two things at once, so it does not separate the contribution of RoPE from that of dropout. Both are known to help, and the gap of 0.08 is visible from step 200 onward.
+3. **BPE is the best per character (1.601).** With 2.2 characters per token, a 128-token context covers about 280 characters instead of 128, and each step processes 2.2× more text. Part of the gain is therefore *more text seen in the same number of steps*, not only better modelling; per unit of text seen the comparison would be closer. The larger vocabulary adds 114,432 embedding/output parameters. The BPE run has the largest train/val gap, because it passes over its 453 k training tokens about 9 times, compared with about 4 times for the character runs.
+4. **Cost.** RoPE and dropout cost about 22% throughput in this implementation: the rotation angles are recomputed in every forward pass (the cos/sin values could be cached), and the masks are drawn serially. BPE adds a larger output layer (V = 512).
+5. **Perplexity.** 1.601 nats per character is $e^{1.601} \approx 5.0$, which means the model chooses between about 5 characters on average. That compares with 65 for a uniform guess and 6.7 for the char-MLP on the small text. For reference, the nanoGPT README[^nanogpt] reports a best validation loss of 1.4697 on this data set for a character-level GPT with 6 layers, 6 heads, 384 channels and a 256-character context. That is about 10.8 M parameters by the formula of section 4.8, roughly 13× more than run A. The README also gives about 1.88 for a smaller CPU configuration with context 64, 4 layers, 4 heads and 128 channels. Run A uses the same width and depth with a 128-character context and reaches 1.770.
+
+**Samples** (`--prompt ROMEO: --temperature 0.8 --top-k 20`, best checkpoint, KV cache):
+
+| Run | Generated text (beginning) |
+|---|---|
+| A | `ROMEO:` / `Sis may songs son which out live make of first` / `A heaven that I be the hath chopad but to contry!` / `KING RICHARD III:` / `Doth is not us you sue with we lits every this dond,` |
+| B | `ROMEO:` / `What be she worse, but love you know to tready.` / `POMPEY:` / `Why, sir?` / `BRUTUS:` / `My duke as been:` |
+| C | `ROMEO: I must dost bloody gentle to friends,` / `Being cursting in the pebled of affect.` / `Fare will be a worthy grief, her traitor,` / `Or a prayer, wife the stuffer'd in his peace:` / `And yet thy heavens have home, which would not too;` |
+
+All three learned the format of a play: speaker names in capitals followed by a colon, verse lines and blank lines between speeches. The BPE model produces mostly real words and nearly metrical lines. The character models still invent words (`chopad`, `tready`) but get short phrases (`Why, sir?`) right.
+
+
+---
+
 ### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 
+[^nanogpt]: A. Karpathy, *nanoGPT*, https://github.com/karpathy/nanoGPT (README, shakespeare_char section: best validation loss 1.4697 for 6 layers, 6 heads, 384 channels, context 256; about 1.88 for the CPU settings block 64, 4 layers, 4 heads, 128 channels. The README gives no parameter count. Read December 2026; the README now marks the repository as deprecated in favour of nanochat).
 [^iris]: R. A. Fisher, "The use of multiple measurements in taxonomic problems," *Annals of Eugenics* 7(2), 179–188, 1936. Data set: Fisher, R. (1936). *Iris* [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76 (CC BY 4.0).
 [^lecun98]: Y. LeCun, L. Bottou, G. B. Orr and K.-R. Müller, "Efficient BackProp," in *Neural Networks: Tricks of the Trade*, LNCS 1524, Springer, 1998 (input standardization, 1/√fan-in weight scale).
 [^shannon]: C. E. Shannon, "Prediction and entropy of printed English," *Bell System Technical Journal* 30(1), 50–64, 1951.
