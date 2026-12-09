@@ -5,6 +5,8 @@
 #include <vector>
 
 #include "nn/layers/activations.h"
+#include "nn/layers/embedding.h"
+#include "nn/models/char_mlp.h"
 #include "nn/layers/linear.h"
 #include "nn/layers/sequential.h"
 #include "nn/loss.h"
@@ -93,9 +95,49 @@ static void TestLosses(Rng& rng) {
     }
 }
 
+static void TestLanguageModels(Rng& rng) {
+    std::printf("[language models]\n");
+    {
+        Embedding emb(6, 4, rng, 1, "emb");
+        std::vector<int> ids = {1, 5, 1, 0, 3, 3};
+        Tensor w = RandomTensor({2, 3, 4}, rng);
+        auto f = [&]() {
+            Tensor y = emb.forward(ids, {2, 3});
+            double s = 0;
+            for (size_t i = 0; i < y.size(); ++i) s += static_cast<double>(y[i]) * w[i];
+            return s;
+        };
+        emb.zero_grad();
+        emb.forward(ids, {2, 3});
+        emb.backward(w);
+        Tensor g = emb.weight.grad;
+        test::check_grad("Embedding (repeated ids)", emb.weight.value, g, f);
+    }
+    {
+        CharMLPConfig c;
+        c.vocab_size = 7;
+        c.context = 3;
+        c.embd = 4;
+        c.hidden = 10;
+        CharMLP model(c, rng);
+        std::vector<int> x = {0, 1, 2, 6, 6, 5, 3, 0, 1, 2, 2, 2};
+        std::vector<int> y = {3, 0, 4, 1};
+        SoftmaxCrossEntropy ce;
+        auto f = [&]() { return static_cast<double>(ce.forward(model.forward(x, 4), y)); };
+        model.zero_grad();
+        f();
+        model.backward(ce.backward());
+        for (Parameter* p : model.parameters()) {
+            Tensor g = p->grad;
+            test::check_grad("CharMLP+CE " + p->name, p->value, g, f);
+        }
+    }
+}
+
 int main() {
     Rng rng(1234);
     TestLayers(rng);
     TestLosses(rng);
+    TestLanguageModels(rng);
     return test::finish("test_gradcheck");
 }

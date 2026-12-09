@@ -36,3 +36,18 @@ add_test(NAME mlp_cross_ce_adamw
           --act tanh --loss ce --optim adamw --lr 0.01 --batch 20 --epochs 400
           --standardize --target-acc 0.95 --seed 1
           --log ${CMAKE_CURRENT_BINARY_DIR}/mlp_cross_ce.csv)
+
+# Stage 4: tokenizer / batching / checkpoint unit tests
+nn_add_test(test_lm nn)
+set_tests_properties(test_lm PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+
+# Stage 4: the character MLP must learn the sample text well below the
+# uniform-guess loss ln(V) (~3.8 for this text).
+add_test(NAME charlm_sample_text
+  COMMAND charlm_train --text ${PROJECT_SOURCE_DIR}/data/sample.txt --steps 1500
+          --eval-every 500 --target-val-loss 2.3 --sample-tokens 100 --seed 1
+          --save ${CMAKE_CURRENT_BINARY_DIR}/charlm.ckpt
+          --log ${CMAKE_CURRENT_BINARY_DIR}/charlm.csv)
+add_test(NAME lm_generate_charlm
+  COMMAND lm_generate --ckpt ${CMAKE_CURRENT_BINARY_DIR}/charlm.ckpt --tokens 50)
+set_tests_properties(lm_generate_charlm PROPERTIES DEPENDS charlm_sample_text)

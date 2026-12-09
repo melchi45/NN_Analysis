@@ -51,7 +51,13 @@ set(NN_SOURCES
   src/optim.cpp
   src/layers/linear.cpp
   src/layers/activations.cpp
+  src/serialize.cpp
+  src/layers/embedding.cpp
   src/data/pattern_dataset.cpp
+  src/data/tokenizer.cpp
+  src/data/text_dataset.cpp
+  src/models/char_mlp.cpp
+  src/models/language_model.cpp
 )
 
 function(nn_add_library target)

@@ -1,0 +1,79 @@
+The Little Book of Learning Machines
+
+Chapter One. The Neuron
+
+A neuron is a small machine that adds things together. It takes a list of numbers, multiplies each number by a weight, adds the results, and passes the sum through a gentle curve. The curve is called the activation. If the sum is large, the neuron says yes. If the sum is small, the neuron says no. If the sum is somewhere in the middle, the neuron is not sure, and that is fine, because learning happens in the middle.
+
+A single neuron can draw a single straight line. It can separate the red points from the blue points only when a straight line is enough. When the points are mixed like a cross or a ring, one neuron is not enough. We need many neurons, and we need them in layers.
+
+Chapter Two. The Layer
+
+A layer is a row of neurons that all look at the same input. Each neuron in the layer has its own weights, so each neuron notices something different. One neuron may notice that the first number is large. Another may notice that the second number is small. The next layer looks at what the first layer noticed, and so it can notice patterns of patterns.
+
+When we stack layers, we get a multi layer perceptron. The input goes in at the bottom, flows up through the hidden layers, and comes out at the top as an answer. This flow is called the forward pass. The forward pass is easy. Anyone can multiply and add. The hard part is choosing the weights.
+
+Chapter Three. The Error
+
+To choose the weights, we need a teacher. The teacher shows the network an example and the right answer. The network makes a guess. The difference between the guess and the right answer is the error. A small error means the guess was good. A large error means the guess was bad.
+
+We collect the errors of many examples into one number called the loss. The whole goal of learning is to make the loss small. If the loss goes down, the network is learning. If the loss goes up, something is wrong. If the loss stays flat, the network is stuck, or the teacher is asking for something that cannot be learned.
+
+Chapter Four. The Slope
+
+Imagine the loss as a landscape of hills and valleys. Every set of weights is a place in the landscape, and the height of the ground is the loss at that place. We want to walk down into a deep valley. We cannot see the whole landscape, but we can feel the slope under our feet. The slope tells us which way is down.
+
+The slope of the loss with respect to a weight is called the gradient. If the gradient is positive, making the weight larger makes the loss larger, so we make the weight a little smaller. If the gradient is negative, we make the weight a little larger. The size of each step is the learning rate. A small learning rate walks slowly but safely. A large learning rate walks fast but may jump over the valley and land on the other hill.
+
+Chapter Five. Back Propagation
+
+How do we find the gradient for every weight in every layer? We use the chain rule. The output layer knows its own error directly. Each hidden layer receives the error from the layer above it, weighted by the same weights that carried the signal forward. The error flows backward, from the top to the bottom, and every weight learns how much it was to blame. This is back propagation.
+
+Back propagation is the same idea in a small network and in a very large one. The old network in this project stored every neuron and every link as a separate object, and the error walked from link to link. The new network stores each layer as one matrix, and the error moves through the whole layer at once. The idea did not change. Only the bookkeeping changed.
+
+Chapter Six. Momentum
+
+A ball rolling down a hill does not stop at every small bump. It keeps some of its speed. Momentum gives the same habit to learning. Each step remembers part of the previous step, so the walk becomes smoother and faster in long valleys. Too much momentum, however, makes the ball roll past the bottom and climb the other side.
+
+Chapter Seven. Adam
+
+Some weights need large steps and some need tiny steps. Adam keeps a running average of each gradient and of each squared gradient, and it divides one by the square root of the other. Weights with steady gradients take confident steps. Weights with noisy gradients take careful steps. Adam with weight decay, called AdamW, also pulls every large weight gently toward zero, which keeps the network from memorizing the training examples too closely.
+
+Chapter Eight. Words as Numbers
+
+A network only understands numbers, so text must become numbers before it can learn. The simplest way is to give every character its own number. The letter a may be number one, the letter b number two, and the space number zero. A list of characters becomes a list of numbers called tokens.
+
+A number by itself has no meaning. The letter b is not twice the letter a. So each token is given a vector of learned numbers called an embedding. At first the embeddings are random. During learning, characters that behave alike move close together. Vowels gather near vowels. Digits gather near digits. The network invents its own map of the alphabet.
+
+Chapter Nine. Guessing the Next Character
+
+A language model plays one simple game again and again. It reads some text and guesses the next character. If the text is the cat sat on the, the next character is probably a space or the letter m. The model does not choose one answer. It gives a probability to every character in the alphabet. The softmax function turns raw scores into probabilities that are all positive and add up to one.
+
+The loss for this game is called cross entropy. If the model gave the right character a high probability, the loss is small. If it gave the right character a low probability, the loss is large. A model that knows nothing gives every character the same probability, and its loss is the logarithm of the size of the alphabet. Every bit of loss below that line is something the model has learned.
+
+Chapter Ten. Writing New Text
+
+Once the model can guess, it can also write. We give it a short beginning called a prompt. It predicts a probability for the next character, we draw one character at random from those probabilities, and we add it to the text. Then we repeat. Character by character, the model writes something that was never in the training text, yet looks like it.
+
+The temperature controls how bold the writing is. A low temperature makes the model choose the most likely characters, so the text is safe but repetitive. A high temperature makes the model take risks, so the text is surprising but sometimes nonsense. Somewhere in the middle the text feels alive.
+
+Chapter Eleven. Attention
+
+A fixed window of characters is a small view of the world. A word at the start of a sentence may decide a word at the end. Attention lets every position look back at every earlier position and decide which ones matter. Each position asks a question, called the query. Each earlier position offers a description, called the key, and a message, called the value. When the query and a key agree, the message of that key is passed along.
+
+Because a writer cannot read the future, each position may only look backward. This rule is enforced with a causal mask. Several attention heads work side by side, and each head learns to look for something different. One head may follow the last space. Another may follow the last open quote. Another may look at the character just before.
+
+Chapter Twelve. The Transformer Block
+
+A transformer block has two parts. The first part is attention, where positions talk to each other. The second part is a small multi layer perceptron, where each position thinks by itself. Around each part there is a shortcut called a residual connection, so the signal can pass straight through when a part has nothing to add. Before each part there is a layer normalization, which keeps the numbers at a steady scale.
+
+When we stack several blocks, put an embedding at the bottom, and put a softmax at the top, we get a small generative pretrained transformer. It is the same family of models that writes stories, answers questions, and translates languages. The large ones have billions of weights and read a large part of the internet. The small one in this project has a few hundred thousand weights and reads this little book.
+
+Chapter Thirteen. Patience
+
+Learning machines are patient. They read the same pages many times. They make the same mistakes many times, and each time the mistake is a little smaller. The loss goes down quickly at first, then slowly, then very slowly. A good engineer watches the loss on text the model has never seen, called the validation loss. When the training loss keeps falling but the validation loss starts to rise, the model has begun to memorize instead of learn, and it is time to stop.
+
+Chapter Fourteen. From Small to Large
+
+Everything in this book fits in a few thousand lines of code. The neuron becomes a layer. The layer becomes a network. The network learns from its error by back propagation. Characters become embeddings. A window becomes attention. Attention and perceptrons become a transformer. The same small steps, repeated with more data, more weights, and more patience, lead from a network that sorts flowers to a network that writes.
+
+The end of the little book.

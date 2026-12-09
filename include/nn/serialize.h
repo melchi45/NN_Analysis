@@ -1,0 +1,49 @@
+// Binary checkpoint format (little endian, float32 weights):
+//
+//   "NNCK" u32 version
+//   string model_type
+//   u32 n_config, n_config x (string key, i32 value)
+//   tokenizer (u32 vocab, vocab x u32 code point)
+//   u32 n_params, n_params x (string name, u32 ndim, ndim x i32 dim, data f32[])
+//
+// The same file works on every platform and for both float and double builds.
+#pragma once
+
+#include <cstdint>
+#include <iosfwd>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "nn/tensor.h"
+
+namespace nn {
+
+class CharTokenizer;
+
+namespace io {
+void write_u32(std::ostream& out, uint32_t v);
+uint32_t read_u32(std::istream& in);
+void write_i32(std::ostream& out, int32_t v);
+int32_t read_i32(std::istream& in);
+void write_string(std::ostream& out, const std::string& s);
+std::string read_string(std::istream& in);
+}  // namespace io
+
+struct CheckpointHeader {
+    std::string model_type;
+    std::map<std::string, int> config;
+};
+
+void save_checkpoint(const std::string& path, const CheckpointHeader& header,
+                     const CharTokenizer& tokenizer, const std::vector<Parameter*>& params);
+
+// Reads header and tokenizer only (to construct the model first).
+void read_checkpoint_header(const std::string& path, CheckpointHeader& header,
+                            CharTokenizer& tokenizer);
+
+// Loads the parameter values into an already constructed model.
+// Names and shapes must match exactly.
+void load_checkpoint_params(const std::string& path, const std::vector<Parameter*>& params);
+
+}  // namespace nn

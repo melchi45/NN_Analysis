@@ -14,3 +14,5 @@ target_link_libraries(classic_train PRIVATE nn_classic)
 
 # Stage 2+: tensor library
 nn_add_app(mlp_train)
+nn_add_app(charlm_train)
+nn_add_app(lm_generate)
