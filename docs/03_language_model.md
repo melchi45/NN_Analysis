@@ -170,7 +170,7 @@ u32 P,  P × (string name, u32 ndim, ndim × i32, float32[])   # parameters
 
 ---
 
-### Footnotes
+### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 

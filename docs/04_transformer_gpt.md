@@ -198,7 +198,7 @@ The structure is the same as the classic training loop of chapter 1 (`Set_Value 
 
 ---
 
-### Footnotes
+### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 

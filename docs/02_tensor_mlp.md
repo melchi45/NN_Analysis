@@ -139,7 +139,7 @@ Putting `#pragma omp parallel for` before a loop splits its independent iteratio
 
 ---
 
-### Footnotes
+### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 

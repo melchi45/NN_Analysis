@@ -150,7 +150,7 @@ The next chapter rewrites the same equations **in matrix form**.
 
 ---
 
-### Footnotes
+### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 

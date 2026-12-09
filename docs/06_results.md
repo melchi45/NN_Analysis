@@ -197,7 +197,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 
 ---
 
-### Footnotes
+### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 

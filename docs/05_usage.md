@@ -170,7 +170,7 @@ curl -L -o data/tinyshakespeare.txt https://raw.githubusercontent.com/karpathy/c
 
 ---
 
-### Footnotes
+### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 
