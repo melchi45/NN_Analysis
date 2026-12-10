@@ -17,6 +17,17 @@ else()
   set(NN_OPENMP_DEFAULT ON)
 endif()
 option(NN_USE_OPENMP "Parallelize kernels with OpenMP when available" ${NN_OPENMP_DEFAULT})
+# AddressSanitizer + UndefinedBehaviorSanitizer (GCC/Clang). Used by the CI
+# "sanitizers" job; best combined with -DCMAKE_BUILD_TYPE=RelWithDebInfo and
+# -DNN_USE_OPENMP=OFF (libgomp is not instrumented and causes false reports).
+option(NN_SANITIZE "Build with -fsanitize=address,undefined (GCC/Clang only)" OFF)
+if(NN_SANITIZE)
+  if(MSVC)
+    message(FATAL_ERROR "NN_SANITIZE is only supported with GCC or Clang")
+  endif()
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined)
+  add_link_options(-fsanitize=address,undefined)
+endif()
 
 # Put every executable in <build>/bin so the apps are easy to find.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)

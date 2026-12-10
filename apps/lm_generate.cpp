@@ -4,11 +4,13 @@
 //   lm_generate --ckpt gpt.ckpt --prompt "Attention " --tokens 400
 //   lm_generate --ckpt gpt.ckpt --prompts "The |A neuron |Attention " --tokens 200
 
+#include <algorithm>
 #include <cstdio>
 #include <iostream>
 #include <sstream>
 
 #include "nn/args.h"
+#include "nn/models/attention_export.h"
 #include "nn/models/language_model.h"
 
 using namespace nn;
@@ -36,6 +38,8 @@ int main(int argc, char** argv) {
             "  --temperature X   sampling temperature     [0.8]\n"
             "  --top-k N         sample among the k best  [0 = all]\n"
             "  --no-kv-cache     recompute the whole context for every token\n"
+            "  --attention-out F write the attention weights of --prompt (GPT only) to JSON file F\n"
+            "                    and exit; plot with tools/plot_attention.py\n"
             "  --seed N          random seed              [1]\n";
         return args.has("help") ? 0 : 2;
     }
@@ -45,6 +49,22 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "loaded %s model, %zu parameters, %s tokenizer, vocabulary %d, context %d\n",
                      model->type().c_str(), model->num_parameters(), tok->kind().c_str(),
                      model->vocab_size(), model->context_size());
+
+        if (args.has("attention-out")) {
+            MiniGPT* gpt = dynamic_cast<MiniGPT*>(model.get());
+            if (!gpt) {
+                std::cerr << "--attention-out needs a GPT checkpoint\n";
+                return 2;
+            }
+            std::vector<int> ids = tok->encode(args.str("prompt", "The "), true);
+            if (ids.empty()) ids.push_back(0);
+            const std::string path = args.str("attention-out", "attention.json");
+            export_attention_json(*gpt, *tok, ids, path);
+            std::fprintf(stderr, "wrote attention of %zu tokens (%d layers x %d heads) to %s\n",
+                         std::min(ids.size(), static_cast<size_t>(gpt->context_size())), gpt->cfg().n_layer,
+                         gpt->cfg().n_head, path.c_str());
+            return 0;
+        }
         SamplingOptions so;
         so.temperature = static_cast<real>(args.d("temperature", 0.8));
         so.top_k = args.i("top-k", 0);
