@@ -101,3 +101,10 @@ add_test(NAME lm_generate_batch
   COMMAND lm_generate --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt_bpe.ckpt
           --prompts "The |A neuron |Attention " --tokens 30 --top-k 5)
 set_tests_properties(lm_generate_batch PROPERTIES DEPENDS gpt_rope_dropout_bpe)
+
+# Classic adaptive-steepness network (Steepness.h, ported from VC6)
+add_test(NAME classic_steepness_iris
+  COMMAND classic_train --algo steepness --data ${PROJECT_SOURCE_DIR}/data/iris.dat
+          --layers 4,5,3 --seed 1 --max-epochs 5000 --target-acc 0.95 --print-every 0
+          --save ${CMAKE_CURRENT_BINARY_DIR}/classic_steep.net
+          --log ${CMAKE_CURRENT_BINARY_DIR}/classic_steep.csv)

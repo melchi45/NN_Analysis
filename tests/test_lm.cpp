@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <cstdio>
 #include <memory>
@@ -16,6 +17,7 @@
 #include "nn/loss.h"
 #include "nn/models/char_mlp.h"
 #include "nn/models/language_model.h"
+#include "nn/models/attention_export.h"
 #include "nn/models/minigpt.h"
 #include "nn/serialize.h"
 #include "nn/train_state.h"
@@ -388,8 +390,43 @@ static void TestCheckpointV1(const std::string& dir) {
     CHECK(MaxDiff(model.next_token_logits({0, 1}), loaded->next_token_logits({0, 1})) == 0.0);
 }
 
+// Exported attention maps: one T x T matrix per layer and head, rows are
+// probability distributions, and the causal mask makes the upper triangle 0.
+static void TestAttentionExport(const std::string& dir) {
+    std::printf("[attention export]\n");
+    Rng rng(17);
+    MiniGPT model(SmallGPT(12, 8, 0, 100), rng);  // dropout: export must use eval mode
+    std::vector<int> ids = {3, 1, 4, 1, 5, 9, 2};
+    auto att = collect_attention(model, ids);
+    CHECK(att.size() == 2 && att[0].size() == 2 && att[0][0].size() == ids.size());
+    double worst_sum = 0, upper = 0;
+    for (auto& layer : att)
+        for (auto& head : layer)
+            for (size_t t = 0; t < head.size(); ++t) {
+                double s = 0;
+                for (size_t k = 0; k < head[t].size(); ++k) {
+                    s += head[t][k];
+                    if (k > t) upper = std::fmax(upper, std::fabs(head[t][k]));
+                }
+                worst_sum = std::fmax(worst_sum, std::fabs(s - 1.0));
+            }
+    CHECK(worst_sum < 1e-5);
+    CHECK(upper == 0.0);
+    CHECK(model.training());  // the previous mode is restored
+    // JSON file round trip: the expected keys are present
+    CharTokenizer tok = CharTokenizer::build("abcdefghijkl");
+    const std::string path = dir + "/test_attention.json";
+    export_attention_json(model, tok, ids, path);
+    std::ifstream in(path);
+    std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    CHECK(text.find("\"layers\": 2") != std::string::npos);
+    CHECK(text.find("\"tokens\": [\"d\", \"b\"") != std::string::npos);
+    CHECK(text.find("\"attention\"") != std::string::npos);
+}
+
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
+    TestAttentionExport(dir);
     TestUtf8();
     TestBatches();
     TestCheckpoint(dir);

@@ -18,6 +18,7 @@
 #include "nn/args.h"
 #include "nn_classic/EpochBP.h"
 #include "nn_classic/GenBP.h"
+#include "nn_classic/GenSteepness.h"
 
 namespace {
 
@@ -29,7 +30,9 @@ void PrintUsage() {
         "  --lr X             learning rate                    [0.45]\n"
         "  --momentum X       momentum term                    [0.9]\n"
         "  --tolerance X      |output-target| < tol is 'good'  [0.5]\n"
-        "  --algo epoch|online  batch (Epoch_BP_Link) or per-pattern (BP_Link) [epoch]\n"
+        "  --algo epoch|online|steepness  batch (Epoch_BP_Link), per-pattern (BP_Link), or a\n"
+        "                     sigmoid with a learnable steepness per node (Steepness.h) [epoch]\n"
+        "  --beta X           initial steepness for --algo steepness [1.0]\n"
         "  --target-acc X     stop when this fraction is good  [1.0]\n"
         "  --max-epochs N     stop after N epochs              [20000]\n"
         "  --print-every N    console print interval           [500]\n"
@@ -142,6 +145,17 @@ int main(int argc, char** argv) {
         Generic_BackProp<Input_Node, BP_Hidden_Node, BP_Output_Node, Epoch_BP_Link> net(
             lr, mt, n_layers, layers.data());
         return Train(net, data, args, n_out, true);
+    }
+    if (algo == "steepness") {
+        // Sigmoid with a learnable steepness beta per node (Steepness.h),
+        // epoch-averaged updates for both the weights and beta.
+        Generic_Steepness<Input_Node, Steepness_Hidden_Node, Steepness_Output_Node, Epoch_BP_Link> net(
+            lr, mt, args.d("beta", 1.0), n_layers, layers.data());
+        const int rc = Train(net, data, args, n_out, true);
+        std::cout << "learned steepness of the output nodes:";
+        for (int j = 0; j < n_out; ++j) std::cout << " " << net.Get_Beta(n_layers - 1, j);
+        std::cout << "\n";
+        return rc;
     }
     std::cerr << "unknown --algo " << algo << "\n";
     return 2;

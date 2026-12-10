@@ -107,6 +107,10 @@ Done:
 - [x] KV cache slides past the window with RoPE (drops the oldest row instead of rebuilding from the last half)
 - [x] `--grad-accum` and `--state` / `--resume` / `--stop-after` for `charlm_train` and `mlp_train` too
 - [x] Batched generation with per-sequence KV caches (`generate_batch`, `lm_generate --prompts "a|b|c"`)
+- [x] Ported the classic adaptive-steepness network (`Steepness.h` / `GenSteepness.h`, `classic_train --algo steepness`): each node learns the gain β of its sigmoid; reaches 95% on iris in 163 epochs vs. 296 for plain epoch BP ([chapter 1.9](docs/01_mlp_backprop.md))
+- [x] Attention-map export and visualization (`lm_generate --attention-out a.json`, `tools/plot_attention.py`), example in [chapter 6.10](docs/06_results.md)
+- [x] Sanitizer build (`-DNN_SANITIZE=ON`, ASan + UBSan) running every ctest in CI
+- [x] Benchmark history: `benchmark.yml` records the `nn_bench` throughput of every push to master with github-action-benchmark on the `gh-pages` branch (shared runner by default; see below for a dedicated runner)
 
 Next (models and training):
 - [ ] GPT-2-style byte-level BPE with pre-splitting into words; faster BPE training for large vocabularies (pair counting is O(V²) per merge today)
@@ -123,11 +127,9 @@ Next (performance):
 - [ ] Optional CUDA backend for the kernels in `ops`
 
 Next (tooling and quality):
-- [ ] Port the unused classic `Steepness.h` / `GenSteepness.h` (old VC6-style code, currently not compiled)
-- [ ] Register the project on Coverity Scan and add the `COVERITY_SCAN_TOKEN` / `COVERITY_SCAN_EMAIL` secrets
-- [ ] Track benchmark results over time (e.g. github-action-benchmark) on a dedicated runner
-- [ ] Attention-map export and visualization
-- [ ] Sanitizer (ASan/UBSan) build in CI
+- [ ] Register the project on Coverity Scan and add the `COVERITY_SCAN_TOKEN` / `COVERITY_SCAN_EMAIL` secrets (repository owner; [chapter 7.2](docs/07_ci.md))
+- [ ] Register a dedicated self-hosted benchmark runner and set the `BENCH_RUNNER` repository variable to its label; enable GitHub Pages on `gh-pages` to see the charts (repository owner; [chapter 7.3](docs/07_ci.md))
+- [ ] ThreadSanitizer job for the OpenMP kernels (needs an instrumented OpenMP runtime, e.g. LLVM libomp built with TSan)
 
 ## Layout
 
