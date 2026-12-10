@@ -127,6 +127,26 @@ int main(int argc, char** argv) {
     std::printf("generate %d tokens: recompute %.0f tokens/s, KV cache %.0f tokens/s (%.1fx)\n", T - 1,
                 (T - 1) / g_full, (T - 1) / g_kv, g_full / g_kv);
 
+    // 4) Batched generation: 8 prompts, one after another vs. as one batch
+    //    (both with the KV cache).
+    const int NP = 8;
+    std::vector<std::vector<int>> prompts(NP, std::vector<int>(1, 1));
+    so.use_cache = true;
+    const double g_seq = TimeIt([&]() {
+        for (auto& p : prompts) {
+            Rng r(3);
+            generate(model, p, T - 1, so, r);
+        }
+    }, min_secs);
+    const double g_bat = TimeIt([&]() {
+        Rng r(3);
+        generate_batch(model, prompts, T - 1, so, r);
+    }, min_secs);
+    results.push_back({gname.str() + " generate 8 prompts (one by one)", "tokens/s", NP * (T - 1) / g_seq});
+    results.push_back({gname.str() + " generate 8 prompts (batched)", "tokens/s", NP * (T - 1) / g_bat});
+    std::printf("generate %d prompts x %d tokens: one by one %.0f tokens/s, batched %.0f tokens/s (%.1fx)\n",
+                NP, T - 1, NP * (T - 1) / g_seq, NP * (T - 1) / g_bat, g_seq / g_bat);
+
     const std::string json_path = args.str("json", "bench.json");
     std::ofstream js(json_path);
     js << "[\n";

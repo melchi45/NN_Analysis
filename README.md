@@ -20,7 +20,7 @@ Every step is verified before the next one builds on it. The verification uses f
 
 The implementation is dependency-free C++17 and runs on Windows, Linux and macOS. It is meant to be read, so the code favours explicit forward and backward passes over automatic differentiation. Each derivation is written out in the documentation next to the code that implements it.
 
-The measured results show that the original network and its tensor rewrite reach the same accuracy (98% on iris). The character MLP reduces the validation loss from 3.89 (uniform guess) to 1.90. The mini GPT reaches 1.93 on the small bundled text. That last result also illustrates that, without more data, a better architecture alone does not help: overfitting becomes the bottleneck.
+The measured results show that the original network and its tensor rewrite reach the same accuracy (98% on iris). The character MLP reduces the validation loss from 3.89 (uniform guess) to 1.90. The mini GPT reaches 1.93 on the small bundled text. That last result also illustrates that, without more data, a better architecture alone does not help: overfitting becomes the bottleneck. On the 1.1 MB tiny-shakespeare text the overfitting disappears, and adding a BPE tokenizer, rotary position embeddings and dropout lowers the validation loss from 1.77 to 1.60 nats per character (perplexity 5.0) with the same model size.
 
 ```
 Stage 1 classic     node/link object MLP (original code, driven from a CLI)    iris 98%
@@ -28,6 +28,7 @@ Stage 2 tensor MLP  the same equations as matrix (tensor) operations          ir
 Stage 3 CE + AdamW  loss and optimizer needed for LMs + gradient checks       iris 98.7%, cross 99.5%
 Stage 4 char MLP LM embeddings + next-character prediction (Bengio 2003)      val loss 1.90 (ln V = 3.89)
 Stage 5 mini GPT    self-attention + transformer blocks (GPT-2 architecture)  val loss 1.93, identical on MSVC/GCC
+        + options   KV cache, BPE, RoPE, dropout, tying, batched generation   tiny-shakespeare: 1.60 nats/char
 ```
 
 ## Quick start
@@ -99,15 +100,20 @@ Done:
 - [x] KV cache for O(T) generation per token (default in `lm_generate`; `--no-kv-cache` to compare). Logits are identical to full recomputation within the context window, and generation is about 24× faster for a 64-token window.
 - [x] Resumable training: weights, AdamW state, RNG and progress saved with `--state`, continued with `--resume`. The result is bit-identical to an uninterrupted run (checked by a ctest).
 - [x] Gradient accumulation for larger effective batch sizes (`gpt_train --grad-accum N`)
+- [x] Training on a larger public-domain corpus: tiny-shakespeare (1.1 MB), results in [chapter 6.9](docs/06_results.md)
+- [x] Dropout on embeddings, attention weights and residual branches (`gpt_train --dropout p`, off by default) with a train/eval mode in `Module`. Dropout is covered by patent US 9,406,017 B2 (see [chapter 9.5](docs/09_references_ip.md)).
+- [x] Byte-pair encoding (BPE) tokenizer (`--tokenizer bpe --vocab N`) behind a `Tokenizer` interface; checkpoint format v2 (v1 files still load)
+- [x] Rotary position embeddings (`gpt_train --rope`) instead of the learned position table
+- [x] KV cache slides past the window with RoPE (drops the oldest row instead of rebuilding from the last half)
+- [x] `--grad-accum` and `--state` / `--resume` / `--stop-after` for `charlm_train` and `mlp_train` too
+- [x] Batched generation with per-sequence KV caches (`generate_batch`, `lm_generate --prompts "a|b|c"`)
 
 Next (models and training):
-- [ ] Train on a larger public-domain corpus (e.g. tiny-shakespeare) and document the results
-- [ ] Dropout (attention and residual) to reduce overfitting on small data. Needs a train/eval mode in `Module` first; dropout is covered by patent US 9,406,017 B2 (see [chapter 9.5](docs/09_references_ip.md)).
-- [ ] Byte-pair encoding (BPE) tokenizer as an alternative to characters (requires a tokenizer interface and a new checkpoint version)
-- [ ] Rotary position embeddings (RoPE) as an alternative to learned positions
-- [ ] KV cache: shift the cache when the window is full instead of rebuilding it from the last half (needs position-independent keys, e.g. with RoPE)
-- [ ] `--grad-accum`, `--state` / `--resume` for `charlm_train` and `mlp_train` (only `gpt_train` has them)
-- [ ] Batched generation (several prompts at once) with per-sequence KV caches
+- [ ] GPT-2-style byte-level BPE with pre-splitting into words; faster BPE training for large vocabularies (pair counting is O(V²) per merge today)
+- [ ] Batched *prefill*: prompts of a batch are still prefilled one by one; only the per-token steps are batched
+- [ ] Nucleus (top-p) sampling
+- [ ] `lm_eval`: perplexity / bits per character of a checkpoint on a held-out text file
+- [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)
 
 Next (performance):
 - [ ] Cache-blocked matrix multiplication; optional BLAS backend

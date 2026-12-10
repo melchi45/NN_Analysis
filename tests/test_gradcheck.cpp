@@ -246,6 +246,70 @@ static void TestGradAccumulation(Rng& rng) {
     CHECK(worst < 1e-12);
 }
 
+// Dropout and RoPE. Dropout draws a new mask on every forward pass, so the
+// finite-difference function f() restores the mask RNG before each forward:
+// all evaluations then use the same mask, and the analytic gradient (taken
+// with that mask) must match.
+static void TestDropoutRope(Rng& rng) {
+    std::printf("[dropout / rope]\n");
+    Rng mask_rng(77);
+    const Rng mask_start = mask_rng;
+    {
+        Dropout d(real(0.3));
+        d.set_rng(&mask_rng);
+        Tensor x = RandomTensor({3, 5}, rng);
+        Tensor w = RandomTensor({3, 5}, rng);
+        auto f = [&]() {
+            mask_rng = mask_start;
+            Tensor y = d.forward(x);
+            double s = 0;
+            for (size_t i = 0; i < y.size(); ++i) s += static_cast<double>(y[i]) * w[i];
+            return s;
+        };
+        f();
+        Tensor dx = d.backward(w);
+        test::check_grad("Dropout(0.3) dx", x, dx, f);
+        d.set_training(false);
+        Tensor y = d.forward(x);
+        double diff = 0;
+        for (size_t i = 0; i < y.size(); ++i) diff += std::fabs(y[i] - x[i]);
+        CHECK(diff == 0.0);  // evaluation mode: identity
+    }
+    {
+        CausalSelfAttention attn(8, 2, rng, "rope_attn");
+        attn.configure(real(0), true);
+        test::check_layer("Attention+RoPE", attn, RandomTensor({2, 5, 8}, rng), rng);
+    }
+    {
+        GPTConfig c;
+        c.vocab_size = 9;
+        c.block_size = 6;
+        c.n_layer = 2;
+        c.n_head = 2;
+        c.n_embd = 8;
+        c.dropout_permille = 200;
+        c.rope = 1;
+        c.tie_weights = 1;
+        MiniGPT model(c, rng);
+        model.set_dropout_rng(&mask_rng);
+        const int B = 2, T = 5;
+        std::vector<int> x = {1, 2, 3, 4, 5, 8, 7, 6, 0, 0};
+        std::vector<int> y = {2, 3, 4, 5, 6, 7, 6, 0, 0, 1};
+        SoftmaxCrossEntropy ce;
+        auto f = [&]() {
+            mask_rng = mask_start;
+            return static_cast<double>(ce.forward(model.forward(x, B, T), y));
+        };
+        model.zero_grad();
+        f();
+        model.backward(ce.backward());
+        for (Parameter* p : model.parameters()) {
+            Tensor g = p->grad;
+            test::check_grad("GPT(dropout,rope,tied) " + p->name, p->value, g, f);
+        }
+    }
+}
+
 int main() {
     Rng rng(1234);
     TestLayers(rng);
@@ -254,5 +318,6 @@ int main() {
     TestTransformer(rng);
     TestTiedGPT(rng);
     TestGradAccumulation(rng);
+    TestDropoutRope(rng);
     return test::finish("test_gradcheck");
 }

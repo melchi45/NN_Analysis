@@ -33,11 +33,11 @@ This chapter collects the sources behind the methods used in this repository. Th
 | [Loshchilov & Hutter 2019] | I. Loshchilov and F. Hutter, "Decoupled weight decay regularization," *ICLR*, 2019. arXiv:1711.05101. | AdamW |
 | [Loshchilov & Hutter 2017] | I. Loshchilov and F. Hutter, "SGDR: Stochastic gradient descent with warm restarts," *ICLR*, 2017. arXiv:1608.03983. | cosine learning-rate schedule |
 | [Pascanu et al. 2013] | R. Pascanu, T. Mikolov and Y. Bengio, "On the difficulty of training recurrent neural networks," *ICML*, 2013. arXiv:1211.5063. | gradient-norm clipping |
-| [Sennrich et al. 2016] | R. Sennrich, B. Haddow and A. Birch, "Neural machine translation of rare words with subword units," *ACL*, 2016. arXiv:1508.07909. | BPE tokenization (comparison, roadmap) |
+| [Sennrich et al. 2016] | R. Sennrich, B. Haddow and A. Birch, "Neural machine translation of rare words with subword units," *ACL*, 2016. arXiv:1508.07909. | BPE tokenizer (`BpeTokenizer`, `--tokenizer bpe`) |
 | [Hinton et al. 2015] | G. Hinton, O. Vinyals and J. Dean, "Distilling the knowledge in a neural network," arXiv:1503.02531, 2015. | softmax temperature |
 | [Fan et al. 2018] | A. Fan, M. Lewis and Y. Dauphin, "Hierarchical neural story generation," *ACL*, 2018. arXiv:1805.04833. | top-k sampling |
 | [Holtzman et al. 2020] | A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751. | effect of sampling strategies on generated text |
-| [Srivastava et al. 2014] | N. Srivastava, G. Hinton, A. Krizhevsky, I. Sutskever and R. Salakhutdinov, "Dropout: A simple way to prevent neural networks from overfitting," *JMLR*, 15, 1929–1958, 2014. | dropout (roadmap; see patent P2) |
+| [Srivastava et al. 2014] | N. Srivastava, G. Hinton, A. Krizhevsky, I. Sutskever and R. Salakhutdinov, "Dropout: A simple way to prevent neural networks from overfitting," *JMLR*, 15, 1929–1958, 2014. | dropout (`--dropout`, off by default; see patent P2) |
 
 ### Transformers and GPT (chapter 4)
 
@@ -52,8 +52,9 @@ This chapter collects the sources behind the methods used in this repository. Th
 | [Radford et al. 2018] | A. Radford, K. Narasimhan, T. Salimans and I. Sutskever, "Improving language understanding by generative pre-training," OpenAI technical report, 2018. | decoder-only GPT |
 | [Radford et al. 2019] | A. Radford, J. Wu, R. Child, D. Luan, D. Amodei and I. Sutskever, "Language models are unsupervised multitask learners," OpenAI technical report, 2019. | GPT-2: pre-LN, initialization scaled by 1/√(2L), model sizes |
 | [Brown et al. 2020] | T. B. Brown et al., "Language models are few-shot learners," *NeurIPS*, 2020. arXiv:2005.14165. | GPT-3 training hyper-parameters (Adam β₂ = 0.95, weight decay 0.1) |
-| [Press & Wolf 2017] | O. Press and L. Wolf, "Using the output embedding to improve language models," *EACL*, 2017. arXiv:1608.05859. | weight tying (roadmap) |
-| [Su et al. 2021] | J. Su et al., "RoFormer: Enhanced transformer with rotary position embedding," arXiv:2104.09864, 2021. | RoPE (roadmap) |
+| [Press & Wolf 2017] | O. Press and L. Wolf, "Using the output embedding to improve language models," *EACL*, 2017. arXiv:1608.05859. | weight tying (`--tie-weights`) |
+| [Su et al. 2021] | J. Su et al., "RoFormer: Enhanced transformer with rotary position embedding," arXiv:2104.09864, 2021. | RoPE (`--rope`), sliding KV cache |
+| [Beltagy et al. 2020] | I. Beltagy, M. E. Peters and A. Cohan, "Longformer: The long-document transformer," arXiv:2004.05150, 2020. | sliding-window attention (behaviour of the RoPE sliding cache with several layers) |
 | [Kaplan et al. 2020] | J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020. | ≈ 6 × parameters × tokens training FLOPs, joint scaling of data and model |
 | [Hoffmann et al. 2022] | J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022. | data must grow with model size |
 
@@ -100,7 +101,7 @@ This chapter collects the sources behind the methods used in this repository. Th
 | `data/iris.dat` | R. A. Fisher, "The use of multiple measurements in taxonomic problems," *Annals of Eugenics*, 7(2), 179–188, 1936. Distributed by the UCI Machine Learning Repository as Fisher, R. (1936). *Iris* [Dataset]. https://doi.org/10.24432/C56C76, under **CC BY 4.0**. | Attribution is given here. The file was part of the original repository, re-formatted as `id inputs one-hot-outputs`. |
 | `data/twoclass.dat`, `data/cross.dat` | Part of the original NN_Analysis repository. | Origin not documented in the original repository. *TODO: confirm provenance with the original author.* |
 | `data/sample.txt` | Original text written for this project ("The Little Book of Learning Machines"). | Covered by the repository license. |
-| tiny-shakespeare (optional, not bundled) | Works of William Shakespeare (public domain); file distributed with [char-rnn] under the MIT License. | Only downloaded by the user, following chapter 5. |
+| tiny-shakespeare (optional, not bundled) | Works of William Shakespeare (public domain); file distributed with [char-rnn] under the MIT License. | Downloaded (1,115,394 bytes) for the experiments in chapter 6.9; not committed to the repository. |
 
 ---
 
@@ -111,7 +112,7 @@ Implementing published algorithms is a common practice in research and education
 | Key | Patent | Assignee | Priority / grant | Status shown | Relation to this repository |
 |---|---|---|---|---|---|
 | **P1** | **US 10,452,978 B2**, "Attention-based sequence transduction neural networks." Inventors: N. M. Shazeer, A. N. Gomez, L. M. Kaiser, J. D. Uszkoreit, L. O. Jones, N. J. Parmar, I. Polosukhin, A. T. Vaswani. https://patents.google.com/patent/US10452978B2/en | Google LLC | priority 2017-05-23, granted 2019-10-22 | Active, anticipated expiration 2038-05-23 | The patent family of [Vaswani et al. 2017]. Stage 5 (`CausalSelfAttention`, `TransformerBlock`, `MiniGPT`) implements self-attention-based neural networks. |
-| **P2** | **US 9,406,017 B2**, "System and method for addressing overfitting in a neural network." Inventors: G. E. Hinton, A. Krizhevsky, I. Sutskever, N. Srivastava. https://patents.google.com/patent/US9406017B2/en | Google LLC; DNNresearch Inc (current assignees) | priority 2012-12-24, granted 2016-08-02 | Active, expires 2034-09-03 | Covers dropout ([Srivastava et al. 2014]). Dropout is **not implemented** here; it is listed in the roadmap. |
+| **P2** | **US 9,406,017 B2**, "System and method for addressing overfitting in a neural network." Inventors: G. E. Hinton, A. Krizhevsky, I. Sutskever, N. Srivastava. https://patents.google.com/patent/US9406017B2/en | Google LLC; DNNresearch Inc (current assignees) | priority 2012-12-24, granted 2016-08-02 | Active, expires 2034-09-03 | Covers dropout ([Srivastava et al. 2014]). Dropout is implemented here for education (`Dropout` layer, `gpt_train --dropout`) and is **off by default**. |
 
 Notes:
 - The claims of a patent, not its title, define its scope. Whether a given implementation falls under the claims is a legal question that this document does not answer.

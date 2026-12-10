@@ -11,10 +11,31 @@
 
 namespace nn {
 
+int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng) {
+    const int V = static_cast<int>(logits.size());
+    if (opt.top_k > 0 && opt.top_k < V) {
+        // Keep only the k most likely tokens
+        std::vector<real> sorted(logits.data(), logits.data() + V);
+        std::nth_element(sorted.begin(), sorted.begin() + (opt.top_k - 1), sorted.end(),
+                         [](real a, real b) { return a > b; });
+        const real kth = sorted[static_cast<size_t>(opt.top_k - 1)];
+        for (int v = 0; v < V; ++v)
+            if (logits[static_cast<size_t>(v)] < kth) logits[static_cast<size_t>(v)] = real(-1e9);
+    }
+    const real temp = opt.temperature > real(0) ? opt.temperature : real(1e-6);
+    std::vector<real> probs(static_cast<size_t>(V));
+    ops::softmax_row(logits.data(), probs.data(), V, temp);
+    // Sample from the categorical distribution
+    double r = rng.uniform01(), acc = 0.0;
+    for (int v = 0; v < V; ++v) {
+        acc += probs[static_cast<size_t>(v)];
+        if (r < acc) return v;
+    }
+    return V - 1;
+}
+
 std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max_new_tokens,
                           const SamplingOptions& opt, Rng& rng) {
-    const int V = model.vocab_size();
-    std::vector<real> probs(static_cast<size_t>(V));
     for (int step = 0; step < max_new_tokens; ++step) {
         Tensor logits;
         if (!opt.use_cache) {
@@ -24,40 +45,37 @@ std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max
         } else {
             logits = model.continue_generation(prompt.back());  // one new token
         }
-        if (opt.top_k > 0 && opt.top_k < V) {
-            // Keep only the k most likely tokens
-            std::vector<real> sorted(logits.data(), logits.data() + V);
-            std::nth_element(sorted.begin(), sorted.begin() + (opt.top_k - 1), sorted.end(),
-                             [](real a, real b) { return a > b; });
-            const real kth = sorted[static_cast<size_t>(opt.top_k - 1)];
-            for (int v = 0; v < V; ++v)
-                if (logits[static_cast<size_t>(v)] < kth) logits[static_cast<size_t>(v)] = real(-1e9);
-        }
-        const real temp = opt.temperature > real(0) ? opt.temperature : real(1e-6);
-        ops::softmax_row(logits.data(), probs.data(), V, temp);
-        // Sample from the categorical distribution
-        double r = rng.uniform01(), acc = 0.0;
-        int next = V - 1;
-        for (int v = 0; v < V; ++v) {
-            acc += probs[static_cast<size_t>(v)];
-            if (r < acc) {
-                next = v;
-                break;
-            }
-        }
-        prompt.push_back(next);
+        prompt.push_back(sample_token(logits, opt, rng));
     }
     return prompt;
 }
 
-void save_language_model(const std::string& path, LanguageModel& model, const CharTokenizer& tok) {
+std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<std::vector<int>> prompts,
+                                             int max_new_tokens, const SamplingOptions& opt, Rng& rng) {
+    for (int step = 0; step < max_new_tokens; ++step) {
+        std::vector<Tensor> logits;
+        if (!opt.use_cache) {
+            for (auto& p : prompts) logits.push_back(model.next_token_logits(p));
+        } else if (step == 0) {
+            logits = model.begin_generation_batch(prompts);
+        } else {
+            std::vector<int> last;
+            for (auto& p : prompts) last.push_back(p.back());
+            logits = model.continue_generation_batch(last);
+        }
+        for (size_t i = 0; i < prompts.size(); ++i) prompts[i].push_back(sample_token(logits[i], opt, rng));
+    }
+    return prompts;
+}
+
+void save_language_model(const std::string& path, LanguageModel& model, const Tokenizer& tok) {
     CheckpointHeader h;
     h.model_type = model.type();
     h.config = model.config();
     save_checkpoint(path, h, tok, model.parameters());
 }
 
-std::unique_ptr<LanguageModel> load_language_model(const std::string& path, CharTokenizer& tok) {
+std::unique_ptr<LanguageModel> load_language_model(const std::string& path, std::unique_ptr<Tokenizer>& tok) {
     CheckpointHeader h;
     read_checkpoint_header(path, h, tok);
     Rng rng(0);
@@ -69,6 +87,7 @@ std::unique_ptr<LanguageModel> load_language_model(const std::string& path, Char
     }
     if (!model) throw std::runtime_error("unknown model type in checkpoint: " + h.model_type);
     load_checkpoint_params(path, model->parameters());
+    model->set_training(false);  // loaded models are used for inference
     return model;
 }
 

@@ -1,22 +1,26 @@
 // Stage 5: a small GPT (decoder-only transformer language model).
 //
-//   tokens [B,T] -> token embedding + position embedding     [B,T,C]
+//   tokens [B,T] -> token embedding (+ position embedding)    [B,T,C]
 //                -> n_layer x TransformerBlock                [B,T,C]
 //                -> LayerNorm -> Linear(C, V)                 [B,T,V] logits
 //
 // Trained with softmax cross-entropy on the next token at *every* position.
 //
-// Options:
-//   tie_weights  the output projection reuses the token embedding matrix
-//                (logits = h · wteᵀ) instead of a separate lm_head.
-//   KV cache     begin_generation / continue_generation keep the keys and
-//                values of earlier positions, so each new token costs one
-//                position instead of re-running the whole context.
+// Options (GPTConfig):
+//   tie_weights       the output projection reuses the token embedding matrix
+//   dropout_permille  dropout probability x 1000 (embeddings, attention
+//                     weights, residual branches); training mode only
+//   rope              rotary position embeddings in the attention instead of
+//                     the learned position table wpe
+//
+// Generation uses a KV cache per sequence (KVCache): the keys and values of
+// earlier positions are kept, so each new token costs one position.
 #pragma once
 
 #include <memory>
 #include <vector>
 
+#include "nn/layers/dropout.h"
 #include "nn/layers/embedding.h"
 #include "nn/layers/layernorm.h"
 #include "nn/layers/linear.h"
@@ -27,11 +31,21 @@ namespace nn {
 
 struct GPTConfig {
     int vocab_size = 0;
-    int block_size = 64;  // maximum context length T
+    int block_size = 64;        // maximum context length T
     int n_layer = 4;
     int n_head = 4;
     int n_embd = 64;
-    int tie_weights = 0;  // 1: lm_head shares the weights of wte
+    int tie_weights = 0;        // 1: lm_head shares the weights of wte
+    int dropout_permille = 0;   // e.g. 100 = dropout 0.1
+    int rope = 0;               // 1: rotary position embeddings, no wpe
+};
+
+// Per-sequence generation state.
+struct KVCache {
+    std::vector<std::vector<real>> k, v;  // per layer, [rows, C]
+    std::vector<int> tokens;              // tokens currently in the cache
+    int len = 0;                          // rows in the cache
+    long long next_pos = 0;               // absolute position of the next token
 };
 
 class MiniGPT : public LanguageModel {
@@ -42,6 +56,11 @@ public:
     Tensor forward(const std::vector<int>& ids, int B, int T);
     void backward(const Tensor& dlogits);
 
+    // Random numbers for dropout masks (needed only when training with
+    // dropout_permille > 0). Use the training RNG so runs stay resumable.
+    void set_dropout_rng(Rng* rng);
+    void set_training(bool on) override;
+
     std::string type() const override { return "gpt"; }
     std::map<std::string, int> config() const override;
     int vocab_size() const override { return cfg_.vocab_size; }
@@ -50,13 +69,17 @@ public:
     void collect_parameters(std::vector<Parameter*>& out) override;
 
     // KV-cache generation (see LanguageModel). Within block_size the logits
-    // equal next_token_logits() on the same context. When the cache is full,
-    // it is rebuilt from the last block_size/2 tokens, so from then on the
-    // model sees a shorter context than the recompute path would.
+    // equal next_token_logits() on the same context. When the cache is full:
+    //   rope: the oldest row is dropped and generation continues (a true
+    //         sliding window, because scores depend only on relative positions)
+    //   learned positions: the cache is rebuilt from the last block_size/2
+    //         tokens, since positions only go up to block_size
     Tensor begin_generation(const std::vector<int>& prompt) override;
     Tensor continue_generation(int token) override;
-    void reset_cache();
-    int cache_length() const { return cache_len_; }
+    std::vector<Tensor> begin_generation_batch(const std::vector<std::vector<int>>& prompts) override;
+    std::vector<Tensor> continue_generation_batch(const std::vector<int>& tokens) override;
+    void reset_cache() { reset(cache_); }
+    int cache_length() const { return cache_.len; }
 
     static GPTConfig config_from(const std::map<std::string, int>& m);
     const GPTConfig& cfg() const { return cfg_; }
@@ -65,22 +88,27 @@ public:
 private:
     Tensor head_forward(const Tensor& h);      // [.., C] -> [.., V]
     Tensor head_backward(const Tensor& dlogits);
-    // Runs the new tokens through the model using and extending the cache;
+    void reset(KVCache& c) const;
+    Tensor prefill(KVCache& c, const std::vector<int>& prompt);
+    // Runs new tokens through the model using and extending cache c;
     // returns the logits of the last new position [V].
-    Tensor forward_incremental(const std::vector<int>& new_ids);
+    Tensor forward_incremental(KVCache& c, const std::vector<int>& new_ids);
+    // Makes room in a full cache. Returns true if the token was consumed by a
+    // rebuild (learned positions), in which case `logits` is set.
+    bool make_room(KVCache& c, int token, Tensor& logits);
+    Tensor embed(const std::vector<int>& ids, const std::vector<int>& pos, int B, int T);
 
     GPTConfig cfg_;
-    Embedding wte_;  // token embedding    [V, C]
-    Embedding wpe_;  // position embedding [block_size, C]
+    Embedding wte_;                      // token embedding    [V, C]
+    std::unique_ptr<Embedding> wpe_;     // position embedding [block_size, C], null with rope
+    Dropout drop_emb_;
     std::vector<std::unique_ptr<TransformerBlock>> blocks_;
     LayerNorm ln_f_;
-    std::unique_ptr<Linear> lm_head_;  // null when tie_weights
-    Tensor head_in_;                   // cached input of the tied head
+    std::unique_ptr<Linear> lm_head_;    // null when tie_weights
+    Tensor head_in_;                     // cached input of the tied head
 
-    // KV cache: per layer, keys and values of the cached positions [len, C]
-    std::vector<std::vector<real>> k_cache_, v_cache_;
-    std::vector<int> cache_tokens_;
-    int cache_len_ = 0;
+    KVCache cache_;                      // single-sequence generation
+    std::vector<KVCache> batch_caches_;  // batched generation
 };
 
 }  // namespace nn

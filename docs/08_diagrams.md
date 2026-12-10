@@ -21,6 +21,9 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.15 | Classic call stack | call stack | How does the original node/link network learn one pattern? |
 | 8.16 | Generation with a KV cache | sequence | What is computed per token with and without the cache? |
 | 8.17 | Interrupting and resuming training | flowchart | What is saved, and why is a resumed run bit-identical? |
+| 8.18 | BPE training and encoding | flowchart | How are merges learned and applied? |
+| 8.19 | Batched generation | sequence | How are several prompts generated together? |
+| 8.20 | Model options | flowchart | Where do dropout, RoPE and weight tying act in the model? |
 
 ---
 
@@ -910,6 +913,116 @@ flowchart TD
 - **What makes the continuation exact.** The training loop depends on four things that change over time: the weights, the optimizer state, the random number generator that draws the training batches, and the step counter, which drives the learning-rate schedule and evaluation. All four are saved without loss. The weights and AdamW moments are stored in the build's native precision, and the RNG as the standard textual `mt19937_64` state. Nothing else (data, tokenizer, model shape) changes between sessions.
 - **Where the state is taken.** State is saved right after an evaluation and before the next batch is drawn. The resumed run therefore starts by drawing exactly the batch that the uninterrupted run drew next. It also skips the evaluation that was already logged, so the CSV log has no duplicate line.
 - **Safety.** The state file is written to a temporary file and renamed, so a crash while saving never destroys the previous state. Loading checks the format version, the precision, the optimizer kind and every parameter name and shape.
+
+---
+
+## 8.18 Flow: BPE training and encoding
+
+```mermaid
+flowchart TD
+    subgraph TRAIN["BpeTokenizer::train(text, vocab_size)"]
+        direction TB
+        T0["seq = character ids of the text<br/>vocabulary = characters (ids 0 .. B-1)"] --> T1{"vocabulary smaller<br/>than vocab_size?"}
+        T1 -- no --> T5(["merges table, pieces"])
+        T1 -- yes --> T2["count every adjacent pair (a, b) in seq"]
+        T2 --> T3{"best pair occurs<br/>at least twice?"}
+        T3 -- no --> T5
+        T3 -- yes --> T4["record merge (a, b) -> new id<br/>replace every a b in seq by the new id<br/>piece(new) = piece(a) + piece(b)"]
+        T4 --> T1
+    end
+    subgraph ENC["encode(text)"]
+        direction TB
+        E0["character ids of the text<br/>(unknown characters skipped)"] --> E1["apply merge 0, merge 1, ...<br/>in training order"]
+        E1 --> E2(["token ids"])
+    end
+    subgraph DEC["decode(ids)"]
+        direction TB
+        D0["concatenate piece(id) for every id"] --> D1(["text, identical to the input"])
+    end
+    T5 --> E1
+    E2 --> D0
+```
+
+**How to read it.** Training (top) runs once, on the training text, and produces the merge table. Encoding (middle) and decoding (bottom) use that table for any text.
+
+- **Greedy and deterministic.** Each iteration merges the single most frequent pair. Ties are broken by the smallest ids, so the same text always gives the same tokenizer (`TestBpe` trains twice and compares).
+- **Why applying the merges in order reproduces training.** Training replaced pairs in exactly this order on the training text, so replaying the same sequence of replacements on the same text produces the same token sequence. On a new text the same rules apply, and frequent fragments become single tokens.
+- **Lossless.** Every token is the concatenation of two earlier tokens, down to single characters, so decoding just concatenates the pieces and restores the text exactly.
+- **What changes for the model.** The vocabulary grows from about 65 characters to 512 tokens on tiny-shakespeare, and a 128-token context covers more than twice as many characters (chapter 6.9).
+
+---
+
+## 8.19 Sequence: batched generation
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant G as generate_batch()
+    participant M as MiniGPT
+    participant C as KVCache per sequence
+    participant B as TransformerBlock x L
+
+    G->>M: begin_generation_batch(prompts)
+    loop every prompt i (different lengths)
+        M->>C: prefill cache i with prompt i
+    end
+    M-->>G: logits for every sequence
+    G->>G: sample next token of sequence 0, 1, ..., N-1
+    loop every further step
+        G->>M: continue_generation_batch(last tokens)
+        M->>C: full cache? RoPE: drop oldest row. Learned positions: rebuild
+        M->>M: embed N new tokens as one N x C matrix
+        loop every block
+            M->>B: forward_cached_batch(x: N x 1 x C)
+            B->>B: LayerNorm, qkv projection for all N rows at once
+            B->>C: append k, v of row i to cache i
+            B->>B: attention of row i against cache i (per sequence)
+            B->>B: output projection and MLP for all N rows at once
+            B-->>M: x (N x 1 x C)
+        end
+        M-->>G: N rows of logits
+        G->>G: sample next token of sequence 0, 1, ..., N-1
+    end
+```
+
+**How to read it.** Compare this with 8.16, which shows the same steps for one sequence. The difference is in messages 9–15: every matrix operation that works position by position now processes one row per sequence **in a single call**. Only the attention (message 13) is done sequence by sequence, because each sequence attends to its own cache.
+
+- **Why it is faster.** For one sequence, each projection is a matrix-vector product, which is limited by reading the weight matrix from memory. For N sequences, the same weight matrix is read once and used N times (a matrix-matrix product), so the cost per token drops (chapter 6.9).
+- **Different prompt lengths** are handled by prefilling each prompt on its own (messages 2–3). Batching starts with the first generated token.
+- **Same result as one by one.** Each row goes through exactly the same arithmetic as in single-sequence generation, and the tokens are sampled in a fixed order from one RNG. With greedy decoding the output equals separate `generate()` calls (`TestBatchGeneration`).
+
+---
+
+## 8.20 Flow: where the model options act
+
+```mermaid
+flowchart TB
+    IDS["token ids"] --> WTE["wte: token embedding"]
+    WTE --> SUM(("+"))
+    WPE["wpe: learned positions<br/>(absent with --rope)"] --> SUM
+    SUM --> D0["Dropout<br/>(--dropout p, training only)"]
+    D0 --> BLK
+    subgraph BLK["TransformerBlock x L"]
+        direction TB
+        L1["ln1"] --> QKV["qkv projection"]
+        QKV --> ROT["rotate q and k by position<br/>(--rope)"]
+        ROT --> ATT["softmax(q k^T / sqrt(hs))"]
+        ATT --> DA["Dropout on attention weights"]
+        DA --> AV["weighted sum of v, proj"]
+        AV --> D1["Dropout"] --> R1(("+ residual"))
+        R1 --> L2["ln2 -> fc -> GELU -> fc_proj"] --> D2["Dropout"] --> R2(("+ residual"))
+    end
+    BLK --> LNF["ln_f"]
+    LNF --> HEAD["output head:<br/>lm_head, or wte transposed (--tie-weights)"]
+    WTE -. "shared matrix with --tie-weights" .- HEAD
+    HEAD --> LOG(["logits"])
+```
+
+**How to read it.** This is the model of 8.5 with every optional component drawn in. Boxes labelled with an option are only active when that option is given. With all options off, the model is exactly the default GPT of chapter 4.
+
+- **Dropout** (4 places) is active only in training mode and draws its masks from the training RNG. Evaluation, checkpoint loading and generation switch it off.
+- **RoPE** replaces the `wpe` table by a rotation of q and k inside every attention layer. Position then enters only through the relative angle between a query and a key.
+- **Weight tying** connects the first and the last box: the same matrix maps tokens to vectors and vectors back to token scores, and its gradient is the sum of both uses.
 
 ---
 

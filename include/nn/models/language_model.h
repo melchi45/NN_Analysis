@@ -37,8 +37,27 @@ public:
         return next_token_logits(gen_context_);
     }
 
+    // Batched generation: one context per prompt, one new token per sequence
+    // per call. The default handles the sequences one after another;
+    // MiniGPT overrides it with per-sequence KV caches and batched matrices.
+    virtual std::vector<Tensor> begin_generation_batch(const std::vector<std::vector<int>>& prompts) {
+        gen_contexts_ = prompts;
+        std::vector<Tensor> out;
+        for (auto& c : gen_contexts_) out.push_back(next_token_logits(c));
+        return out;
+    }
+    virtual std::vector<Tensor> continue_generation_batch(const std::vector<int>& tokens) {
+        std::vector<Tensor> out;
+        for (size_t i = 0; i < tokens.size(); ++i) {
+            gen_contexts_[i].push_back(tokens[i]);
+            out.push_back(next_token_logits(gen_contexts_[i]));
+        }
+        return out;
+    }
+
 protected:
     std::vector<int> gen_context_;
+    std::vector<std::vector<int>> gen_contexts_;
 };
 
 struct SamplingOptions {
@@ -47,12 +66,21 @@ struct SamplingOptions {
     bool use_cache = true;          // use begin/continue_generation (KV cache for GPT)
 };
 
+// Draw one token from logits [V] (top-k, temperature, categorical sample).
+int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng);
+
 // Autoregressive generation: repeatedly predict, sample and append a token.
 std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max_new_tokens,
                           const SamplingOptions& opt, Rng& rng);
 
+// Several prompts at once. At every step the sequences are sampled in order
+// 0..N-1 from the shared rng. With greedy sampling (top_k = 1) the result
+// equals calling generate() on each prompt separately.
+std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<std::vector<int>> prompts,
+                                             int max_new_tokens, const SamplingOptions& opt, Rng& rng);
+
 // Save / load model + tokenizer (see serialize.h for the format).
-void save_language_model(const std::string& path, LanguageModel& model, const CharTokenizer& tok);
-std::unique_ptr<LanguageModel> load_language_model(const std::string& path, CharTokenizer& tok);
+void save_language_model(const std::string& path, LanguageModel& model, const Tokenizer& tok);
+std::unique_ptr<LanguageModel> load_language_model(const std::string& path, std::unique_ptr<Tokenizer>& tok);
 
 }  // namespace nn

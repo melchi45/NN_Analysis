@@ -196,7 +196,11 @@ continue_generation(tok)   -> forward_incremental({tok})     cache: [0 .. P+1]  
 
 **Exactness.** `CausalSelfAttention::forward_cached` performs the same floating-point operations in the same order as the full `forward()`; only the source of $k, v$ differs. The cached logits are therefore **bit-identical** to a full recomputation while the context fits in the window (`TestKVCache` in `tests/test_lm.cpp` measures a maximum difference of exactly 0).
 
-**When the window is full.** The position embeddings only go up to `block_size`, and every cached key and value was computed with its absolute position. A cache cannot simply be shifted by one position. When it is full, `continue_generation` rebuilds it with one prefill of the most recent `block_size/2` tokens and then continues incrementally. The model then temporarily sees a shorter context than the recompute path, which always uses the last `block_size` tokens. Output is identical to `--no-kv-cache` for the first window and may differ afterwards. Relative position schemes such as RoPE would allow a true sliding window (roadmap).
+**When the window is full.** Every cached key carries the position it was computed at.
+- **Learned positions** only go up to `block_size`, so the cache cannot be shifted. `continue_generation` rebuilds it with one prefill of the most recent `block_size/2` tokens and then continues incrementally. The model then temporarily sees a shorter context than the recompute path, which always uses the last `block_size` tokens.
+- **RoPE** (section 4.16) makes scores depend only on relative positions, so the cache **slides**: the oldest row is dropped and positions keep increasing. No recomputation is needed. For a 1-layer model this equals recomputing the last `block_size` tokens exactly. With 2 or more layers, the cached keys of deeper layers were computed while their tokens could still see older context. The sliding cache therefore carries information from beyond the window, as in sliding-window attention[^longformer], and is close to but not identical with the recompute path (measured in chapter 6.9).
+
+In both cases the output is identical to `--no-kv-cache` within the first window.
 
 Memory: $2 \cdot L \cdot T \cdot C$ values (for the defaults $2\cdot4\cdot64\cdot64 = 32{,}768$ floats, 128 KB).
 
@@ -239,18 +243,78 @@ A resumed run is **bit-identical** to an uninterrupted one: the ctest `gpt_resum
 
 ---
 
-## 4.14 How this differs from a real LLM
+## 4.15 Dropout and the training/evaluation mode
+
+Dropout[^dropout] sets each element of an activation to 0 with probability $p$ during training and scales the survivors by $1/(1-p)$ (*inverted* dropout). The expected value is unchanged:
+
+$$
+y_i = \frac{m_i}{1-p}\,x_i,\quad m_i \sim \text{Bernoulli}(1-p), \qquad \mathbb{E}[y_i] = x_i, \qquad \frac{\partial L}{\partial x_i} = \frac{m_i}{1-p}\,\frac{\partial L}{\partial y_i}
+$$
+
+The network cannot rely on any single unit, which reduces overfitting. `gpt_train --dropout p` applies it in the three places GPT-2 uses:
+
+| Where | Code |
+|---|---|
+| sum of token and position embeddings | `MiniGPT::drop_emb_` |
+| attention weights after the softmax: $o_t = \sum_s (\alpha_{t,s} m_{t,s}/(1-p))\, v_s$ | `CausalSelfAttention::drop_mask_` |
+| output of the attention and of the MLP, before each residual addition | `TransformerBlock::drop_attn`, `drop_mlp` |
+
+For the attention weights, the backward pass multiplies $\partial L/\partial \alpha$ by the same mask before the softmax backward; the softmax backward itself uses the unmasked $\alpha$.
+
+**Training and evaluation mode.** `Module::set_training(bool)` switches all dropout layers. Validation losses are measured in evaluation mode, and loaded checkpoints start in evaluation mode. With $p = 0$ (the default) no random numbers are drawn, so all earlier results are reproduced exactly.
+
+**Reproducibility.** The masks are drawn from the training RNG. That RNG is part of the training state, so a run with dropout still resumes bit-identically. The gradient check restores the mask RNG before every forward pass, so every finite-difference evaluation uses the same mask.
+
+> Dropout is covered by U.S. patent US 9,406,017 B2 (chapter 9.5). It is implemented here for education and is off by default.
+
+---
+
+## 4.16 Rotary position embeddings (RoPE)
+
+Instead of adding a learned position vector to the input, RoPE[^rope] rotates the query and key of position $p$ in every head. Each pair of dimensions $(2i, 2i+1)$ is rotated by the angle $p\,\theta_i$, with $\theta_i = 10000^{-2i/d_h}$:
+
+$$
+\begin{pmatrix} q'_{2i} \\ q'_{2i+1} \end{pmatrix} =
+\begin{pmatrix} \cos p\theta_i & -\sin p\theta_i \\ \sin p\theta_i & \cos p\theta_i \end{pmatrix}
+\begin{pmatrix} q_{2i} \\ q_{2i+1} \end{pmatrix}
+\qquad (\text{same for } k)
+$$
+
+Because rotations compose, $R(p\theta)^\top R(s\theta) = R((s-p)\theta)$, the score $q'_p \cdot k'_s$ depends only on the **distance** $s - p$. The model learns relative patterns ("two characters back") that apply at any position, and it can run past `block_size`.
+
+- **Forward**: after the `qkv` projection, q and k are rotated in place (`CausalSelfAttention::rope_rotate`); the rest of the attention is unchanged.
+- **Backward**: the attention backward produces gradients with respect to the rotated q and k. A rotation is orthogonal, so the gradient with respect to the unrotated values is the inverse rotation: $\partial L/\partial q = R^\top\, \partial L/\partial q'$.
+- With `--rope` the model has no `wpe` table, which saves $T \cdot C$ parameters (16,384 for block 128 and C 128). The head size must be even.
+- Checked by finite differences (attention with RoPE, and a full GPT with RoPE, dropout and weight tying).
+
+---
+
+## 4.17 Batched generation
+
+`generate_batch(model, prompts, n, ...)` generates several texts at once. Each sequence has its own `KVCache` (keys, values, tokens, length, absolute position). Prompts of different lengths are prefilled one by one. After that, every step processes **one new token of every sequence together**:
+
+| Part of the step | How |
+|---|---|
+| embeddings, LayerNorms, `qkv`/`proj`/MLP projections, output head | one `[Bn, C]` matrix for all sequences (one `linear_forward` call instead of Bn calls) |
+| attention | per sequence, against that sequence's own cache |
+| full caches | per sequence: RoPE slides, learned positions rebuild |
+
+Sampling draws the sequences in order 0..N-1 from one RNG. With greedy decoding the batched result is identical to generating each prompt separately; a test checks this for learned positions and RoPE, across the window boundary. The speed-up comes from turning N matrix-vector products into one matrix-matrix product (chapter 6.9).
+
+---
+
+## 4.18 How this differs from a real LLM
 
 | Aspect | Mini GPT (this repository) | Real GPT-2/3-class LLMs |
 |---|---|---|
-| Tokenizer | characters (V≈50) | BPE (V≈50k–200k) |
+| Tokenizer | characters, or BPE trained on the text (`--tokenizer bpe`, V of a few hundred) | byte-level BPE (V≈50k–200k) |
 | Size | 10⁵–10⁶ parameters | 10⁸–10¹² parameters |
 | Data | KB to MB | hundreds of billions to trillions of tokens |
 | Compute | CPU, OpenMP | thousands of GPUs/TPUs, mixed precision (bf16) |
-| Regularization | weight decay, early stopping | + dropout, very large data |
-| Generation | KV cache, rebuilt from the last half when the window is full | KV cache with sliding or paged windows, batched decoding |
+| Regularization | weight decay, early stopping, optional dropout | dropout (or none at very large scale), very large data |
+| Generation | KV cache (sliding with RoPE), batched decoding of several prompts | KV cache with sliding or paged windows, continuous batching |
 | Output head | separate or tied (`--tie-weights`) | usually tied (GPT-2) |
-| Positions | learned absolute position embeddings | absolute (GPT-2) / RoPE, … |
+| Positions | learned absolute, or RoPE (`--rope`) | absolute (GPT-2) / RoPE (most recent models), … |
 | Post-training | none | instruction tuning, RLHF, … |
 
 **The training principle (next-token prediction + cross-entropy + back-propagation + AdamW) is the same.**[^gpt1][^kaplan] The differences are about scale and efficiency.
@@ -269,6 +333,9 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^gpt2]: A. Radford et al., "Language models are unsupervised multitask learners," OpenAI technical report, 2019 (GPT-2: pre-LN, residual projection initialization scaled by 1/√N of residual layers, model sizes).
 [^resnet]: K. He, X. Zhang, S. Ren and J. Sun, "Deep residual learning for image recognition," *CVPR*, 2016. arXiv:1512.03385.
 [^gelu]: D. Hendrycks and K. Gimpel, "Gaussian error linear units (GELUs)," arXiv:1606.08415, 2016.
+[^longformer]: I. Beltagy, M. E. Peters and A. Cohan, "Longformer: The long-document transformer," arXiv:2004.05150, 2020 (sliding-window attention).
+[^dropout]: N. Srivastava et al., "Dropout: A simple way to prevent neural networks from overfitting," *JMLR* 15, 1929–1958, 2014. Dropout is also covered by US 9,406,017 B2 (patent P2 in chapter 9.5).
+[^rope]: J. Su et al., "RoFormer: Enhanced transformer with rotary position embedding," arXiv:2104.09864, 2021.
 [^presswolf]: O. Press and L. Wolf, "Using the output embedding to improve language models," *EACL*, 2017. arXiv:1608.05859 (weight tying).
 [^gpt1]: A. Radford, K. Narasimhan, T. Salimans and I. Sutskever, "Improving language understanding by generative pre-training," OpenAI technical report, 2018.
 [^kaplan]: J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020 (training compute ≈ 6 × parameters × tokens).

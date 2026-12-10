@@ -54,11 +54,13 @@ set(NN_SOURCES
   src/serialize.cpp
   src/train_state.cpp
   src/layers/embedding.cpp
+  src/layers/dropout.cpp
   src/layers/layernorm.cpp
   src/layers/attention.cpp
   src/layers/transformer_block.cpp
   src/data/pattern_dataset.cpp
   src/data/tokenizer.cpp
+  src/data/bpe_tokenizer.cpp
   src/data/text_dataset.cpp
   src/models/char_mlp.cpp
   src/models/language_model.cpp
