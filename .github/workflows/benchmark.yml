@@ -1,0 +1,88 @@
+name: Benchmark tracking
+
+# Records the nn_bench throughput numbers of every push to master as a time
+# series (github-action-benchmark), stored on the gh-pages branch under
+# dev/bench/ and viewable as charts once GitHub Pages serves that branch.
+#
+# GitHub-hosted runners are shared machines, so their numbers are noisy; the
+# history is recorded and alerts are informational only (never fail the run).
+# For stable numbers, register a dedicated self-hosted runner and set the
+# repository variable BENCH_RUNNER to its label (Settings -> Secrets and
+# variables -> Actions -> Variables); nothing else has to change.
+
+on:
+  push:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: write  # push the results to the gh-pages branch
+
+concurrency:
+  group: benchmark-tracking
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  track:
+    runs-on: ${{ vars.BENCH_RUNNER || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN_BUILD_TESTS=OFF
+          cmake --build build --parallel
+
+      - name: Run nn_bench
+        run: ./build/bin/nn_bench --json bench.json | tee bench.txt
+
+      # The tracker needs one direction per file; keep the throughput entries
+      # (GFLOP/s, tokens/s: bigger is better) and drop the latency ones (ms).
+      - name: Keep the bigger-is-better entries
+        run: |
+          python3 - <<'EOF'
+          import json
+          rows = json.load(open("bench.json"))
+          keep = [r for r in rows if r["unit"] in ("GFLOP/s", "tokens/s")]
+          json.dump(keep, open("bench_throughput.json", "w"), indent=2)
+          print(f"kept {len(keep)} of {len(rows)} entries")
+          EOF
+
+      # github-action-benchmark fetches gh-pages before it commits; create
+      # the branch once (empty, orphan) if the repository does not have it.
+      - name: Create the gh-pages branch if missing
+        run: |
+          if ! git ls-remote --exit-code --heads origin gh-pages >/dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git checkout --orphan gh-pages
+            git rm -rf --quiet .
+            git commit --allow-empty -m "Initialize gh-pages for benchmark history"
+            git push origin gh-pages
+            git checkout --quiet "$GITHUB_SHA"
+          fi
+
+      - name: Store the benchmark result
+        uses: benchmark-action/github-action-benchmark@v1
+        with:
+          name: nn_bench throughput
+          tool: customBiggerIsBetter
+          output-file-path: bench_throughput.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          gh-pages-branch: gh-pages
+          benchmark-data-dir-path: dev/bench
+          alert-threshold: "150%"
+          comment-on-alert: false
+          fail-on-alert: false
+          summary-always: true
+
+      - name: Upload raw results
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-tracking
+          path: bench*
