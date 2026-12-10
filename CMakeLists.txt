@@ -76,6 +76,7 @@ set(NN_SOURCES
   src/models/char_mlp.cpp
   src/models/language_model.cpp
   src/models/minigpt.cpp
+  src/models/attention_export.cpp
 )
 
 function(nn_add_library target)
