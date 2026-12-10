@@ -33,6 +33,7 @@ All executables are placed in `build/bin/`.
 |---|---|---|
 | `NN_USE_OPENMP` | ON (OFF on Cygwin) | OpenMP parallelization |
 | `NN_BUILD_TESTS` | ON | build the tests and the `nn_f64` (double) library |
+| `NN_SANITIZE` | OFF | GCC/Clang only: build everything with AddressSanitizer + UndefinedBehaviorSanitizer (use with `-DNN_USE_OPENMP=OFF`, see chapter 7.1) |
 | `CMAKE_BUILD_TYPE` | Release | for single-configuration generators (Make/Ninja) |
 
 AppleClang on macOS has no OpenMP by default. After `brew install libomp` CMake may find it; otherwise the project is built single-threaded.
@@ -75,7 +76,7 @@ Every program prints its options with `--help`. They assume they are run from th
     --tolerance 0.5 --algo epoch --target-acc 0.95 --seed 1
 ./build/bin/classic_train --data data/cross.dat --layers 2,10,2 --max-epochs 20000
 ```
-- `--algo epoch`: `Epoch_BP_Link` (the default of the original application); `--algo online`: `BP_Link`
+- `--algo epoch`: `Epoch_BP_Link` (the default of the original application); `--algo online`: `BP_Link`; `--algo steepness`: every node also learns the gain β of its sigmoid, starting from `--beta` (default 1.0, section 1.9)
 - Output: `--save` (best network, in the original `.net` format) and `--log` (CSV: epoch,error,good)
 - The oscilloscope plot of the original MFC window is replaced by the CSV log.
 
@@ -173,6 +174,13 @@ Use the same model and training options in both sessions. The state file stores 
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompts "ROMEO:|JULIET:|KING:" --tokens 200   # one batch
 ```
 Characters in `--prompt` that are not in the vocabulary are skipped. The tokenizer (char or BPE) is read from the checkpoint. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window; after that the cache is rebuilt (learned positions) or slides (RoPE), and the output may differ. `--prompts` separates several prompts with `|` and generates them as one batch (section 4.17). Older checkpoints load unchanged: options added later default to off, and version-1 files are read as character checkpoints.
+
+#### Attention maps
+```bash
+./build/bin/lm_generate --ckpt gpt.ckpt --prompt "ROMEO: But soft, what light" --attention-out att.json
+python tools/plot_attention.py att.json att.png --layers 0,3   # needs matplotlib
+```
+`--attention-out` runs the prompt once through a GPT checkpoint in evaluation mode and writes the attention weights of every layer and head as JSON: `{"model", "layers", "heads", "tokens": [...], "attention": [layer][head][t][s]}`. Row `t` is the query position and sums to 1; entries with `s > t` are 0 because of the causal mask. Prompts longer than the context keep their last `block_size` tokens. `tools/plot_attention.py` draws one heatmap per (layer, head); Python is only needed for the plot, not for the C++ project. An example is in chapter 6.10.
 
 ### nn_bench
 ```bash

@@ -305,6 +305,36 @@ Data: tiny-shakespeare, 1,115,394 characters (public domain; downloaded, not com
 All three learned the format of a play: speaker names in capitals followed by a colon, verse lines and blank lines between speeches. The BPE model produces mostly real words and nearly metrical lines. The character models still invent words (`chopad`, `tready`) but get short phrases (`Why, sir?`) right.
 
 
+## 6.10 Adaptive steepness and attention maps
+
+### Classic network with learned sigmoid gain (section 1.9)
+`classic_train --data data/iris.dat --layers 4,5,3 --lr 0.45 --momentum 0.9 --target-acc 0.95 --seed 1` with g++ 14:
+
+| `--algo` | Epochs to 95 % (143/150) | Notes |
+|---|---|---|
+| `epoch` (plain BP) | 296 | fixed β = 1 |
+| `steepness` (`--beta 1.0`) | **163** | learned output gains 2.07, 1.65, 1.40 |
+
+The output nodes raise their gain, which steepens the sigmoid and gets them out of the flat middle region faster; the same weights with β = 1 would need larger weight values to switch as sharply. The run is part of ctest (`classic_steepness_iris`).
+
+### Attention maps of the tiny-shakespeare model
+Model B of section 6.9 (character tokenizer, RoPE, dropout 0.1; 4 layers × 4 heads) on the prompt `ROMEO: But soft, what light`:
+
+```bash
+./build/bin/lm_generate --ckpt b_char_rope_do.ckpt --prompt "ROMEO: But soft, what light" --attention-out att.json
+python tools/plot_attention.py att.json docs/images/attention_map.png --layers 0,3
+```
+
+![Attention maps of layer 0 and layer 3](images/attention_map.png)
+
+Each panel is one head; row *t* (query) shows how the token at position *t* distributes its attention over the positions *s ≤ t* (keys). Dark cells are large weights; the upper triangle is empty because of the causal mask.
+
+- **Layer 0** heads mostly look at a few characters back: a sharp line just below the diagonal (previous character) or a jump to the last space or punctuation mark, which marks the start of the current word.
+- **Layer 3** heads focus on the space (or `:`) that starts the current word, so every letter of `soft` or `light` reads the same word boundary. This is the kind of information the model needs to finish a word it has started.
+- Several rows put almost all their weight on a single position. Such heads behave like a lookup of one earlier token, as described for small transformers by Elhage et al.[^elhage]
+
+These are single examples, not a systematic analysis; other prompts and heads look different.
+
 ---
 
 ### Sources
@@ -315,5 +345,6 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^iris]: R. A. Fisher, "The use of multiple measurements in taxonomic problems," *Annals of Eugenics* 7(2), 179–188, 1936. Data set: Fisher, R. (1936). *Iris* [Dataset]. UCI Machine Learning Repository. https://doi.org/10.24432/C56C76 (CC BY 4.0).
 [^lecun98]: Y. LeCun, L. Bottou, G. B. Orr and K.-R. Müller, "Efficient BackProp," in *Neural Networks: Tricks of the Trade*, LNCS 1524, Springer, 1998 (input standardization, 1/√fan-in weight scale).
 [^shannon]: C. E. Shannon, "Prediction and entropy of printed English," *Bell System Technical Journal* 30(1), 50–64, 1951.
+[^elhage]: N. Elhage et al., "A mathematical framework for transformer circuits," *Transformer Circuits Thread*, 2021, https://transformer-circuits.pub/2021/framework/index.html (attention heads as information-moving lookups).
 [^kaplan]: J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020 (training compute ≈ 6 × parameters × tokens).
 [^chinchilla]: J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022.

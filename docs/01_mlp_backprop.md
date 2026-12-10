@@ -150,6 +150,38 @@ The next chapter rewrites the same equations **in matrix form**.
 
 ---
 
+## 1.9 Adaptive steepness (learning the gain of the sigmoid)
+
+The original repository also contained an unfinished variant, `Steepness.h` / `GenSteepness.h`, in which every neuron learns the **steepness** (gain) β of its sigmoid in addition to its weights.[^kruschke] The activation becomes
+
+$$a = \sigma(\beta z) = \frac{1}{1 + e^{-\beta z}}, \qquad z = \sum_i w_i x_i .$$
+
+Writing $\varepsilon$ for the back-propagated error of the node (target − output for an output node, $\sum_k w_{k} \delta_k$ for a hidden node), the chain rule gives
+
+$$\delta = \varepsilon \cdot \frac{\partial a}{\partial z} = \varepsilon\, \beta\, a (1-a), \qquad
+\Delta w_i = \eta\, \delta\, x_i, \qquad
+\Delta \beta = \eta\, \varepsilon\, a(1-a)\, z = \eta\, \delta\, \frac{z}{\beta}.$$
+
+A larger β makes the node switch more sharply; a smaller β keeps it in the linear region. Because the gain is learned per node, the network can speed up the slow saturated phase of plain back-propagation without changing the global learning rate.
+
+### Porting notes
+The old code did not compile and was not wired into any program. The port (`classic/include/nn_classic/Steepness.h`, `GenSteepness.h`) fixes:
+- `BETA` indexed past the end of the node value array; the node now allocates its own slots for β, the net input z and the accumulated Δβ
+- `Update_Beta` was called on `Base_Link`, which never had it; β lives in the node, which is the only place that knows z
+- only output nodes had a β and the transfer function ignored it; hidden and output nodes now both use $\sigma(\beta z)$
+- VC6-only constructs (loop-variable scope, unqualified `ifstream`, mismatched constructor parameter order)
+
+The links stay `Epoch_BP_Link`, so weights *and* β are updated once per epoch with the averaged change. β is clamped to at least 0.05 so a node cannot collapse to a constant.
+
+```bash
+./build/bin/classic_train --algo steepness --beta 1.0 --data data/iris.dat --layers 4,5,3 \
+    --max-epochs 5000 --target-acc 0.95 --seed 1
+```
+
+With the same seed, learning rate and momentum, plain epoch BP reaches 95 % on iris after 296 epochs, the steepness network after **163 epochs**; the learned output gains are about 2.07, 1.65 and 1.40 (chapter 6.10).
+
+---
+
 ### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
@@ -161,4 +193,5 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^werbos]: P. J. Werbos, *Beyond Regression*, PhD thesis, Harvard University, 1974.
 [^rumelhart]: D. E. Rumelhart, G. E. Hinton and R. J. Williams, "Learning representations by back-propagating errors," *Nature* 323, 533–536, 1986.
 [^polyak]: B. T. Polyak, "Some methods of speeding up the convergence of iteration methods," *USSR Computational Mathematics and Mathematical Physics* 4(5), 1–17, 1964.
+[^kruschke]: J. K. Kruschke and J. R. Movellan, "Benefits of gain: speeded learning and minimal hidden layers in back-propagation networks," *IEEE Transactions on Systems, Man, and Cybernetics* 21(1), 273–280, 1991 (learning the gain/steepness of each sigmoid).
 [^bengio2012]: Y. Bengio, "Practical recommendations for gradient-based training of deep architectures," arXiv:1206.5533, 2012 (mini-batches, finite-difference gradient checking).
