@@ -28,6 +28,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.22 | Where an operation runs; tensor states | flowchart, state diagram | When does an operation move to the GPU, and when are values copied? |
 | 8.23 | One training step with CUDA | sequence | What stays on the GPU during a step, and what still crosses the bus? |
 | 8.24 | CUDA call stacks | call stack | What is on the stack for a GPU product, a download and a kernel launch? |
+| 8.25 | One cell of Y is one neuron on one sample | flowchart | Why does one matrix product replace the neuron-by-neuron loops of chapter 1? |
 
 ---
 
@@ -1255,6 +1256,35 @@ flowchart TB
 - **Compared with 8.13, the GPU path is one frame deeper** (`dev::linear_forward` between the layer and the GEMM) and ends in cuBLAS instead of the OpenMP loop in `ops::linear_forward`. The layer code decides the placement. Everything below it only executes.
 - **A download appears inside ordinary CPU code.** The second stack has no CUDA call in the layer code itself: `CausalSelfAttention::forward` just calls `qkv_out_.data()` as before. The inline check in `Tensor::data()` finds the state `Device` and takes the slow path. This is how all CPU code of the project works unchanged with GPU-resident tensors. It is also why a profiler shows these copies under the CPU layers, and why step 3 targets exactly those layers.
 - **Where errors surface.** A kernel launch is checked right away by `check_launch` (`cudaGetLastError`). An error inside a running kernel is reported by the next synchronizing call, usually the next `cudaMemcpy` in frames like `#0` of the second stack. In both cases the function throws `std::runtime_error` with the CUDA error text. Unlike step 1, step 2 has no silent fallback to the CPU, because a GPU-resident tensor may have no valid host copy to fall back to.
+
+---
+
+## 8.25 Flow: one cell of Y is one neuron on one sample
+
+```mermaid
+flowchart LR
+    subgraph C1["Chapter 1: a loop over samples and neurons"]
+        direction TB
+        L1["for each sample n"] --> L2["for each neuron o"]
+        L2 --> L3["z = Σᵢ w_oi · x_ni<br/>(walk the input links of neuron o)"]
+        L3 --> L4["a = f(z + b_o)"]
+        L4 -- "next o, then next n" --> L2
+    end
+    subgraph C2["Chapter 2: one product"]
+        direction TB
+        M1["row n of X<br/>(sample n)"] --> M3["dot product"]
+        M2["row o of W = column o of Wᵀ<br/>(the links of neuron o)"] --> M3
+        M3 --> M4["Y[n, o]"]
+        M4 --> M5["A = f(Y + 1bᵀ)<br/>all N × O cells in one call"]
+    end
+    L3 -. "same sum,<br/>same numbers" .-> M3
+```
+
+**How to read it.** Both sides compute the same $N \times O$ numbers; section 2.2.1 gives the proof and an animated figure.
+
+- **Left (chapter 1)**: two nested loops visit each (sample, neuron) pair in turn, and the inner step is the weighted sum over the input links of one neuron.
+- **Right (chapter 2)**: the same pair is one cell of $Y = XW^\top$, the dot product of row $n$ of $X$ with row $o$ of $W$. Because neurons in a layer do not depend on each other, and samples do not either while $W$ is fixed, the loops can be dropped: `ops::linear_forward` computes every cell in one call. Bias and activation act cell by cell.
+- **What changes is only the order of work**: the dotted arrow links two computations with identical terms. Floating-point sums in a different order can still differ in the last bits.
 
 ---
 
