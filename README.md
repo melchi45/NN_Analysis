@@ -64,6 +64,8 @@ The project builds on Windows (Visual Studio 2022), Linux (GCC/Clang) and macOS 
 
 Every chapter cites its sources in footnotes at the point where a method is introduced.
 
+**Theory guide.** [NN_Analysis theory guide: from back-propagation to a mini GPT](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun) is study material built from chapters 1–9 and the source code. It walks through the five stages (back-propagation and momentum; tensors and gradient checking; softmax CE, AdamW and tokens; attention and the mini GPT; compute and bottlenecks). Each chapter has learning goals, intuition, a derivation, a code map and check questions with answers, plus graphs of the key equations.
+
 ## Plan
 
 The work follows five stages. Every stage is a separate commit that builds and passes its tests on its own.
