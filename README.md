@@ -139,7 +139,10 @@ include/nn/, src/            stages 2–5: tensor library (tensor, layers, data,
 apps/                        classic_train, mlp_train, charlm_train, gpt_train, lm_generate, nn_bench
 tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
-.github/workflows/           ci.yml, coverity.yml
+examples/classic_nets/       saved classic networks: iris.net, twoclass.net, cross.net
+tools/                       plot_attention.py (attention-map plots from lm_generate --attention-out)
+docs/                        chapters 1–9 (derivations, usage, results, CI, diagrams, references) and images/
+.github/workflows/           ci.yml, benchmark.yml, coverity.yml
 ```
 
 ## Original version
