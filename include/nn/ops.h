@@ -1,6 +1,13 @@
 // Low-level kernels. These are the hot loops of training; they are written
 // as plain loops and parallelized with OpenMP when it is enabled.
+//
+// With -DNN_USE_CUDA=ON, linear_forward / linear_backward run their matrix
+// products on the GPU with cuBLAS when N*I*O >= cuda_min_work(); smaller
+// products, and builds without CUDA, use the CPU loops. The GPU results agree
+// with the CPU loops to rounding, but are not bit-identical to them.
 #pragma once
+
+#include <string>
 
 #include "nn/tensor.h"
 
@@ -21,6 +28,26 @@ void softmax_row(const real* in, real* out, int n, real temperature = real(1));
 
 // Number of OpenMP threads (1 when built without OpenMP)
 int num_threads();
+
+// --- CUDA backend ---------------------------------------------------------
+// cuda_compiled():  the library was built with NN_USE_CUDA.
+// cuda_available(): compiled, and a GPU and cuBLAS could be initialized
+//                   (initializes them on the first call).
+// set_cuda_enabled(): turn the GPU path on/off at run time. Default: on;
+//                   the environment variable NN_CUDA=0 turns it off.
+// set_cuda_min_work(): smallest N*I*O sent to the GPU (smaller products stay
+//                   on the CPU, where copying to the GPU would cost more than
+//                   it saves). Default 2^22; environment NN_CUDA_MIN_WORK.
+// cuda_gemm_calls(): matrix products run on the GPU so far.
+// backend_info():   one line describing the backend, for program output.
+bool cuda_compiled();
+bool cuda_available();
+void set_cuda_enabled(bool on);
+bool cuda_enabled();
+void set_cuda_min_work(long long n);
+long long cuda_min_work();
+long long cuda_gemm_calls();
+std::string backend_info();
 
 }  // namespace ops
 }  // namespace nn

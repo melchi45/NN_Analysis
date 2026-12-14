@@ -2,7 +2,10 @@
 // Writes a JSON array that CI can store as an artifact or feed to a
 // benchmark tracker:  [{"name": ..., "unit": ..., "value": ...}, ...]
 //
-//   nn_bench [--quick] [--json bench.json]
+//   nn_bench [--quick] [--large] [--json bench.json]
+//
+// --large adds GPT-2-sized linear layers and a larger GPT step (C=384), where
+// the CUDA backend (-DNN_USE_CUDA=ON) pays off. Compare with NN_CUDA=0.
 
 #include <chrono>
 #include <cstdio>
@@ -56,10 +59,18 @@ int main(int argc, char** argv) {
     std::vector<Result> results;
     Rng rng(1);
 
+    const bool large = args.has("large");
     std::printf("threads: %d\n", ops::num_threads());
+    std::printf("backend: %s\n", ops::backend_info().c_str());
 
     // 1) Linear layer forward / backward
-    const int sizes[][3] = {{256, 256, 256}, {1024, 256, 1024}, {1024, 512, 512}};
+    std::vector<std::vector<int>> sizes = {{256, 256, 256}, {1024, 256, 1024}, {1024, 512, 512}};
+    if (large) {
+        // GPT-2 small (C=768) with 8 sequences of 1024 tokens: attention
+        // projection and the first MLP layer.
+        sizes.push_back({8192, 768, 768});
+        sizes.push_back({8192, 768, 3072});
+    }
     for (const auto& s : sizes) {
         const int N = s[0], I = s[1], O = s[2];
         Linear lin(I, O, rng);
@@ -109,6 +120,36 @@ int main(int argc, char** argv) {
     results.push_back({gname.str() + " next-token latency", "ms", gen * 1e3});
     std::printf("%s (%zu params): train step %.1f ms, %.0f tokens/s, next-token %.2f ms\n",
                 gname.str().c_str(), model.num_parameters(), step * 1e3, B * T / step, gen * 1e3);
+
+    if (large) {
+        // A larger GPT step: L4 C384 T128 B16 (2048 tokens, about 7M parameters).
+        GPTConfig big;
+        big.vocab_size = 256;
+        big.block_size = 128;
+        big.n_layer = 4;
+        big.n_head = 6;
+        big.n_embd = 384;
+        const int BB = 16, BT = big.block_size;
+        MiniGPT bm(big, rng);
+        AdamW bopt(bm.parameters(), real(1e-3));
+        std::vector<int> bx(static_cast<size_t>(BB) * BT), by(bx.size());
+        for (size_t i = 0; i < bx.size(); ++i) {
+            bx[i] = rng.randint(big.vocab_size);
+            by[i] = rng.randint(big.vocab_size);
+        }
+        const double bstep = TimeIt([&]() {
+            bopt.zero_grad();
+            ce.forward(bm.forward(bx, BB, BT), by);
+            bm.backward(ce.backward());
+            bopt.step();
+        }, min_secs);
+        std::ostringstream bname;
+        bname << "gpt L" << big.n_layer << " C" << big.n_embd << " T" << BT << " B" << BB;
+        results.push_back({bname.str() + " train step", "ms", bstep * 1e3});
+        results.push_back({bname.str() + " train throughput", "tokens/s", BB * BT / bstep});
+        std::printf("%s (%zu params): train step %.1f ms, %.0f tokens/s\n", bname.str().c_str(),
+                    bm.num_parameters(), bstep * 1e3, BB * BT / bstep);
+    }
 
     // 3) Text generation: fill one context window (T tokens from a 1-token
     //    prompt), with and without the KV cache.

@@ -40,6 +40,15 @@ if(NN_USE_OPENMP)
   find_package(OpenMP COMPONENTS CXX)
 endif()
 
+# Optional GPU backend: large matrix multiplications of ops::linear_forward /
+# linear_backward run with cuBLAS (src/ops_cuda.cpp). Plain C++ against the
+# CUDA runtime and cuBLAS APIs, so nvcc is not needed; FindCUDAToolkit locates
+# the toolkit through CUDA_PATH or CUDAToolkit_ROOT.
+option(NN_USE_CUDA "Run large matrix multiplications on the GPU with cuBLAS" OFF)
+if(NN_USE_CUDA)
+  find_package(CUDAToolkit REQUIRED)
+endif()
+
 # ---------------------------------------------------------------------------
 # Stage 1: the original node/link network (header only, kept for learning)
 # ---------------------------------------------------------------------------
@@ -93,6 +102,11 @@ function(nn_add_library target)
   if(OpenMP_CXX_FOUND)
     target_link_libraries(${target} PUBLIC OpenMP::OpenMP_CXX)
   endif()
+  if(NN_USE_CUDA)
+    target_sources(${target} PRIVATE src/ops_cuda.cpp)
+    target_compile_definitions(${target} PRIVATE NN_USE_CUDA)
+    target_link_libraries(${target} PUBLIC CUDA::cudart CUDA::cublas)
+  endif()
 endfunction()
 
 nn_add_library(nn)
@@ -101,6 +115,12 @@ if(OpenMP_CXX_FOUND)
   message(STATUS "NN_Analysis: OpenMP enabled")
 else()
   message(STATUS "NN_Analysis: OpenMP not used (single thread)")
+endif()
+if(NN_USE_CUDA)
+  message(STATUS "NN_Analysis: CUDA ${CUDAToolkit_VERSION} enabled (cuBLAS for large linear layers)")
+  if(WIN32)
+    message(STATUS "NN_Analysis: the programs need ${CUDAToolkit_BIN_DIR} in PATH (ctest adds it)")
+  endif()
 endif()
 
 add_subdirectory(apps)
