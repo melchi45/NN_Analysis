@@ -125,7 +125,7 @@ Next (performance):
 - [ ] Parallelize the remaining single-threaded parts (AdamW, LayerNorm parameter gradients, embedding backward)
 - [ ] Mixed precision (bf16/fp16) storage
 - [x] Optional CUDA backend, step 1: large linear-layer products with cuBLAS (`-DNN_USE_CUDA=ON`; tensors still in host memory, [chapter 5.2](docs/05_usage.md))
-- [x] CUDA step 2: tensors with a GPU copy; Linear, LayerNorm, GELU, residual adds, gradient clipping and AdamW run on the GPU, so parameters, gradients and optimizer state stay there ([chapter 6.13](docs/06_results.md), diagrams in [chapter 8.21](docs/08_diagrams.md))
+- [x] CUDA step 2: tensors with a GPU copy; Linear, LayerNorm, GELU, residual adds, gradient clipping and AdamW run on the GPU, so parameters, gradients and optimizer state stay there ([chapter 6.12](docs/06_results.md), diagrams in [chapter 8.21](docs/08_diagrams.md))
 - [ ] CUDA step 3: attention, softmax cross-entropy, embeddings and dropout on the GPU, so that the activations stay there too
 
 Next (tooling and quality):
