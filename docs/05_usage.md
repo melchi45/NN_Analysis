@@ -154,7 +154,7 @@ It also accepts `--tokenizer bpe --vocab N`, `--grad-accum N` and `--state FILE`
 | `--weight-decay` / `--grad-clip` | 0.1 / 1.0 | AdamW decay, maximum gradient norm |
 | `--eval-every` / `--eval-batches` | 100 / 8 | evaluation interval, batches per evaluation |
 | `--save` | gpt.ckpt | weights with the **lowest validation loss** |
-| `--log` | gpt_log.csv | step,lr,train_loss,val_loss,tokens_per_s |
+| `--log` | gpt_log.csv | step,lr,train_loss,val_loss,tokens_per_s,elapsed_s (wall-clock seconds since the start of this process; `charlm_train` and `mlp_train` log `elapsed_s` as their last column too) |
 | `--top-k` / `--temperature` | 0 / 0.8 | sampling settings for the final sample |
 | `--target-val-loss` | (none) | exit code 1 if the best validation loss is above this value |
 | `--tie-weights` | off | share `wte` with the output head (section 4.12) |

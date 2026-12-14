@@ -370,6 +370,50 @@ Interpretation:
 - **Copies limit the speed-up.** Tensors still live in host memory, so every product copies its operands over PCIe and back. The GPU reaches about 1 TFLOP/s on the largest backward product, far below its peak, and the whole training step gains 5×, not the 15–27× of the products alone: attention, LayerNorm, GELU, the loss and AdamW still run on the CPU (Amdahl's law). Step 2 (device-resident tensors) and step 3 (the remaining kernels on the GPU) address exactly these two limits.
 - **Small models do not need the GPU**, and the threshold keeps them on the CPU paths that the rest of this chapter measured. Builds without `NN_USE_CUDA` are unchanged.
 
+## 6.12 CPU vs. CUDA on the training runs of this chapter
+
+The settings of 6.1 (iris, stage-3 MLP), 6.3 (character MLP), 6.4 (default mini GPT) and 6.9 (tiny-shakespeare run A) were trained again with the same executables (setup as in 6.11), in three modes:
+
+- **CPU** (`NN_CUDA=0`)
+- **CUDA** with the default threshold $2^{22}$
+- **CUDA all** (`NN_CUDA_MIN_WORK=0`): every product on the GPU
+
+Run A of 6.9 has only products above the threshold, so its two CUDA modes are the same run; only one was run. Reproduce with:
+
+```powershell
+pwsh tools/run_cpu_vs_cuda.ps1 -Build build-cuda -Out build-cuda/cpu_vs_cuda -Shakespeare data/tinyshakespeare.txt
+python tools/plot_cpu_vs_cuda.py build-cuda/cpu_vs_cuda docs/images
+```
+
+Time is the `elapsed_s` column of the CSV log: wall-clock seconds from the start of training, evaluations included. Process start-up and data loading are not counted.
+
+![CPU vs. CUDA learning curves: against the step (left) and against time (right)](images/cpu_vs_cuda_curves.png)
+
+![Wall-clock time of each run](images/cpu_vs_cuda_time.png)
+
+| Setting | Largest product N·I·O | Mode | Final result | Difference from CPU | Time | Speed-up |
+|---|---|---|---|---|---|---|
+| 6.1 iris MLP 4-16-3 | 16·4·16 ≈ 1 k | CPU | train acc. 0.9867 | – | 15 ms | 1.0× |
+| | | CUDA | 0.9867 | 0 | 15 ms | 1.0× |
+| | | CUDA all | 0.9867 | 0 | 919 ms | **0.02×** |
+| 6.3 char MLP (63k) | 64·192·256 ≈ 3.1 M | CPU | val loss 2.1296 | – | 4.6 s | 1.0× |
+| | | CUDA | 2.1296 | 0 | 4.5 s | 1.0× |
+| | | CUDA all | 2.1296 | 0 | 4.1 s | 1.1× |
+| 6.4 mini GPT C64 (210k) | 1024·64·256 ≈ 16.8 M | CPU | val loss 2.6250 | – | 121.6 s | 1.0× |
+| | | CUDA | 2.6250 | 0 | 89.0 s | 1.4× |
+| | | CUDA all | 2.6250 | 0 | 89.2 s | 1.4× |
+| 6.9 GPT C128 T128 (826k) | 2048·128·512 ≈ 134 M | CPU | val loss 1.7704 | – | 838.9 s | 1.0× |
+| | | CUDA | 1.7704 | 0 | 406.6 s | **2.1×** |
+
+"Difference from CPU" is the largest difference of the logged metric over all evaluations, at the 6 significant digits of the CSV log. The 6.9 CPU run reproduces run A of 6.9 (1.770).
+
+Observations:
+
+1. **Same curves against the step.** In the left column the curves lie on top of each other in every setting. The GPU changes only the rounding inside the products. That does not show at six digits, even after 2,000 steps of training.
+2. **The gain grows with the size of the products.** iris and the character MLP stay below the threshold, so they run the CPU loops in both CUDA modes as well. The C=64 GPT gains 1.4×, and the C=128 GPT with 2,048 tokens per step gains 2.1×. In 6.9 the GPU reaches every validation loss in less than half the time (right column). This agrees with 6.11, where larger models gain more: 5× for C=384.
+3. **Small products are slower on the GPU.** Sending every product of the iris MLP to the GPU makes the run 60× slower. In the time plot the GPU curve starts at about 0.3 s, the one-time start-up of the CUDA context and cuBLAS, and each product then costs more in copies and launches than its few hundred multiplications. For the character MLP the "all" mode is slightly faster (1.1×), because its largest product (about 3 M) is already close to the threshold. This is why the threshold exists. The default 2^22 sits between these cases.
+4. **The remaining CPU work caps the gain.** In 6.9 the matrix products are 15–27× faster (6.11), but the whole run is only 2.1× faster. Attention over 128 positions, LayerNorm, GELU, the loss, AdamW and the copies all remain on the CPU. Steps 2 and 3 of the GPU backend (roadmap) target exactly this share.
+
 ---
 
 ### Sources

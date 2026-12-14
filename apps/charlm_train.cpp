@@ -40,7 +40,7 @@ void PrintUsage() {
         "  --eval-every N       evaluate every N steps         [250]\n"
         "  --eval-batches N     batches per evaluation         [20]\n"
         "  --save FILE          best (lowest val loss) checkpoint [charlm.ckpt]\n"
-        "  --log FILE           CSV step,lr,train_loss,val_loss [charlm_log.csv]\n"
+        "  --log FILE           CSV step,lr,train_loss,val_loss,elapsed_s [charlm_log.csv]\n"
         "  --prompt TEXT        prompt for the final sample    [\"The \"]\n"
         "  --sample-tokens N    characters to generate         [300]\n"
         "  --temperature X      sampling temperature           [0.8]\n"
@@ -135,7 +135,7 @@ int main(int argc, char** argv) {
     }
 
     std::ofstream log(args.str("log", "charlm_log.csv"), resumed ? std::ios::app : std::ios::trunc);
-    if (!resumed) log << "step,lr,train_loss,val_loss\n";
+    if (!resumed) log << "step,lr,train_loss,val_loss,elapsed_s\n";
     SoftmaxCrossEntropy ce;
     std::vector<int> x, y;
     const std::string ckpt = args.str("save", "charlm.ckpt");
@@ -150,7 +150,7 @@ int main(int argc, char** argv) {
             const double secs =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             std::printf("step %5lld  lr %.5f  train %.4f  val %.4f  (%.1fs)\n", step, cur_lr, tr, val, secs);
-            log << step << "," << cur_lr << "," << tr << "," << val << "\n";
+            log << step << "," << cur_lr << "," << tr << "," << val << "," << secs << "\n";
             log.flush();
             // Early stopping by checkpoint: keep the weights with the best
             // validation loss (on a small text the model starts to memorize).
