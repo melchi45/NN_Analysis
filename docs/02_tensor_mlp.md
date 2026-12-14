@@ -47,6 +47,7 @@ $G^\top X$ collects the weight gradients $\delta_k a_j$ of chapter 1 for all $k,
 Implementation: `src/ops.cpp`
 - `linear_forward`: every row $n$ is independent, so the loop over rows is parallelized with OpenMP. The dot product uses 8 independent accumulators, so the compiler can vectorize it with SIMD without `-ffast-math`.[^ieee754]
 - `linear_backward`: $dX$ is parallelized over rows and $dW$ over output neurons $o$. Each thread writes only its own rows, so there are no race conditions.
+- With `-DNN_USE_CUDA=ON`, large products ($N \cdot I \cdot O \ge 2^{22}$) run the same three equations as cuBLAS GEMMs instead (`src/ops_cuda.cpp`); the comment at the top of that file maps each equation to its column-major call. Measurements are in chapter 6.11.
 - Work below $N\cdot I\cdot O < 2^{15}$ is not parallelized, because opening a parallel region costs more than the computation (tiny networks such as iris).
 
 ---

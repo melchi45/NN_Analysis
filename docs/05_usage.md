@@ -7,7 +7,8 @@
 | CMake | 3.16 or newer |
 | C++ compiler | C++17 (MSVC 2019+, GCC 8+, Clang 7+, AppleClang) |
 | OpenMP | optional (used automatically when available) |
-| External libraries | none |
+| CUDA Toolkit | optional, 11 or newer with cuBLAS, only for `-DNN_USE_CUDA=ON` (section 5.2) |
+| External libraries | none (cuBLAS only with the optional CUDA backend) |
 
 ## 5.2 Building
 
@@ -34,9 +35,33 @@ All executables are placed in `build/bin/`.
 | `NN_USE_OPENMP` | ON (OFF on Cygwin) | OpenMP parallelization |
 | `NN_BUILD_TESTS` | ON | build the tests and the `nn_f64` (double) library |
 | `NN_SANITIZE` | OFF | GCC/Clang only: build everything with AddressSanitizer + UndefinedBehaviorSanitizer (use with `-DNN_USE_OPENMP=OFF`, see chapter 7.1) |
+| `NN_USE_CUDA` | OFF | run large linear-layer matrix products on an NVIDIA GPU with cuBLAS (see below) |
 | `CMAKE_BUILD_TYPE` | Release | for single-configuration generators (Make/Ninja) |
 
 AppleClang on macOS has no OpenMP by default. After `brew install libomp` CMake may find it; otherwise the project is built single-threaded.
+
+### CUDA backend (optional)
+
+```powershell
+cmake -S . -B build-cuda -DNN_USE_CUDA=ON
+cmake --build build-cuda --config Release --parallel
+ctest --test-dir build-cuda -C Release --output-on-failure
+```
+
+CMake finds the CUDA Toolkit through the `CUDA_PATH` environment variable (set by the Windows installer) or `-DCUDAToolkit_ROOT=...`. `nvcc` is not used: `src/ops_cuda.cpp` is plain C++ that calls the CUDA runtime and cuBLAS.
+
+What runs on the GPU (step 1 of the GPU backend):
+
+- `ops::linear_forward` and `ops::linear_backward`, i.e. every `Linear` layer and the GPT output head, when the product is large enough (`N*I*O >= 2^22`, measured in chapter 6.11). Smaller products stay on the CPU, where copying to the GPU would cost more than it saves.
+- Tensors still live in host memory, so each product copies its operands to the device and the result back. Attention, LayerNorm, activations, the loss and AdamW run on the CPU.
+- Results agree with the CPU loops to rounding but are not bit-identical to them. Runs on the same GPU are reproducible, so `--state` / `--resume` stays bit-identical. `test_cuda` and `test_cuda_f64` compare both paths; they report "skipped" when no GPU is usable.
+
+| Environment variable | Effect |
+|---|---|
+| `NN_CUDA=0` | keep everything on the CPU (compare speeds without rebuilding) |
+| `NN_CUDA_MIN_WORK=n` | smallest `N*I*O` sent to the GPU (default 4194304 = 2^22) |
+
+The programs fall back to the CPU, with one message on stderr, when no GPU is found or a CUDA call fails. `nn_bench` prints the backend in use.
 
 ## 5.3 Directory layout
 
@@ -48,7 +73,7 @@ include/nn/                   stage 2+: headers of the tensor library
   layers/   linear activations sequential embedding layernorm attention transformer_block
   data/     pattern_dataset tokenizer text_dataset
   models/   mlp char_mlp minigpt language_model
-src/                          library implementation
+src/                          library implementation (ops_cuda.cpp: optional cuBLAS backend)
 apps/                         executables (table below)
 tests/                        unit tests, gradient checks, training regression tests (ctest)
 data/                         iris.dat, twoclass.dat, cross.dat, sample.txt
@@ -186,6 +211,7 @@ python tools/plot_attention.py att.json att.png --layers 0,3   # needs matplotli
 ```bash
 ./build/bin/nn_bench --json bench.json          # full (each item repeated for >= 1 s)
 ./build/bin/nn_bench --quick --json bench.json  # quick run (CI smoke test)
+./build-cuda/bin/nn_bench --large               # adds GPT-2-sized layers and a C=384 GPT step
 ```
 
 ## 5.5 Data formats

@@ -81,7 +81,7 @@ Design principles:
 - **Explicit math over magic.** Every layer has a hand-written `backward()` that matches a derivation in `docs/`, and every one is gradient-checked.
 - **One idea per stage.** The diff from one stage to the next is small enough to read.
 - **Reproducible everywhere.** Portable RNG, little-endian checkpoints and race-free parallel loops give identical results across compilers, operating systems and thread counts.
-- **No dependencies.** C++17 and the standard library only; OpenMP is optional.
+- **No dependencies.** C++17 and the standard library only; OpenMP and the CUDA (cuBLAS) backend are optional.
 
 ## Roadmap / TODO
 
@@ -124,7 +124,9 @@ Next (performance):
 - [ ] Enable `/arch:AVX2` for MSVC and measure (single-thread MSVC is currently slower than GCC)
 - [ ] Parallelize the remaining single-threaded parts (AdamW, LayerNorm parameter gradients, embedding backward)
 - [ ] Mixed precision (bf16/fp16) storage
-- [ ] Optional CUDA backend for the kernels in `ops`
+- [x] Optional CUDA backend, step 1: large linear-layer products with cuBLAS (`-DNN_USE_CUDA=ON`; tensors still in host memory, [chapter 5.2](docs/05_usage.md))
+- [ ] CUDA step 2: device-resident tensors (parameters, gradients and activations stay on the GPU)
+- [ ] CUDA step 3: attention, LayerNorm, GELU, softmax CE, embeddings and AdamW as CUDA kernels
 
 Next (tooling and quality):
 - [ ] Register the project on Coverity Scan and add the `COVERITY_SCAN_TOKEN` / `COVERITY_SCAN_EMAIL` secrets (repository owner; [chapter 7.2](docs/07_ci.md))

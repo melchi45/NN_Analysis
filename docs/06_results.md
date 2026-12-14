@@ -335,6 +335,41 @@ Each panel is one head; row *t* (query) shows how the token at position *t* dist
 
 These are single examples, not a systematic analysis; other prompts and heads look different.
 
+## 6.11 CUDA backend, step 1: linear layers with cuBLAS
+
+Setup: Windows 11, MSVC 19.44 Release, OpenMP with 20 threads, NVIDIA RTX 2000 Ada Generation (16 GB, sm_89), CUDA 12.9, `-DNN_USE_CUDA=ON`. Both columns come from the same executable; the CPU column sets `NN_CUDA=0`. Command: `nn_bench --large`.
+
+| Item | CPU (20 threads) | GPU (cuBLAS) | Speed-up |
+|---|---|---|---|
+| Linear 256×256×256 forward / backward | 50 / 26 GFLOP/s | 128 / 152 GFLOP/s | 2.5× / 5.9× |
+| Linear 1024×256×1024 forward / backward | 49 / 27 GFLOP/s | 224 / 492 GFLOP/s | 4.6× / 18× |
+| Linear 8192×768×768 forward / backward | 67 / 37 GFLOP/s | 395 / 548 GFLOP/s | 5.9× / 15× |
+| Linear 8192×768×3072 forward / backward | 72 / 38 GFLOP/s | 526 / 1010 GFLOP/s | 7.3× / 27× |
+| GPT L4 C128 T64 B8 (0.8M parameters) training | 4,452 tokens/s | 12,539 tokens/s | 2.8× |
+| GPT L4 C384 T128 B16 (7.3M parameters) training | 741 tokens/s (2.76 s/step) | 3,696 tokens/s (0.55 s/step) | 5.0× |
+
+(The linear rows and the C384 model were measured with an earlier threshold of 2^24; all their products are above it, so the default 2^22 sends the same work to the GPU. The C128 row uses the default 2^22, see the threshold table below.)
+
+Correctness (`test_cuda`, `test_cuda_f64`): on shapes from 1×1×1 to 1024×256×384, with and without bias and `dx`, and with gradients already in `dW`/`db`, the largest difference from the CPU loops is 5% of the tolerance in float (tolerance `2e-5 · (√k + |ref|)`) and 0.1% in double (`1e-12 · ...`). A whole MiniGPT forward and backward agrees to 0.1% of the tolerance, two GPU runs give bit-identical logits and gradients, and the finite-difference gradient check of `Linear` passes on the GPU path.
+
+Threshold. Only products with `N*I*O >= cuda_min_work()` go to the GPU. Measured with `NN_CUDA_MIN_WORK` on `nn_bench` (L4 C128):
+
+| Threshold | Training (tokens/s) | Generation, recompute (tokens/s) | Batched generation, 8 prompts (tokens/s) |
+|---|---|---|---|
+| 2^18 | 13,432 | 276 | 2,878 |
+| 2^20 | 12,527 | 314 | 8,528 |
+| **2^22 (default)** | **12,539** | **456** | **8,651** |
+| 2^24 | 10,576 | 437 | 8,771 |
+| CPU only | 4,452 | 450 | 9,345 |
+
+Generation multiplies one or a few rows at a time, so its products are small; sending them to the GPU only adds the copies. 2^22 keeps them on the CPU while training already gains 2.8×.
+
+Interpretation:
+
+- **The backward pass gains most** (up to 27×): it is two products, and the CPU loops reach only about half the forward speed there.
+- **Copies limit the speed-up.** Tensors still live in host memory, so every product copies its operands over PCIe and back. The GPU reaches about 1 TFLOP/s on the largest backward product, far below its peak, and the whole training step gains 5×, not the 15–27× of the products alone: attention, LayerNorm, GELU, the loss and AdamW still run on the CPU (Amdahl's law). Step 2 (device-resident tensors) and step 3 (the remaining kernels on the GPU) address exactly these two limits.
+- **Small models do not need the GPU**, and the threshold keeps them on the CPU paths that the rest of this chapter measured. Builds without `NN_USE_CUDA` are unchanged.
+
 ---
 
 ### Sources

@@ -12,6 +12,19 @@ endfunction()
 nn_add_test(test_core nn)
 nn_add_test(test_gradcheck nn_f64)   # double precision for finite differences
 
+# CUDA backend: cuBLAS vs CPU loops, in float and double (exit code 77 = no GPU).
+if(NN_USE_CUDA)
+  nn_add_test(test_cuda nn)
+  add_executable(test_cuda_f64 test_cuda.cpp)
+  target_link_libraries(test_cuda_f64 PRIVATE nn_f64)
+  target_include_directories(test_cuda_f64 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  if(MSVC)
+    target_compile_options(test_cuda_f64 PRIVATE /W4 /utf-8)
+  endif()
+  add_test(NAME test_cuda_f64 COMMAND test_cuda_f64)
+  set_tests_properties(test_cuda test_cuda_f64 PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 # Stage 1: the classic node/link network must still learn iris (>= 95%).
 add_test(NAME classic_iris
   COMMAND classic_train --data ${PROJECT_SOURCE_DIR}/data/iris.dat
@@ -108,3 +121,15 @@ add_test(NAME classic_steepness_iris
           --layers 4,5,3 --seed 1 --max-epochs 5000 --target-acc 0.95 --print-every 0
           --save ${CMAKE_CURRENT_BINARY_DIR}/classic_steep.net
           --log ${CMAKE_CURRENT_BINARY_DIR}/classic_steep.csv)
+
+# The CUDA DLLs (cudart, cuBLAS) are not copied next to the executables
+# (cublasLt alone is over 600 MB); tests find them through PATH instead.
+if(NN_USE_CUDA AND WIN32)
+  if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.22)
+    get_property(_nn_tests DIRECTORY PROPERTY TESTS)
+    set_tests_properties(${_nn_tests} PROPERTIES
+      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${CUDAToolkit_BIN_DIR}")
+  else()
+    message(WARNING "CMake < 3.22: add ${CUDAToolkit_BIN_DIR} to PATH before running ctest")
+  endif()
+endif()
