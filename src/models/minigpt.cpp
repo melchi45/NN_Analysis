@@ -5,6 +5,9 @@
 #include <stdexcept>
 
 #include "nn/ops.h"
+#ifdef NN_USE_CUDA
+#include "device_ops.h"
+#endif
 
 namespace nn {
 
@@ -56,6 +59,10 @@ void MiniGPT::set_training(bool on) {
 Tensor MiniGPT::head_forward(const Tensor& h) {
     if (lm_head_) return lm_head_->forward(h);
     head_in_ = h;
+#ifdef NN_USE_CUDA
+    if (dev::prefer(h, static_cast<long long>(h.rows()) * cfg_.n_embd * cfg_.vocab_size))
+        return dev::linear_forward(head_in_, wte_.weight.value, nullptr, cfg_.vocab_size);
+#endif
     std::vector<int> shape = h.shape();
     shape.back() = cfg_.vocab_size;
     Tensor y(shape);
@@ -66,6 +73,12 @@ Tensor MiniGPT::head_forward(const Tensor& h) {
 
 Tensor MiniGPT::head_backward(const Tensor& dlogits) {
     if (lm_head_) return lm_head_->backward(dlogits);
+#ifdef NN_USE_CUDA
+    if (dev::enabled() &&
+        (dev::device_only(head_in_) ||
+         dev::prefer(dlogits, static_cast<long long>(head_in_.rows()) * cfg_.n_embd * cfg_.vocab_size)))
+        return dev::linear_backward(dlogits, head_in_, wte_.weight.value, wte_.weight.grad, nullptr);
+#endif
     Tensor dh(head_in_.shape());
     // Adds into wte.grad; the embedding lookup adds its own part later.
     ops::linear_backward(dh.data(), wte_.weight.grad.data(), nullptr, dlogits.data(), head_in_.data(),

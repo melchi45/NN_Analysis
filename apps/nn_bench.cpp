@@ -36,15 +36,18 @@ double Seconds(std::chrono::steady_clock::time_point a, std::chrono::steady_cloc
 }
 
 // Repeat fn until at least min_secs elapsed; returns seconds per call.
+// GPU work is asynchronous: the clock is read only after it has finished.
 template <class F>
 double TimeIt(F fn, double min_secs) {
     fn();  // warm up
+    ops::cuda_synchronize();
     int iters = 0;
     const auto t0 = std::chrono::steady_clock::now();
     double el = 0;
     do {
         fn();
         ++iters;
+        ops::cuda_synchronize();
         el = Seconds(t0, std::chrono::steady_clock::now());
     } while (el < min_secs);
     return el / iters;

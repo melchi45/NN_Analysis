@@ -3,6 +3,11 @@
 #include <cmath>
 #include <stdexcept>
 
+#ifdef NN_USE_CUDA
+#include "cuda_kernels.h"
+#include "device_ops.h"
+#endif
+
 namespace nn {
 
 Tensor Sigmoid::forward(const Tensor& x) {
@@ -50,6 +55,13 @@ const real kGeluC = static_cast<real>(0.7978845608028654);  // sqrt(2/pi)
 
 Tensor GELU::forward(const Tensor& x) {
     x_ = x;
+#ifdef NN_USE_CUDA
+    if (dev::prefer(x, static_cast<long long>(x.size()) * dev::kElementWork)) {
+        Tensor y = Tensor::device(x.shape());
+        cudak::gelu_forward(y.device_out(), x_.device_read(), x.size());
+        return y;
+    }
+#endif
     Tensor y(x.shape());
     const int n = static_cast<int>(x.size());
 #pragma omp parallel for schedule(static) if (n >= 65536)
@@ -62,6 +74,14 @@ Tensor GELU::forward(const Tensor& x) {
 }
 
 Tensor GELU::backward(const Tensor& dy) {
+#ifdef NN_USE_CUDA
+    if (dev::enabled() &&
+        (dev::device_only(x_) || dev::prefer(dy, static_cast<long long>(dy.size()) * dev::kElementWork))) {
+        Tensor dx = Tensor::device(dy.shape());
+        cudak::gelu_backward(dx.device_out(), dy.device_read(), x_.device_read(), dy.size());
+        return dx;
+    }
+#endif
     Tensor dx(dy.shape());
     const int n = static_cast<int>(dy.size());
 #pragma omp parallel for schedule(static) if (n >= 65536)

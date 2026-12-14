@@ -4,6 +4,9 @@
 #include <stdexcept>
 
 #include "nn/ops.h"
+#ifdef NN_USE_CUDA
+#include "device_ops.h"
+#endif
 
 namespace nn {
 
@@ -28,6 +31,10 @@ Tensor Linear::forward(const Tensor& x) {
                                     ", got " + x.shape_str());
     }
     x_ = x;
+#ifdef NN_USE_CUDA
+    if (dev::prefer(x, static_cast<long long>(x.rows()) * in_ * out_))
+        return dev::linear_forward(x_, weight.value, has_bias_ ? &bias.value : nullptr, out_);
+#endif
     std::vector<int> shape = x.shape();
     shape.back() = out_;
     Tensor y(shape);
@@ -37,6 +44,11 @@ Tensor Linear::forward(const Tensor& x) {
 }
 
 Tensor Linear::backward(const Tensor& dy) {
+#ifdef NN_USE_CUDA
+    if (dev::device_only(x_) || dev::prefer(dy, static_cast<long long>(x_.rows()) * in_ * out_))
+        if (dev::enabled())
+            return dev::linear_backward(dy, x_, weight.value, weight.grad, has_bias_ ? &bias.grad : nullptr);
+#endif
     Tensor dx(x_.shape());
     ops::linear_backward(dx.data(), weight.grad.data(), has_bias_ ? bias.grad.data() : nullptr,
                          dy.data(), x_.data(), weight.value.data(), x_.rows(), in_, out_);

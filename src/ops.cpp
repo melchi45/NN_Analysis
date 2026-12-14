@@ -94,6 +94,12 @@ long long cuda_gemm_calls() {
 #endif
 }
 
+void cuda_synchronize() {
+#ifdef NN_USE_CUDA
+    if (cuda_available()) cuda_detail::synchronize();
+#endif
+}
+
 std::string backend_info() {
     std::ostringstream os;
     os << "CPU " << num_threads() << " thread(s)";
