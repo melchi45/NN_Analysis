@@ -50,7 +50,7 @@ void PrintUsage() {
         "  --eval-every N       evaluate every N steps          [100]\n"
         "  --eval-batches N     batches per evaluation          [8]\n"
         "  --save FILE          best (lowest val loss) checkpoint [gpt.ckpt]\n"
-        "  --log FILE           CSV step,lr,train_loss,val_loss,tokens_per_s [gpt_log.csv]\n"
+        "  --log FILE           CSV step,lr,train_loss,val_loss,tokens_per_s,elapsed_s [gpt_log.csv]\n"
         "  --prompt TEXT        prompt for the final sample     [\"The \"]\n"
         "  --sample-tokens N    characters to generate          [400]\n"
         "  --temperature X      sampling temperature            [0.8]\n"
@@ -161,7 +161,7 @@ int main(int argc, char** argv) {
 
     const std::string ckpt = args.str("save", "gpt.ckpt");
     std::ofstream log(args.str("log", "gpt_log.csv"), resumed ? std::ios::app : std::ios::trunc);
-    if (!resumed) log << "step,lr,train_loss,val_loss,tokens_per_s\n";
+    if (!resumed) log << "step,lr,train_loss,val_loss,tokens_per_s,elapsed_s\n";
     SoftmaxCrossEntropy ce;
     std::vector<int> x, y;
     long long tokens = 0;
@@ -182,7 +182,7 @@ int main(int argc, char** argv) {
             std::printf("step %5lld  lr %.5f  train %.4f  val %.4f  %7.0f tok/s  (%.0fs)\n", step, cur_lr,
                         tr, val, tps, secs);
             std::fflush(stdout);
-            log << step << "," << cur_lr << "," << tr << "," << val << "," << tps << "\n";
+            log << step << "," << cur_lr << "," << tr << "," << val << "," << tps << "," << secs << "\n";
             log.flush();
             if (val < prog.best_val) {
                 prog.best_val = val;

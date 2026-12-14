@@ -5,6 +5,7 @@
 // what language models use: softmax + cross-entropy and AdamW.
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -37,7 +38,7 @@ void PrintUsage() {
         "  --epochs N           training epochs                   [300]\n"
         "  --standardize        z-score the inputs\n"
         "  --target-acc X       exit code 0 only if accuracy >= X [0]\n"
-        "  --log FILE           CSV log epoch,loss,accuracy       [mlp_log.csv]\n"
+        "  --log FILE           CSV log epoch,loss,accuracy,elapsed_s [mlp_log.csv]\n"
         "  --grad-accum N       mini-batches per optimizer step   [1]\n"
         "  --state FILE         save the training state after every epoch\n"
         "  --resume             continue from --state FILE (bit-identical)\n"
@@ -125,7 +126,8 @@ int main(int argc, char** argv) {
     MSELoss mse;
     SoftmaxCrossEntropy ce;
     std::ofstream log(args.str("log", "mlp_log.csv"), resumed ? std::ios::app : std::ios::trunc);
-    if (!resumed) log << "epoch,loss,accuracy\n";
+    if (!resumed) log << "epoch,loss,accuracy,elapsed_s\n";
+    const auto t0 = std::chrono::steady_clock::now();
     Tensor xb, yb;
     std::vector<int> lb;
     double acc = 0;
@@ -161,7 +163,8 @@ int main(int argc, char** argv) {
             opt->step();
         }
         acc = static_cast<double>(correct) / ds.size();
-        log << ep << "," << loss_sum / ds.size() << "," << acc << "\n";
+        log << ep << "," << loss_sum / ds.size() << "," << acc << ","
+            << std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() << "\n";
         if (ep % 50 == 0 || ep == epochs - 1) {
             std::printf("epoch %4d  loss %.5f  train-acc %.3f\n", ep, loss_sum / ds.size(), acc);
         }
