@@ -40,6 +40,10 @@ int num_threads();
 //                   it saves). Default 2^22; environment NN_CUDA_MIN_WORK.
 // cuda_gemm_calls(): matrix products run on the GPU so far.
 // backend_info():   one line describing the backend, for program output.
+// cuda_synchronize(): wait until all queued GPU work has finished. GPU
+//                   operations return before the GPU is done, so timing
+//                   code calls this before reading the clock. No-op
+//                   without a usable GPU.
 bool cuda_compiled();
 bool cuda_available();
 void set_cuda_enabled(bool on);
@@ -48,6 +52,7 @@ void set_cuda_min_work(long long n);
 long long cuda_min_work();
 long long cuda_gemm_calls();
 std::string backend_info();
+void cuda_synchronize();
 
 }  // namespace ops
 }  // namespace nn

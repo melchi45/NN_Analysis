@@ -3,6 +3,11 @@
 #include <cmath>
 #include <stdexcept>
 
+#ifdef NN_USE_CUDA
+#include "cuda_kernels.h"
+#include "device_ops.h"
+#endif
+
 namespace nn {
 
 LayerNorm::LayerNorm(int dim, const std::string& name, real eps)
@@ -13,9 +18,19 @@ LayerNorm::LayerNorm(int dim, const std::string& name, real eps)
 Tensor LayerNorm::forward(const Tensor& x) {
     if (x.cols() != dim_) throw std::invalid_argument("LayerNorm: bad input " + x.shape_str());
     const int N = x.rows(), C = dim_;
+#ifdef NN_USE_CUDA
+    if (dev::prefer(x, static_cast<long long>(N) * C * dev::kElementWork)) {
+        Tensor yd = Tensor::device(x.shape());
+        xhat_ = Tensor::device(x.shape());
+        rstd_ = Tensor::device({N});
+        cudak::layernorm_forward(yd.device_out(), xhat_.device_out(), rstd_.device_out(), x.device_read(),
+                                 gamma.value.device_read(), beta.value.device_read(), N, C, eps_);
+        return yd;
+    }
+#endif
     Tensor y(x.shape());
     xhat_ = Tensor(x.shape());
-    rstd_.assign(static_cast<size_t>(N), real(0));
+    rstd_ = Tensor({N});
 #pragma omp parallel for schedule(static) if (static_cast<long long>(N) * C >= 65536)
     for (int n = 0; n < N; ++n) {
         const real* xr = x.data() + static_cast<size_t>(n) * C;
@@ -38,6 +53,16 @@ Tensor LayerNorm::forward(const Tensor& x) {
 
 Tensor LayerNorm::backward(const Tensor& dy) {
     const int N = dy.rows(), C = dim_;
+#ifdef NN_USE_CUDA
+    if (dev::enabled() && dev::device_only(xhat_)) {  // the forward pass ran on the GPU
+        Tensor dxd = Tensor::device(dy.shape());
+        const real* g = dy.device_read();
+        const real* xh = xhat_.device_read();
+        cudak::layernorm_backward(dxd.device_out(), g, xh, rstd_.device_read(), gamma.value.device_read(), N, C);
+        cudak::layernorm_param_grad(gamma.grad.device_write(), beta.grad.device_write(), g, xh, N, C);
+        return dxd;
+    }
+#endif
     Tensor dx(dy.shape());
     // dx = rstd * (dnorm - mean(dnorm) - xhat * mean(dnorm * xhat)),  dnorm = dy * gamma
 #pragma omp parallel for schedule(static) if (static_cast<long long>(N) * C >= 65536)

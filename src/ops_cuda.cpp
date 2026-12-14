@@ -18,7 +18,9 @@
 #include <cublas_v2.h>
 
 #include <cstdio>
+#include <map>
 #include <mutex>
+#include <stdexcept>
 #include <string>
 #include <sstream>
 #include <vector>
@@ -164,6 +166,12 @@ long long gemm_calls() {
     return c.calls;
 }
 
+void synchronize() {
+    const cudaError_t e = cudaDeviceSynchronize();
+    if (e != cudaSuccess)
+        throw std::runtime_error(std::string("nn: CUDA cudaDeviceSynchronize failed: ") + cudaGetErrorString(e));
+}
+
 bool linear_forward(real* y, const real* x, const real* W, const real* b, int N, int I, int O) {
     Context& c = ctx();
     std::lock_guard<std::mutex> lock(c.mu);
@@ -233,6 +241,133 @@ bool linear_backward(real* dx, real* dW, real* db, const real* dy, const real* x
         }
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Device-resident tensors (step 2)
+// ---------------------------------------------------------------------------
+namespace {
+
+[[noreturn]] void throw_cuda(const char* what, cudaError_t e) {
+    throw std::runtime_error(std::string("nn: CUDA ") + what + " failed: " + cudaGetErrorString(e));
+}
+
+// Sizes are rounded up so that tensors of nearly the same size share blocks.
+size_t round_bytes(size_t n) { return (n + 255) & ~static_cast<size_t>(255); }
+
+struct Pool {
+    std::mutex mu;
+    std::map<size_t, std::vector<void*>> free_blocks;  // rounded size -> blocks
+    size_t in_use = 0, cached = 0;
+
+    void release_cached_locked() {
+        for (auto& kv : free_blocks)
+            for (void* p : kv.second) cudaFree(p);
+        free_blocks.clear();
+        cached = 0;
+    }
+};
+
+Pool& pool() {
+    static Pool* p = new Pool;  // never destroyed (see ctx())
+    return *p;
+}
+
+void require_device() {
+    if (!available()) throw std::runtime_error("nn: a device tensor was used, but CUDA is not available");
+}
+
+}  // namespace
+
+void* device_alloc(size_t bytes) {
+    require_device();
+    const size_t n = round_bytes(bytes ? bytes : 1);
+    Pool& p = pool();
+    std::lock_guard<std::mutex> lock(p.mu);
+    auto it = p.free_blocks.find(n);
+    if (it != p.free_blocks.end() && !it->second.empty()) {
+        void* ptr = it->second.back();
+        it->second.pop_back();
+        p.cached -= n;
+        p.in_use += n;
+        return ptr;
+    }
+    void* ptr = nullptr;
+    cudaError_t e = cudaMalloc(&ptr, n);
+    if (e != cudaSuccess) {
+        // Out of memory with blocks cached for other sizes: give them back and retry.
+        cudaGetLastError();
+        p.release_cached_locked();
+        e = cudaMalloc(&ptr, n);
+        if (e != cudaSuccess) throw_cuda("cudaMalloc", e);
+    }
+    p.in_use += n;
+    return ptr;
+}
+
+void device_free(void* ptr, size_t bytes) {
+    if (!ptr) return;
+    const size_t n = round_bytes(bytes ? bytes : 1);
+    Pool& p = pool();
+    std::lock_guard<std::mutex> lock(p.mu);
+    p.free_blocks[n].push_back(ptr);
+    p.in_use -= n;
+    p.cached += n;
+}
+
+size_t device_bytes_in_use() {
+    Pool& p = pool();
+    std::lock_guard<std::mutex> lock(p.mu);
+    return p.in_use;
+}
+
+size_t device_bytes_cached() {
+    Pool& p = pool();
+    std::lock_guard<std::mutex> lock(p.mu);
+    return p.cached;
+}
+
+void copy_to_device(void* dst, const void* src, size_t bytes) {
+    if (!bytes) return;
+    const cudaError_t e = cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice);
+    if (e != cudaSuccess) throw_cuda("cudaMemcpy (to device)", e);
+}
+
+void copy_to_host(void* dst, const void* src, size_t bytes) {
+    if (!bytes) return;
+    const cudaError_t e = cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost);
+    if (e != cudaSuccess) throw_cuda("cudaMemcpy (to host)", e);
+}
+
+void copy_on_device(void* dst, const void* src, size_t bytes) {
+    if (!bytes) return;
+    const cudaError_t e = cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToDevice);
+    if (e != cudaSuccess) throw_cuda("cudaMemcpy (device to device)", e);
+}
+
+namespace {
+cublasStatus_t gemm_acc(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb, int m, int n, int k,
+                        const float* A, int lda, const float* B, int ldb, float* C, int ldc, bool acc) {
+    const float one = 1.0f, beta = acc ? 1.0f : 0.0f;
+    return cublasSgemm(h, ta, tb, m, n, k, &one, A, lda, B, ldb, &beta, C, ldc);
+}
+cublasStatus_t gemm_acc(cublasHandle_t h, cublasOperation_t ta, cublasOperation_t tb, int m, int n, int k,
+                        const double* A, int lda, const double* B, int ldb, double* C, int ldc, bool acc) {
+    const double one = 1.0, beta = acc ? 1.0 : 0.0;
+    return cublasDgemm(h, ta, tb, m, n, k, &one, A, lda, B, ldb, &beta, C, ldc);
+}
+}  // namespace
+
+void gemm_device(bool ta, bool tb, int m, int n, int k, const real* A, int lda, const real* B, int ldb,
+                 real* C, int ldc, bool accumulate) {
+    Context& c = ctx();
+    std::lock_guard<std::mutex> lock(c.mu);
+    if (!init_locked(c)) throw std::runtime_error("nn: CUDA is not available for gemm_device");
+    const cublasStatus_t s = gemm_acc(c.handle, ta ? CUBLAS_OP_T : CUBLAS_OP_N, tb ? CUBLAS_OP_T : CUBLAS_OP_N,
+                                      m, n, k, A, lda, B, ldb, C, ldc, accumulate);
+    if (s != CUBLAS_STATUS_SUCCESS)
+        throw std::runtime_error("nn: cuBLAS GEMM failed, status " + std::to_string(static_cast<int>(s)));
+    ++c.calls;
 }
 
 }  // namespace cuda_detail

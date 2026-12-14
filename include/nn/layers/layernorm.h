@@ -25,7 +25,7 @@ private:
     int dim_;
     real eps_;
     Tensor xhat_;              // normalized input
-    std::vector<real> rstd_;   // 1 / std per row
+    Tensor rstd_;              // [N]: 1 / std per row
 };
 
 }  // namespace nn

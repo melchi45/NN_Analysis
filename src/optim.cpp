@@ -7,6 +7,11 @@
 
 #include "nn/serialize.h"
 
+#ifdef NN_USE_CUDA
+#include "cuda_kernels.h"
+#include "device_ops.h"
+#endif
+
 namespace nn {
 
 void Optimizer::zero_grad() {
@@ -52,6 +57,15 @@ void AdamW::step() {
         Tensor& m = m_[k];
         Tensor& v = v_[k];
         const real wd = p.value.ndim() >= 2 ? weight_decay_ : real(0);
+#ifdef NN_USE_CUDA
+        // Parameters whose gradient or value lives on the GPU are updated there,
+        // so that they stay resident between steps.
+        if (dev::enabled() && (dev::device_only(p.grad) || dev::device_only(p.value))) {
+            cudak::adamw(p.value.device_write(), p.grad.device_read(), m.device_write(), v.device_write(),
+                         p.value.size(), lr_, beta1_, beta2_, bc1, bc2, eps_, wd);
+            continue;
+        }
+#endif
         for (size_t i = 0; i < p.value.size(); ++i) {
             const real g = p.grad[i];
             m[i] = beta1_ * m[i] + (real(1) - beta1_) * g;
@@ -65,13 +79,27 @@ void AdamW::step() {
 
 real clip_grad_norm(const std::vector<Parameter*>& params, real max_norm) {
     double sq = 0.0;
-    for (const Parameter* p : params)
+    for (const Parameter* p : params) {
+#ifdef NN_USE_CUDA
+        if (dev::enabled() && dev::device_only(p->grad)) {
+            sq += cudak::sum_squares(p->grad.device_read(), p->grad.size());
+            continue;
+        }
+#endif
         for (size_t i = 0; i < p->grad.size(); ++i) sq += static_cast<double>(p->grad[i]) * p->grad[i];
+    }
     const double norm = std::sqrt(sq);
     if (max_norm > 0 && norm > max_norm) {
         const real scale = static_cast<real>(max_norm / (norm + 1e-6));
-        for (Parameter* p : params)
+        for (Parameter* p : params) {
+#ifdef NN_USE_CUDA
+            if (dev::enabled() && dev::device_only(p->grad)) {
+                cudak::scale(p->grad.device_write(), scale, p->grad.size());
+                continue;
+            }
+#endif
             for (size_t i = 0; i < p->grad.size(); ++i) p->grad[i] *= scale;
+        }
     }
     return static_cast<real>(norm);
 }

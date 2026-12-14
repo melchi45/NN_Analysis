@@ -48,20 +48,27 @@ cmake --build build-cuda --config Release --parallel
 ctest --test-dir build-cuda -C Release --output-on-failure
 ```
 
-CMake finds the CUDA Toolkit through the `CUDA_PATH` environment variable (set by the Windows installer) or `-DCUDAToolkit_ROOT=...`. `nvcc` is not used: `src/ops_cuda.cpp` is plain C++ that calls the CUDA runtime and cuBLAS.
+CMake finds the CUDA Toolkit through the `CUDA_PATH` environment variable (set by the Windows installer) or `-DCUDAToolkit_ROOT=...`, and needs `nvcc` for the kernels in `src/cuda_kernels.cu` (`enable_language(CUDA)`). With Visual Studio, the CUDA installer adds the build integration that this needs. The GPU architecture defaults to the GPU of the build machine (`CMAKE_CUDA_ARCHITECTURES=native`). Pass for example `-DCMAKE_CUDA_ARCHITECTURES=89` to build for another GPU. Builds without `-DNN_USE_CUDA=ON` need none of this and are unchanged.
 
-What runs on the GPU (step 1 of the GPU backend):
+What runs on the GPU (steps 1 and 2 of the GPU backend; diagrams in chapters 8.21–8.24):
 
-- `ops::linear_forward` and `ops::linear_backward`, i.e. every `Linear` layer and the GPT output head, when the product is large enough (`N*I*O >= 2^22`, measured in chapter 6.11). Smaller products stay on the CPU, where copying to the GPU would cost more than it saves.
-- Tensors still live in host memory, so each product copies its operands to the device and the result back. Attention, LayerNorm, activations, the loss and AdamW run on the CPU.
-- Results agree with the CPU loops to rounding but are not bit-identical to them. Runs on the same GPU are reproducible, so `--state` / `--resume` stays bit-identical. `test_cuda` and `test_cuda_f64` compare both paths; they report "skipped" when no GPU is usable.
+- **Tensors keep a GPU copy** (step 2). A tensor holds its values in host memory, in GPU memory or in both, and copies them only when the other side needs them. CPU code sees current values through `data()` as before. GPU memory is reused through a caching allocator.
+- **On the GPU:**
+  - `Linear` and the GPT output head (cuBLAS, including the bias and the bias gradient)
+  - `LayerNorm`, `GELU` and the residual additions
+  - `zero_grad`, `clip_grad_norm` and `AdamW::step`
+
+  The parameters, gradients and AdamW moments of these layers stay on the GPU between steps.
+- **Still on the CPU** (step 3): the attention scores and softmax, softmax cross-entropy, embeddings, dropout and SGD. Their inputs are copied from the GPU when they are read.
+- **Placement follows the data.** An operation runs on the GPU when its input already lives only there, or when it is large enough. For a linear layer the bound is `N*I*O >= 2^22` (measured in chapter 6.11). For the element-wise and per-row operations it is 65,536 elements. Small models therefore stay on the CPU paths.
+- Results agree with the CPU loops to rounding but are not bit-identical to them. Runs on the same GPU are reproducible (no atomics, fixed reduction order), so `--state` / `--resume` stays bit-identical. `test_cuda` and `test_cuda_f64` compare both paths; they report "skipped" when no GPU is usable.
 
 | Environment variable | Effect |
 |---|---|
 | `NN_CUDA=0` | keep everything on the CPU (compare speeds without rebuilding) |
 | `NN_CUDA_MIN_WORK=n` | smallest `N*I*O` sent to the GPU (default 4194304 = 2^22) |
 
-The programs fall back to the CPU, with one message on stderr, when no GPU is found or a CUDA call fails. `nn_bench` prints the backend in use.
+The programs run on the CPU when no GPU is found. A CUDA error on the GPU path stops the program with an exception that names the failing call: values that live only on the GPU have no host copy to fall back to. `nn_bench` prints the backend in use.
 
 ## 5.3 Directory layout
 
@@ -73,7 +80,7 @@ include/nn/                   stage 2+: headers of the tensor library
   layers/   linear activations sequential embedding layernorm attention transformer_block
   data/     pattern_dataset tokenizer text_dataset
   models/   mlp char_mlp minigpt language_model
-src/                          library implementation (ops_cuda.cpp: optional cuBLAS backend)
+src/                          library implementation (optional CUDA backend: ops_cuda.cpp, device_ops.cpp, cuda_kernels.cu)
 apps/                         executables (table below)
 tests/                        unit tests, gradient checks, training regression tests (ctest)
 data/                         iris.dat, twoclass.dat, cross.dat, sample.txt
