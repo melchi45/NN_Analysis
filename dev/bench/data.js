@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797317768069,
+  "lastUpdate": 1797335762211,
   "repoUrl": "https://github.com/melchi45/NN_Analysis",
   "entries": {
     "nn_bench throughput": [
@@ -710,6 +710,85 @@ window.BENCHMARK_DATA = {
           {
             "name": "gpt L4 C128 T64 B8 generate 8 prompts (batched)",
             "value": 3720.97,
+            "unit": "tokens/s"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "melchi45@gmail.com",
+            "name": "Youngho Kim",
+            "username": "melchi45"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c96ebb0ca45ca259cc3625ca96630f95426c0743",
+          "message": "Merge pull request #14 from melchi45/ci/cuda-compile\n\nci: build and test the CUDA configuration without a GPU",
+          "timestamp": "2026-12-15T20:55:15+09:00",
+          "tree_id": "7187686c047615df42b246d7dd7c7c3cd7938b85",
+          "url": "https://github.com/melchi45/NN_Analysis/commit/c96ebb0ca45ca259cc3625ca96630f95426c0743"
+        },
+        "date": 1797335761526,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "linear 256x256x256 forward",
+            "value": 7.97473,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 256x256x256 backward",
+            "value": 68.8593,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 forward",
+            "value": 8.74738,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 backward",
+            "value": 61.4663,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 forward",
+            "value": 9.07401,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 backward",
+            "value": 71.9742,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 train throughput",
+            "value": 3685.08,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (recompute)",
+            "value": 148.34,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (KV cache)",
+            "value": 1845.34,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (one by one)",
+            "value": 1844.26,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (batched)",
+            "value": 4321.48,
             "unit": "tokens/s"
           }
         ]
