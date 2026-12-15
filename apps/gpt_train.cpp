@@ -4,6 +4,13 @@
 //
 // Each step samples B random sequences of T characters and trains the model
 // to predict the next character at every position (B*T predictions/step).
+//
+// Chat fine-tuning (SFT) on JSON Lines conversations instead of plain text:
+//
+//   gpt_train --chat train.jsonl --chat-val val.jsonl --steps 3000
+//   gpt_train --init-from gpt.ckpt --chat train.jsonl --lr 3e-4
+//
+// One conversation per row; only the answer tokens are trained (data/chat.h).
 
 #include <algorithm>
 #include <chrono>
@@ -15,6 +22,7 @@
 
 #include "nn/args.h"
 #include "nn/data/bpe_tokenizer.h"
+#include "nn/data/chat.h"
 #include "nn/data/text_dataset.h"
 #include "nn/data/tokenizer.h"
 #include "nn/loss.h"
@@ -31,6 +39,14 @@ void PrintUsage() {
     std::cout <<
         "usage: gpt_train [options]\n"
         "  --text FILE          UTF-8 training text             [data/sample.txt]\n"
+        "  --chat FILE          train on JSON Lines conversations instead of --text\n"
+        "  --chat-val FILE      validation conversations [last 10% of --chat]\n"
+        "  --loss-on K          chat: answer (mask the prompt) | all  [answer]\n"
+        "  --init-from CKPT     start from a GPT checkpoint: its architecture and tokenizer\n"
+        "                       (chat special tokens are added if missing)\n"
+        "  --answer-tokens N    chat: longest generated answer when scoring  [64]\n"
+        "  --eval-answers N     chat: validation answers scored at the end (0 = all) [500]\n"
+        "  --target-exact X     chat: exit code 1 if the exact-match rate is below X\n"
         "  --block N            context length T                [64]\n"
         "  --layers N           transformer blocks              [4]\n"
         "  --heads N            attention heads                 [4]\n"
@@ -52,6 +68,7 @@ void PrintUsage() {
         "  --save FILE          best (lowest val loss) checkpoint [gpt.ckpt]\n"
         "  --log FILE           CSV step,lr,train_loss,val_loss,tokens_per_s,elapsed_s [gpt_log.csv]\n"
         "  --prompt TEXT        prompt for the final sample     [\"The \"]\n"
+        "                       (chat: the user message; default: the first validation request)\n"
         "  --sample-tokens N    characters to generate          [400]\n"
         "  --temperature X      sampling temperature            [0.8]\n"
         "  --top-k N            top-k sampling (0 = off)        [0]\n"
@@ -77,6 +94,19 @@ double Evaluate(MiniGPT& model, const TextDataset& ds, TextDataset::Split split,
     return sum / batches;
 }
 
+double EvaluateChat(MiniGPT& model, const ChatDataset& ds, int B, int batches) {
+    SoftmaxCrossEntropy ce;
+    std::vector<int> x, y;
+    double sum = 0;
+    model.set_training(false);
+    for (int i = 0; i < batches; ++i) {  // the same conversations every evaluation
+        ds.fixed_batch(static_cast<size_t>(i) * static_cast<size_t>(B), B, x, y);
+        sum += ce.forward(model.forward(x, B, ds.block()), y);
+    }
+    model.set_training(true);
+    return sum / batches;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -85,39 +115,103 @@ int main(int argc, char** argv) {
         PrintUsage();
         return 0;
     }
-    std::string text;
+    const bool chat = args.has("chat");
+    const bool init = args.has("init-from");
+    const std::string loss_on = args.str("loss-on", "answer");
+    if (loss_on != "answer" && loss_on != "all") {
+        std::cerr << "--loss-on must be answer or all\n";
+        return 2;
+    }
+
+    // ----- data -------------------------------------------------------------
+    std::string text;                                 // --text
+    std::vector<Conversation> chat_train, chat_val;  // --chat
     try {
-        text = read_text_file(args.str("text", "data/sample.txt"));
+        if (chat) {
+            chat_train = read_chat_jsonl(args.str("chat", ""));
+            if (args.has("chat-val")) {
+                chat_val = read_chat_jsonl(args.str("chat-val", ""));
+            } else {  // hold out the last 10% (at least one conversation)
+                const size_t n_val = std::max<size_t>(1, chat_train.size() / 10);
+                if (chat_train.size() < 2) throw std::runtime_error("--chat needs at least 2 conversations");
+                chat_val.assign(chat_train.end() - static_cast<std::ptrdiff_t>(n_val), chat_train.end());
+                chat_train.resize(chat_train.size() - n_val);
+            }
+            if (chat_train.empty() || chat_val.empty()) throw std::runtime_error("no conversations");
+            std::vector<Conversation> all = chat_train;
+            all.insert(all.end(), chat_val.begin(), chat_val.end());
+            text = chat_corpus_text(all);  // what a new tokenizer is built from
+        } else {
+            text = read_text_file(args.str("text", "data/sample.txt"));
+        }
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
         return 2;
     }
+
+    // ----- tokenizer and model ----------------------------------------------
+    Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
     std::unique_ptr<Tokenizer> tok;
+    std::unique_ptr<MiniGPT> model_ptr;
     try {
-        tok = build_tokenizer(args.str("tokenizer", "char"), text, args.i("vocab", 256));
+        if (init) {
+            const std::string from = args.str("init-from", "");
+            std::unique_ptr<LanguageModel> lm = load_language_model(from, tok);
+            MiniGPT* gpt = dynamic_cast<MiniGPT*>(lm.get());
+            if (!gpt) throw std::runtime_error(from + " is not a GPT checkpoint");
+            lm.release();
+            model_ptr.reset(gpt);
+            std::printf("initialized from %s (%s tokenizer, vocabulary %d); architecture options are ignored\n",
+                        from.c_str(), tok->kind().c_str(), tok->vocab_size());
+            if (chat && tok->kind() != "chat") {
+                tok.reset(new ChatTokenizer(std::move(tok)));
+                model_ptr = extend_vocab(*model_ptr, tok->vocab_size(), rng);
+                std::printf("added %d chat special tokens: vocabulary %d\n", ChatTokenizer::kNumSpecial,
+                            tok->vocab_size());
+            }
+        } else {
+            tok = build_tokenizer(args.str("tokenizer", "char"), text, args.i("vocab", 256));
+            if (chat) tok.reset(new ChatTokenizer(std::move(tok)));
+        }
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
         return 2;
     }
-    TextDataset ds(tok->encode(text), 0.1);
+    const ChatTokenizer* ctok = dynamic_cast<const ChatTokenizer*>(tok.get());
     const double cpt = chars_per_token(*tok, text);
 
-    GPTConfig cfg;
-    cfg.vocab_size = tok->vocab_size();
-    cfg.block_size = args.i("block", 64);
-    cfg.n_layer = args.i("layers", 4);
-    cfg.n_head = args.i("heads", 4);
-    cfg.n_embd = args.i("embd", 64);
-    cfg.tie_weights = args.has("tie-weights") ? 1 : 0;
-    cfg.dropout_permille = static_cast<int>(args.d("dropout", 0.0) * 1000.0 + 0.5);
-    cfg.rope = args.has("rope") ? 1 : 0;
-    Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
-    MiniGPT model(cfg, rng);
+    if (!init) {
+        GPTConfig c;
+        c.vocab_size = tok->vocab_size();
+        c.block_size = args.i("block", 64);
+        c.n_layer = args.i("layers", 4);
+        c.n_head = args.i("heads", 4);
+        c.n_embd = args.i("embd", 64);
+        c.tie_weights = args.has("tie-weights") ? 1 : 0;
+        c.dropout_permille = static_cast<int>(args.d("dropout", 0.0) * 1000.0 + 0.5);
+        c.rope = args.has("rope") ? 1 : 0;
+        model_ptr.reset(new MiniGPT(c, rng));
+    }
+    MiniGPT& model = *model_ptr;
+    const GPTConfig& cfg = model.cfg();
     model.set_dropout_rng(&rng);  // training RNG: keeps --resume exact
     model.set_training(true);
 
     const int B = args.i("batch", 16);
     const int T = cfg.block_size;
+
+    // Plain text: random windows. Chat: one conversation per row; the
+    // evaluation sets always score the answer tokens only, so runs with
+    // --loss-on all and answer are compared on the same numbers.
+    std::unique_ptr<TextDataset> ds;
+    std::unique_ptr<ChatDataset> chat_ds, chat_train_eval, chat_val_ds;
+    if (chat) {
+        chat_ds.reset(new ChatDataset(*ctok, chat_train, T, loss_on == "all"));
+        chat_train_eval.reset(new ChatDataset(*ctok, chat_train, T, false));
+        chat_val_ds.reset(new ChatDataset(*ctok, chat_val, T, false));
+    } else {
+        ds.reset(new TextDataset(tok->encode(text, init), 0.1));  // a loaded tokenizer may not know every character
+    }
     const int accum = std::max(1, args.i("grad-accum", 1));
     const int steps = args.i("steps", 2000);
     const int warmup = args.i("warmup", 100);
@@ -130,9 +224,17 @@ int main(int argc, char** argv) {
     const std::string state_path = args.str("state", "");
     const int stop_after = args.i("stop-after", -1);
 
-    std::printf("text %zu bytes; tokenizer %s, vocabulary %d, %.3f characters/token; tokens train %zu / val %zu; threads %d\n",
-                text.size(), tok->kind().c_str(), tok->vocab_size(), cpt, ds.train_size(), ds.val_size(),
-                ops::num_threads());
+    if (chat) {
+        std::printf("chat: conversations train %zu / val %zu; tokenizer %s (%s), vocabulary %d, %.3f characters/token; "
+                    "trained tokens %zu (loss on %s); cut to %d tokens: %zu train, %zu val; threads %d\n",
+                    chat_ds->size(), chat_val_ds->size(), tok->kind().c_str(), ctok->inner().kind().c_str(),
+                    tok->vocab_size(), cpt, chat_ds->trained_tokens(), loss_on.c_str(), T + 1,
+                    chat_ds->truncated(), chat_val_ds->truncated(), ops::num_threads());
+    } else {
+        std::printf("text %zu bytes; tokenizer %s, vocabulary %d, %.3f characters/token; tokens train %zu / val %zu; threads %d\n",
+                    text.size(), tok->kind().c_str(), tok->vocab_size(), cpt, ds->train_size(), ds->val_size(),
+                    ops::num_threads());
+    }
     std::printf("model gpt: block %d, layers %d, heads %d, embd %d, tied %d, dropout %.3f, rope %d, parameters %zu\n",
                 cfg.block_size, cfg.n_layer, cfg.n_head, cfg.n_embd, cfg.tie_weights,
                 cfg.dropout_permille / 1000.0, cfg.rope, model.num_parameters());
@@ -174,8 +276,10 @@ int main(int argc, char** argv) {
         // When resuming, the evaluation of the first step was already done
         // (and logged) by the run that saved the state.
         if (eval_due && !(resumed && step == first)) {
-            const double tr = Evaluate(model, ds, TextDataset::kTrain, B, T, eval_batches);
-            const double val = Evaluate(model, ds, TextDataset::kVal, B, T, eval_batches);
+            const double tr = chat ? EvaluateChat(model, *chat_train_eval, B, eval_batches)
+                                   : Evaluate(model, *ds, TextDataset::kTrain, B, T, eval_batches);
+            const double val = chat ? EvaluateChat(model, *chat_val_ds, B, eval_batches)
+                                    : Evaluate(model, *ds, TextDataset::kVal, B, T, eval_batches);
             const double tps = train_secs > 0 ? static_cast<double>(tokens) / train_secs : 0.0;
             const double secs =
                 std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -208,7 +312,8 @@ int main(int argc, char** argv) {
         // (backward() accumulates), each scaled by 1/accum, so the update is
         // the average over B*accum sequences with the memory of B sequences.
         for (int a = 0; a < accum; ++a) {
-            ds.sequence_batch(TextDataset::kTrain, B, T, rng, x, y);
+            if (chat) chat_ds->random_batch(B, rng, x, y);
+            else ds->sequence_batch(TextDataset::kTrain, B, T, rng, x, y);
             ce.forward(model.forward(x, B, T), y);
             Tensor dlogits = ce.backward();
             if (accum > 1) {
@@ -224,7 +329,7 @@ int main(int argc, char** argv) {
     }
     const double best_val = prog.best_val;
     std::printf("best val loss %.4f at step %d -> saved %s\n", best_val, prog.best_step, ckpt.c_str());
-    std::printf("best val loss per character %.4f (%.3f characters/token)\n", best_val / cpt, cpt);
+    if (!chat) std::printf("best val loss per character %.4f (%.3f characters/token)\n", best_val / cpt, cpt);
     std::printf("average training throughput %.0f tokens/s\n",
                 train_secs > 0 ? static_cast<double>(tokens) / train_secs : 0.0);
     std::printf("weights checksum %016llx\n", parameter_checksum(model.parameters()));
@@ -234,9 +339,31 @@ int main(int argc, char** argv) {
     SamplingOptions so;
     so.temperature = static_cast<real>(args.d("temperature", 0.8));
     so.top_k = args.i("top-k", 0);
-    std::vector<int> out = generate(*best, tok->encode(args.str("prompt", "The "), true),
-                                    args.i("sample-tokens", 400), so, rng);
-    std::printf("---- sample ----\n%s\n----------------\n", tok->decode(out).c_str());
+    if (chat) {
+        // Score the best checkpoint: greedy answers to the validation requests.
+        const ChatTokenizer& bt = static_cast<const ChatTokenizer&>(*best_tok);
+        const ExactMatch em = evaluate_exact_match(*best, bt, chat_val, args.i("answer-tokens", 64),
+                                                   args.i("eval-answers", 500));
+        for (const auto& t : em.per_task)
+            std::printf("exact match %-10s %5d / %5d = %.3f\n", t.first.c_str(), t.second.first, t.second.second,
+                        t.second.second ? static_cast<double>(t.second.first) / t.second.second : 0.0);
+        std::printf("exact match (validation, greedy) %d / %d = %.4f\n", em.correct, em.total, em.rate());
+        const std::string request =
+            args.has("prompt") ? args.str("prompt", "") : chat_val.front().messages.front().content;
+        if (!args.has("top-k")) so.top_k = 1;  // greedy unless asked otherwise
+        const std::string answer =
+            chat_reply(*best, bt, {{"user", request}}, args.i("answer-tokens", 64), so, rng);
+        std::printf("---- sample ----\nuser: %s\nassistant: %s\n----------------\n", request.c_str(),
+                    answer.c_str());
+        if (args.has("target-exact") && em.rate() < args.d("target-exact", 0.0)) {
+            std::printf("exact match %.4f is below the target %.4f\n", em.rate(), args.d("target-exact", 0.0));
+            return 1;
+        }
+    } else {
+        std::vector<int> out = generate(*best, tok->encode(args.str("prompt", "The "), true),
+                                        args.i("sample-tokens", 400), so, rng);
+        std::printf("---- sample ----\n%s\n----------------\n", tok->decode(out).c_str());
+    }
 
     if (args.has("target-val-loss") && best_val > args.d("target-val-loss", 0.0)) {
         std::printf("val loss %.4f is above the target %.4f\n", best_val, args.d("target-val-loss", 0.0));

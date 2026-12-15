@@ -15,6 +15,7 @@ Last updated: 2026-12-15.
 | CPU vs. CUDA learning curves | merged (PR #8) | chapter 6.12 |
 | CUDA step 2: tensors with a GPU copy | merged (PR #10); **not measured yet** | chapters 5.2, 8.21–8.24 |
 | Chapter 2.2.1: one matrix product = the neurons of chapter 1 | merged (PR #10) | `docs/02_tensor_mlp.md`, `docs/images/neuron_to_matrix*.svg`, chapter 8.25 |
+| M6 step 1: chat format and supervised fine-tuning | done (this PR): 99.9 % exact match on unseen synthetic requests | `include/nn/data/chat.h`, sections 4.19, 5.4, 6.15, 8.26 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
 **In progress (uncommitted in the working tree, 2026-12-14):** CPU loops in `loss.cpp`, `optim.cpp`, the layers and `minigpt.cpp` read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called only after the cheap checks because its first call initializes CUDA. Since step 2, every `operator[]` checks where the tensor's current copy lives, so this change targets the CPU-path overhead that step 2 introduced.
@@ -23,6 +24,8 @@ Last updated: 2026-12-15.
 
 - Step 2 has no measurement section. The README's step 2 item points at chapter 6.12, whose numbers were taken with step 1.
 - CI builds no CUDA configuration, so a change can break `-DNN_USE_CUDA=ON` without a red check.
+- M6 step 1 trains with `SoftmaxCrossEntropy::kIgnore` targets. The GPU softmax cross-entropy planned in M2 must skip those rows and divide by the kept count, or chat training on the GPU will be wrong; `test_gradcheck` and `test_lm` cover the CPU path.
+- The `--loss-on all` comparison of 6.15 (same settings, no loss mask) has not been run yet.
 - `bench.json` in the working tree is a local `nn_bench --json` run; it is not tracked and not compared with anything yet.
 
 ## Plan
@@ -71,6 +74,18 @@ Larger runs depend on M1–M3; the rest can start any time.
 - **Proposed:** a CI job that configures and builds `-DNN_USE_CUDA=ON` with the CUDA toolkit (compile only; GitHub-hosted runners have no GPU, and `test_cuda` already exits 77 = skipped without one)
 - ThreadSanitizer job for the OpenMP kernels (needs an instrumented OpenMP runtime)
 - Owner actions: Coverity Scan secrets (chapter 7.2); a dedicated benchmark runner (`BENCH_RUNNER`) and GitHub Pages on `gh-pages` (chapter 7.3)
+
+### M6. Assistant model (chat format, SFT, DPO)
+
+From a model that continues text to one that answers requests. Full plan, estimates and open decisions: [docs/assistant_plan.md](docs/assistant_plan.md).
+
+1. **Done (2026-12-15).** Chat format and supervised fine-tuning in the engine: special tokens (`ChatTokenizer`), JSON Lines conversations, `ChatDataset` with a loss mask (`SoftmaxCrossEntropy::kIgnore`), `gpt_train --chat` / `--init-from`, stop tokens in `generate` / `generate_batch`, `lm_chat`, and the synthetic task generator `chat_tasks`. Exit met: a 0.81 M parameter GPT answers 1,199 of 1,200 unseen test requests exactly, every task ≥ 99.5 % (chapter 6.15). Open: the `--loss-on all` comparison run.
+2. Preference tuning with DPO.
+3. Import GPT-2 small (124 M) weights; SFT and DPO on it. Needs byte-level BPE (M4).
+4. A 20–30 M parameter base model trained from scratch. Needs M2 and mixed precision (M3).
+5. Evaluation on a fixed request set, growing with each step; retrieval as an option.
+
+Owner decisions before step 3: target domain, language (Korean / English), data sources and their licences.
 
 ### Ongoing: documentation
 

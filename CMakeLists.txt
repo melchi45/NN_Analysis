@@ -88,6 +88,8 @@ set(NN_SOURCES
   src/data/tokenizer.cpp
   src/data/bpe_tokenizer.cpp
   src/data/text_dataset.cpp
+  src/data/json.cpp
+  src/data/chat.cpp
   src/models/char_mlp.cpp
   src/models/language_model.cpp
   src/models/minigpt.cpp

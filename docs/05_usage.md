@@ -78,7 +78,7 @@ classic/include/nn_classic/   stage 1: the original node/link network (header-on
 include/nn/                   stage 2+: headers of the tensor library
   tensor.h random.h ops.h module.h loss.h optim.h serialize.h args.h
   layers/   linear activations sequential embedding layernorm attention transformer_block
-  data/     pattern_dataset tokenizer text_dataset
+  data/     pattern_dataset tokenizer bpe_tokenizer text_dataset json chat
   models/   mlp char_mlp minigpt language_model
 src/                          library implementation (optional CUDA backend: ops_cuda.cpp, device_ops.cpp, cuda_kernels.cu)
 apps/                         executables (table below)
@@ -100,6 +100,8 @@ Every program prints its options with `--help`. They assume they are run from th
 | `charlm_train` | 4 | train the character MLP language model and print a sample |
 | `gpt_train` | 5 | train the mini GPT and print a sample |
 | `lm_generate` | 4·5 | generate text from a saved checkpoint (char_mlp/gpt) |
+| `chat_tasks` | M6 | write synthetic instruction tasks as JSON Lines conversations |
+| `lm_chat` | M6 | chat with a fine-tuned checkpoint, or score it by exact match |
 | `nn_bench` | 5 | measure matrix-product GFLOP/s and GPT training speed, write JSON |
 
 ### classic_train
@@ -199,6 +201,18 @@ Use the same model and training options in both sessions. The state file stores 
 ./build/bin/gpt_train --batch 16 --grad-accum 4 --lr 0.002
 ```
 
+#### Chat fine-tuning (SFT)
+```bash
+# synthetic instruction tasks: reverse, sort, upper, add, count, second
+./build/bin/chat_tasks --out tasks              # tasks_train/val/test.jsonl (20000/500/1000)
+# train a GPT from scratch on the answers (the setting of chapter 6.15)
+./build/bin/gpt_train --chat tasks_train.jsonl --chat-val tasks_val.jsonl --block 32 \
+    --layers 4 --heads 4 --embd 128 --batch 64 --steps 4000 --warmup 200 --save chat.ckpt
+# or fine-tune a text checkpoint: its architecture and tokenizer are kept, chat tokens added
+./build/bin/gpt_train --init-from gpt.ckpt --chat tasks_train.jsonl --lr 0.0003 --steps 1000
+```
+`--chat FILE` replaces `--text`: one conversation per row, and only the answer tokens are trained (section 4.19; `--loss-on all` trains every token for comparison). Without `--chat-val`, the last 10% of the conversations are held out. The validation loss is always on the answer tokens. At the end, the best checkpoint answers every validation request greedily and the exact-match rate is printed per task; `--target-exact X` makes the exit code 1 below X (used by ctest). Conversations longer than `--block`+1 tokens are cut, and the number of cut ones is printed: choose `--block` so that it is 0.
+
 ### lm_generate
 ```bash
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompt "Attention " --tokens 400 --temperature 0.8 --top-k 10
@@ -213,6 +227,20 @@ Characters in `--prompt` that are not in the vocabulary are skipped. The tokeniz
 python tools/plot_attention.py att.json att.png --layers 0,3   # needs matplotlib
 ```
 `--attention-out` runs the prompt once through a GPT checkpoint in evaluation mode and writes the attention weights of every layer and head as JSON: `{"model", "layers", "heads", "tokens": [...], "attention": [layer][head][t][s]}`. Row `t` is the query position and sums to 1; entries with `s > t` are 0 because of the causal mask. Prompts longer than the context keep their last `block_size` tokens. `tools/plot_attention.py` draws one heatmap per (layer, head); Python is only needed for the plot, not for the C++ project. An example is in chapter 6.10.
+
+### lm_chat
+```bash
+./build/bin/lm_chat --ckpt chat.ckpt                         # interactive; /reset, /quit
+./build/bin/lm_chat --ckpt chat.ckpt --ask "reverse: hello"  # one answer
+./build/bin/lm_chat --ckpt chat.ckpt --eval tasks_test.jsonl --show 10   # exact match per task
+```
+Needs a checkpoint written by `gpt_train --chat` (a chat tokenizer). Answers are greedy (`--top-k 1`) unless `--top-k` / `--temperature` say otherwise, and end at `<|end|>` or after `--max-tokens`. In interactive mode the history is kept and the oldest exchanges are dropped when the prompt and the longest answer would not fit into the context; `--no-history` answers every line on its own. `--eval` prints the wrong answers as `request | expected | generated`.
+
+### chat_tasks
+```bash
+./build/bin/chat_tasks --out tasks --tasks reverse,upper --train 5000 --min-len 3 --max-len 6
+```
+Writes `PREFIX_train.jsonl`, `PREFIX_val.jsonl` and `PREFIX_test.jsonl`. Every (task, request) pair occurs once over the three files, so validation and test requests are unseen in training. The files are the same on every platform for a given `--seed`.
 
 ### nn_bench
 ```bash
@@ -245,6 +273,15 @@ curl -L -o data/tinyshakespeare.txt https://raw.githubusercontent.com/karpathy/c
     --batch 16 --steps 2000 --eval-every 200
 ```
 (This data is not included in the repository. Results of these settings are in chapter 6.9. In a network with TLS inspection, use a download tool that trusts the system certificate store, for example PowerShell `Invoke-WebRequest`, instead of disabling certificate checks.)
+
+
+### Chat files (JSON Lines)
+One conversation per line; roles alternate, starting with `user`. `task` is optional and only used to report results per task.
+
+```json
+{"task":"reverse","messages":[{"role":"user","content":"reverse: ayikd"},{"role":"assistant","content":"dkiya"}]}
+```
+Strings may use the JSON escapes (`\n`, `\"`, `\uXXXX`, surrogate pairs); text is UTF-8. A new tokenizer is built from all message contents; with `--init-from`, characters the checkpoint does not know are skipped.
 
 ---
 

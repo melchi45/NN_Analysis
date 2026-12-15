@@ -182,13 +182,17 @@ With little data (the sample text has about 9,300 characters) the model **memori
 "NNCK"  u32 version(=2)
 string  model_type            ("char_mlp" | "gpt")
 u32 n,  n × (string key, i32 value)     # model config (vocab_size, n_layer, rope, ...)
-string  tokenizer_kind        ("char" | "bpe")               # version 2 only
+string  tokenizer_kind        ("char" | "bpe" | "chat")      # version 2 only
+[chat: string inner_kind]                # "char" | "bpe"; then the inner tokenizer
 u32 V,  V × u32 codepoint                # character vocabulary
 [bpe:  u32 M, M × (i32 a, i32 b)]        # merge table
+[chat: u32 3]                            # number of special tokens (section 4.19)
 u32 P,  P × (string name, u32 ndim, ndim × i32, float32[])   # parameters
 ```
 
 `lm_generate` looks at `model_type`, constructs the matching model and loads the weights. Any mismatch in a parameter name or shape is an error. Version-1 files (written before the tokenizer kind existed) are read as character-tokenizer checkpoints; a test writes such a file by hand and loads it. Model options added later (`tie_weights`, `dropout_permille`, `rope`) default to 0 when a key is missing, so older checkpoints keep working.
+
+A chat checkpoint (`gpt_train --chat`, section 4.19) wraps the char or BPE tokenizer: its vocabulary is the inner one plus three special tokens at the end, so the file format of the weights does not change.
 
 A separate **training-state** file (`--state`, section 4.13) holds what is needed to resume training exactly. It is not needed for inference.
 

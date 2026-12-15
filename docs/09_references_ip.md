@@ -58,6 +58,7 @@ This chapter collects the sources behind the methods used in this repository. Th
 | [Beltagy et al. 2020] | I. Beltagy, M. E. Peters and A. Cohan, "Longformer: The long-document transformer," arXiv:2004.05150, 2020. | sliding-window attention (behaviour of the RoPE sliding cache with several layers) |
 | [Kaplan et al. 2020] | J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020. | ≈ 6 × parameters × tokens training FLOPs, joint scaling of data and model |
 | [Hoffmann et al. 2022] | J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022. | data must grow with model size |
+| [Ouyang et al. 2022] | L. Ouyang et al., "Training language models to follow instructions with human feedback," *NeurIPS*, 2022. arXiv:2203.02155. | supervised fine-tuning on conversations, loss on the answers (`gpt_train --chat`, section 4.19) |
 
 ### Numerical methods used in the implementation
 
@@ -76,6 +77,7 @@ This chapter collects the sources behind the methods used in this repository. Th
 |---|---|---|
 | [ISO C++17] | ISO/IEC 14882:2017, *Programming languages — C++*. | language standard; exact specification of `std::mt19937_64` |
 | [OpenMP 2.0] | OpenMP Architecture Review Board, *OpenMP C and C++ Application Program Interface*, Version 2.0, March 2002. | the OpenMP level supported by MSVC (signed loop variables, no `collapse`) |
+| [RFC 8259] | T. Bray (ed.), "The JavaScript Object Notation (JSON) Data Interchange Format," RFC 8259, IETF, 2017. | JSON Lines chat files (`nn/data/json.h`), `\uXXXX` escapes and surrogate pairs |
 | [RFC 3629] | F. Yergeau, "UTF-8, a transformation format of ISO 10646," RFC 3629, IETF, 2003. | UTF-8 decoding in `CharTokenizer` |
 | [IEEE 754] | IEEE Std 754-2019, *IEEE Standard for Floating-Point Arithmetic*. | float32 / float64 arithmetic and checkpoint encoding |
 

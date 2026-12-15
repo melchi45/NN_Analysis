@@ -280,4 +280,28 @@ GPTConfig MiniGPT::config_from(const std::map<std::string, int>& m) {
     return c;
 }
 
+std::unique_ptr<MiniGPT> extend_vocab(MiniGPT& src, int new_vocab, Rng& rng) {
+    const int V = src.cfg().vocab_size;
+    if (new_vocab < V) throw std::invalid_argument("extend_vocab: the vocabulary can only grow");
+    GPTConfig cfg = src.cfg();
+    cfg.vocab_size = new_vocab;
+    std::unique_ptr<MiniGPT> dst(new MiniGPT(cfg, rng));
+    std::vector<Parameter*> a = src.parameters(), b = dst->parameters();
+    if (a.size() != b.size()) throw std::logic_error("extend_vocab: parameter lists differ");
+    for (size_t k = 0; k < a.size(); ++k) {
+        if (a[k]->name != b[k]->name) throw std::logic_error("extend_vocab: parameter order differs");
+        const Tensor& from = a[k]->value;
+        Tensor& to = b[k]->value;
+        if (from.shape() == to.shape()) {
+            std::copy(from.data(), from.data() + from.size(), to.data());
+        } else if (a[k]->name == "wte.weight" || a[k]->name == "lm_head.weight") {
+            // [V, C] -> [V', C]: the first V rows are the old tokens.
+            std::copy(from.data(), from.data() + from.size(), to.data());
+        } else {
+            throw std::logic_error("extend_vocab: unexpected shape change in " + a[k]->name);
+        }
+    }
+    return dst;
+}
+
 }  // namespace nn

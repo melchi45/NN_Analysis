@@ -201,6 +201,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | 5 | self-attention, transformer, GPT | val loss 1.93; overfitting is the bottleneck on small data; 5× speed-up with 20 threads |
 | + | KV cache, weight tying, gradient accumulation, resumable training (6.8) | 24× faster generation; exact equivalence checks pass |
 | + | dropout, RoPE, sliding KV cache, BPE, batched generation; tiny-shakespeare (6.9) | 1.1 MB text: val 1.60 nats/char (perplexity 5.0) with BPE + RoPE + dropout; no overfitting |
+| M6 | chat format, loss mask, supervised fine-tuning (6.15) | 0.81 M parameters answer 99.9 % of unseen synthetic requests exactly (6 tasks) |
 
 ---
 
@@ -413,6 +414,52 @@ Observations:
 2. **The gain grows with the size of the products.** iris and the character MLP stay below the threshold, so they run the CPU loops in both CUDA modes as well. The C=64 GPT gains 1.4×, and the C=128 GPT with 2,048 tokens per step gains 2.1×. In 6.9 the GPU reaches every validation loss in less than half the time (right column). This agrees with 6.11, where larger models gain more: 5× for C=384.
 3. **Small products are slower on the GPU.** Sending every product of the iris MLP to the GPU makes the run 60× slower. In the time plot the GPU curve starts at about 0.3 s, the one-time start-up of the CUDA context and cuBLAS, and each product then costs more in copies and launches than its few hundred multiplications. For the character MLP the "all" mode is slightly faster (1.1×), because its largest product (about 3 M) is already close to the threshold. This is why the threshold exists. The default 2^22 sits between these cases.
 4. **The remaining CPU work caps the gain.** In 6.9 the matrix products are 15–27× faster (6.11), but the whole run is only 2.1× faster. Attention over 128 positions, LayerNorm, GELU, the loss, AdamW and the copies all remain on the CPU. Steps 2 and 3 of the GPU backend (roadmap) target exactly this share.
+
+---
+
+## 6.15 Chat fine-tuning on synthetic instruction tasks (M6 step 1)
+
+One model learns six tasks; the instruction word in the request selects the processing (section 4.19, `chat_tasks`):
+
+| Task | Request | Answer |
+|---|---|---|
+| reverse | `reverse: ayikd` | `dkiya` |
+| sort | `sort: reykt` | `ekrty` |
+| upper | `upper: dalfghux` | `DALFGHUX` |
+| add | `add: 37 26` | `63` |
+| count | `count a: cee` | `0` |
+| second | `second: yqa mbj vnc` | `mbj` |
+
+Letter strings have 3–8 letters (a–z; a–e for count). Every (task, request) pair occurs once over the three files, so validation and test requests are unseen in training.
+
+**Setup.** Windows 11, 20 logical cores, MSVC 19.44 (Visual Studio 17 2022, `/O2`, OpenMP), CPU build, 20 threads, float32. Another training process shared the CPU during the runs, so the throughput (≈ 4,850 tokens/s) is a lower bound. Model: 4 layers, C = 128, 4 heads, context 32, learned positions, untied, no dropout: 814,848 parameters, vocabulary 65 characters + 3 chat tokens. Batch 64 conversations (2,048 positions, about 15 % of them trained answer tokens), AdamW, peak learning rate 10⁻³ with 300 warmup steps and cosine decay to 10⁻⁴, seed 1.
+
+```bash
+chat_tasks --out tasks --train 40000 --val 600 --test 1200
+gpt_train --chat tasks_train.jsonl --chat-val tasks_val.jsonl --block 32 --layers 4 --heads 4 --embd 128 \
+    --batch 64 --steps 10000 --lr 0.001 --warmup 300 --eval-every 500 --eval-answers 0 --save chat.ckpt
+lm_chat --ckpt chat.ckpt --eval tasks_test.jsonl
+```
+
+**Results** (exact match of the greedy answer, best checkpoint by validation loss on answer tokens):
+
+| Run | Train conversations | Steps | Val loss (answers) | add | sort | count | reverse | second | upper | **All** |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1, validation (500) | 20,000 | 4,000 | 0.0320 | 0.855 | 0.869 | 0.988 | 1.000 | 1.000 | 0.988 | **0.950** |
+| 1, test (1,000) | 20,000 | 4,000 | | 0.892 | 0.916 | 0.982 | 1.000 | 0.994 | 1.000 | **0.964** |
+| 2, validation (600) | 40,000 | 10,000 | 0.0024 | 1.000 | 0.990 | 1.000 | 1.000 | 1.000 | 1.000 | **0.998** |
+| 2, test (1,200) | 40,000 | 10,000 | | 1.000 | 1.000 | 0.995 | 1.000 | 1.000 | 1.000 | **0.999** |
+
+Run 1 and run 2 use different files from the same generator (different sizes), so their test sets differ. Run 2 took 71 minutes.
+
+**Observations**
+
+1. **The instruction word chooses the processing.** The same weights reverse, sort, add or count depending on the first word of the request, and they stop with `<|end|>` after the answer. Run 2 meets the exit of M6 step 1 (≥ 95 % on every task): its only test error is `count c: ccccedd` → 5 instead of 4.
+2. **The errors of run 1 were undertraining, not capacity.** Its add errors were off by ten exactly where a carry occurs (`add: 9 63` → 62, `add: 65 94` → 169), and its sort errors miscounted repeated letters (`sort: vpuvvp` → `pppuvv`). The validation loss was still falling at step 4,000. Twice the data and 2.5× the steps with the same model removed both kinds of error.
+3. **The two hard tasks need the whole input before the first output.** reverse and upper copy one input position per output step, which attention learns early. Sorting and adding with carry must look at several positions at once for every output character; they converge last.
+4. **One answer of run 1 did not stop** (`sort: eacff` → a 64-character loop): the stop is learned like any other token. In run 2 every answer ended with `<|end|>`.
+
+The comparison with `--loss-on all` (same settings, every next token trained) is still open.
 
 ---
 

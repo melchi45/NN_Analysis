@@ -3,9 +3,10 @@
 //   "NNCK" u32 version (2; version 1 files are still read)
 //   string model_type
 //   u32 n_config, n_config x (string key, i32 value)
-//   string tokenizer_kind ("char" | "bpe"; version >= 2 only, v1 means char)
+//   string tokenizer_kind ("char" | "bpe" | "chat"; version >= 2 only, v1 means char)
 //   tokenizer (char: u32 vocab, vocab x u32 code point; bpe: char part,
-//              u32 n_merges, n x (i32 a, i32 b))
+//              u32 n_merges, n x (i32 a, i32 b); chat: string inner kind,
+//              inner tokenizer, u32 number of special tokens)
 //   u32 n_params, n_params x (string name, u32 ndim, ndim x i32 dim, data f32[])
 //
 // The same file works on every platform and for both float and double builds.

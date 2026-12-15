@@ -5,6 +5,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "nn/data/chat.h"
 #include "nn/serialize.h"
 
 namespace nn {
@@ -100,6 +101,7 @@ BpeTokenizer BpeTokenizer::load(std::istream& in) {
 std::unique_ptr<Tokenizer> load_tokenizer(const std::string& kind, std::istream& in) {
     if (kind == "char") return std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::load(in)));
     if (kind == "bpe") return std::unique_ptr<Tokenizer>(new BpeTokenizer(BpeTokenizer::load(in)));
+    if (kind == "chat") return std::unique_ptr<Tokenizer>(new ChatTokenizer(ChatTokenizer::load(in)));
     throw std::runtime_error("unknown tokenizer kind: " + kind);
 }
 

@@ -111,4 +111,11 @@ private:
     std::vector<KVCache> batch_caches_;  // batched generation
 };
 
+// A copy of `src` with a larger vocabulary (fine-tuning with new tokens, such
+// as the chat special tokens). All weights are copied; the rows of the new
+// tokens in wte (and lm_head, if untied) keep the N(0, 0.02) initialization
+// of a fresh model built with `rng`. The old tokens keep their ids, so the
+// logits of the old tokens are unchanged.
+std::unique_ptr<MiniGPT> extend_vocab(MiniGPT& src, int new_vocab, Rng& rng);
+
 }  // namespace nn

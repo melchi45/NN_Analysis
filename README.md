@@ -43,6 +43,9 @@ ctest --test-dir build --output-on-failure     # Windows (Visual Studio): add -C
 ./build/bin/charlm_train                       # stage 4: character MLP language model
 ./build/bin/gpt_train                          # stage 5: train the mini GPT and generate text
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompt "Attention " --tokens 300
+./build/bin/chat_tasks --out tasks             # chat fine-tuning: synthetic instruction tasks
+./build/bin/gpt_train --chat tasks_train.jsonl --chat-val tasks_val.jsonl --block 32 --save chat.ckpt
+./build/bin/lm_chat --ckpt chat.ckpt --ask "reverse: hello"
 ./build/bin/nn_bench                           # performance benchmark
 ```
 
@@ -116,6 +119,7 @@ Done:
 - [x] Sanitizer build (`-DNN_SANITIZE=ON`, ASan + UBSan) running every ctest in CI
 - [x] Benchmark history: `benchmark.yml` records the `nn_bench` throughput of every push to master with github-action-benchmark on the `gh-pages` branch (shared runner by default; see below for a dedicated runner)
 - [x] Chapter 2.2.1: why one matrix product equals the neurons of chapter 1, with a static and an animated SVG figure (`tools/make_neuron_matrix_svg.py`) and the Mermaid flow in [chapter 8.25](docs/08_diagrams.md)
+- [x] Chat fine-tuning (SFT), [ROADMAP.md](ROADMAP.md) M6 step 1: chat special tokens, JSON Lines conversations, loss on the answer tokens only (`gpt_train --chat`, `--init-from`), generation that stops at `<|end|>`, `lm_chat` and synthetic instruction tasks (`chat_tasks`); theory in [section 4.19](docs/04_transformer_gpt.md), results in [chapter 6.15](docs/06_results.md)
 
 Next (models and training):
 - [ ] GPT-2-style byte-level BPE with pre-splitting into words; faster BPE training for large vocabularies (pair counting is O(V²) per merge today)
@@ -144,7 +148,7 @@ Next (tooling and quality):
 ```
 classic/include/nn_classic/  stage 1: the original node/link network (header-only)
 include/nn/, src/            stages 2–5: tensor library (tensor, layers, data, models, optim, loss)
-apps/                        classic_train, mlp_train, charlm_train, gpt_train, lm_generate, nn_bench
+apps/                        classic_train, mlp_train, charlm_train, gpt_train, lm_generate, lm_chat, chat_tasks, nn_bench
 tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
 examples/classic_nets/       saved classic networks: iris.net, twoclass.net, cross.net

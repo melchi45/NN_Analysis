@@ -315,9 +315,36 @@ Sampling draws the sequences in order 0..N-1 from one RNG. With greedy decoding 
 | Generation | KV cache (sliding with RoPE), batched decoding of several prompts | KV cache with sliding or paged windows, continuous batching |
 | Output head | separate or tied (`--tie-weights`) | usually tied (GPT-2) |
 | Positions | learned absolute, or RoPE (`--rope`) | absolute (GPT-2) / RoPE (most recent models), … |
-| Post-training | none | instruction tuning, RLHF, … |
+| Post-training | supervised fine-tuning on chat data (`--chat`, section 4.19) | instruction tuning, RLHF / DPO, … |
 
 **The training principle (next-token prediction + cross-entropy + back-propagation + AdamW) is the same.**[^gpt1][^kaplan] The differences are about scale and efficiency.
+
+---
+
+## 4.19 Chat fine-tuning (SFT): format, loss mask and stopping
+
+A model trained on plain text continues whatever it is given. To make it *answer* a request, it is trained further on conversations: supervised fine-tuning (SFT), the first post-training step of instruction-following models.[^instructgpt] The network, the loss and the optimizer stay the same; what changes is the data and which positions are trained (`include/nn/data/chat.h`).
+
+**Format.** Three special tokens are appended after the vocabulary of the ordinary tokenizer (`ChatTokenizer`, ids V, V+1, V+2):
+
+```
+<|user|> reverse: abc <|assistant|> cba <|end|> <|user|> ...
+```
+
+`encode()` never produces them: a user who types `<|end|>` gets seven ordinary characters, so text cannot inject control tokens. They are added by `render_chat()` around the messages.
+
+**Loss mask.** One conversation is one training row, starting at position 0 as at chat time and padded to T. With x = ids[0..T) and y = ids[1..T+1), a target is kept only where the next token belongs to an answer (assistant content and its `<|end|>`); all other targets are `SoftmaxCrossEntropy::kIgnore`. The loss averages over the kept targets only:
+
+$$L = \frac{1}{|A|}\sum_{n\in A} -\log p_n(y_n), \qquad \frac{\partial L}{\partial z_{n,v}} = \begin{cases}\dfrac{p_{n,v} - [v = y_n]}{|A|} & n \in A\\[4pt] 0 & n \notin A\end{cases}$$
+
+where A is the set of answer positions. The request still shapes the gradient: it is the context every answer position attends to; it is just never a target itself. Without the mask (`--loss-on all`) the model also spends capacity on predicting the requests, which are random strings in the test tasks and cannot be predicted. With no ignored rows, |A| = N and the loss is exactly the one of section 3.1, so text training is unchanged.
+
+**Stopping.** Training includes `<|end|>` as the last answer target, so the model learns where an answer ends. At chat time the prompt is the rendered history followed by `<|assistant|>`, and generation stops when `<|end|>` is sampled (`SamplingOptions::stop_tokens`). In a batch, a sequence that has stopped is no longer sampled while the others continue.
+
+**Starting from a pre-trained model.** `gpt_train --init-from CKPT --chat ...` loads the weights and the tokenizer of a text checkpoint. If the tokenizer has no chat tokens, `extend_vocab()` adds three rows to `wte` (and `lm_head` if untied), initialized like a new model; the old rows are copied, so the old tokens keep their ids and logits.
+
+**Measuring.** The validation loss is computed on answer tokens only, also for `--loss-on all`, so both settings are compared on the same number. The task score is exact match: the greedy answer to each unseen request must equal the reference string. Results are in chapter 6.15.
+
 
 ---
 
@@ -332,6 +359,7 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^xiong]: R. Xiong et al., "On layer normalization in the transformer architecture," *ICML*, 2020. arXiv:2002.04745 (pre-LN).
 [^gpt2]: A. Radford et al., "Language models are unsupervised multitask learners," OpenAI technical report, 2019 (GPT-2: pre-LN, residual projection initialization scaled by 1/√N of residual layers, model sizes).
 [^resnet]: K. He, X. Zhang, S. Ren and J. Sun, "Deep residual learning for image recognition," *CVPR*, 2016. arXiv:1512.03385.
+[^instructgpt]: L. Ouyang et al., "Training language models to follow instructions with human feedback," *NeurIPS*, 2022. arXiv:2203.02155 (supervised fine-tuning on demonstrations, then RLHF).
 [^gelu]: D. Hendrycks and K. Gimpel, "Gaussian error linear units (GELUs)," arXiv:1606.08415, 2016.
 [^longformer]: I. Beltagy, M. E. Peters and A. Cohan, "Longformer: The long-document transformer," arXiv:2004.05150, 2020 (sliding-window attention).
 [^dropout]: N. Srivastava et al., "Dropout: A simple way to prevent neural networks from overfitting," *JMLR* 15, 1929–1958, 2014. Dropout is also covered by US 9,406,017 B2 (patent P2 in chapter 9.5).
