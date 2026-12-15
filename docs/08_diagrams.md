@@ -29,6 +29,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.23 | One training step with CUDA | sequence | What stays on the GPU during a step, and what still crosses the bus? |
 | 8.24 | CUDA call stacks | call stack | What is on the stack for a GPU product, a download and a kernel launch? |
 | 8.25 | One cell of Y is one neuron on one sample | flowchart | Why does one matrix product replace the neuron-by-neuron loops of chapter 1? |
+| 8.26 | Chat fine-tuning and answering | flowchart | Which tokens are trained in a conversation, and how does an answer end? |
 
 ---
 
@@ -1285,6 +1286,37 @@ flowchart LR
 - **Left (chapter 1)**: two nested loops visit each (sample, neuron) pair in turn, and the inner step is the weighted sum over the input links of one neuron.
 - **Right (chapter 2)**: the same pair is one cell of $Y = XW^\top$, the dot product of row $n$ of $X$ with row $o$ of $W$. Because neurons in a layer do not depend on each other, and samples do not either while $W$ is fixed, the loops can be dropped: `ops::linear_forward` computes every cell in one call. Bias and activation act cell by cell.
 - **What changes is only the order of work**: the dotted arrow links two computations with identical terms. Floating-point sums in a different order can still differ in the last bits.
+
+---
+
+## 8.26 Flow: chat fine-tuning and answering
+
+```mermaid
+flowchart TD
+    J["JSON Lines<br/>read_chat_jsonl()"] --> R["render_chat()<br/>&lt;|user|&gt; request &lt;|assistant|&gt; answer &lt;|end|&gt;<br/>ids + is_answer"]
+    subgraph TRAIN["Training: gpt_train --chat"]
+        direction TB
+        R --> D["ChatDataset row: x = ids[0..T), padded with &lt;|end|&gt;<br/>y = next token where it is an answer token,<br/>kIgnore (-1) elsewhere"]
+        D --> F["MiniGPT::forward(x, B, T)<br/>logits [B·T, V+3]"]
+        F --> L["SoftmaxCrossEntropy<br/>average over kept targets |A|;<br/>ignored rows: gradient 0"]
+        L --> BW["MiniGPT::backward, clip, AdamW"]
+    end
+    subgraph USE["Answering: lm_chat, evaluate_exact_match"]
+        direction TB
+        H["history + new request"] --> P["chat_prompt(): rendered history<br/>followed by &lt;|assistant|&gt;"]
+        P --> G["generate / generate_batch<br/>stop_tokens = {&lt;|end|&gt;}"]
+        G --> A(["answer text, &lt;|end|&gt; removed"])
+        A --> X{"--eval: equal to<br/>the reference?"}
+    end
+    BW -. "best checkpoint<br/>(chat tokenizer inside)" .-> G
+    R -. "same rendering" .-> P
+```
+
+**How to read it.** The same rendering feeds both paths (section 4.19): training on the left side of the dotted arrows, answering after them.
+
+- **Training (top).** One conversation is one row that starts at position 0, as at chat time. Every position still runs through the whole model, but only targets inside an answer (its text and the closing `<|end|>`) reach the loss; the request is context, not a target. Padding is ignored the same way.
+- **Answering (bottom).** The prompt ends with `<|assistant|>`, the token after which the model has only ever seen answers. Generation stops at the first `<|end|>`, which the model learned to write because it was a training target.
+- **Exact match.** `evaluate_exact_match` answers greedily and compares strings; `gpt_train --chat` runs it on the validation set, `lm_chat --eval` on any file.
 
 ---
 

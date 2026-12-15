@@ -1,0 +1,126 @@
+# Plan: from a mini GPT to an assistant model
+
+How NN_Analysis gets from a model that continues text (stage 5) to a model that answers requests: a prompt says what to do, and the model does it. This file is milestone M6 of [ROADMAP.md](../ROADMAP.md).
+
+Written 2026-12-15. Setup assumed in the estimates: one NVIDIA RTX 2000 Ada (16 GB), the development PC of chapter 6.12.
+
+## Goal and honest scope
+
+A large assistant model is built in three steps:
+
+1. **Pre-training**: next-token prediction on a very large text corpus. The model learns language and facts.
+2. **Supervised fine-tuning (SFT)**: training on conversations in a fixed chat format (request → answer). The model learns to answer instead of continuing.
+3. **Preference tuning** (RLHF, DPO): training on pairs of a better and a worse answer. The model learns which answers people prefer.
+
+NN_Analysis has step 1 at a very small scale (0.9 M parameters, 1 MB of text) and none of steps 2–3. Production assistants have billions of parameters and are pre-trained on trillions of tokens; that scale is out of reach for one PC by many orders of magnitude. The goal of this plan is therefore:
+
+- **Learning goal**: implement all three steps in the C++ engine, so that each one can be read, tested and measured like the earlier stages.
+- **Usable goal**: an assistant for a **narrow set of requests** (one domain, one language, short answers), measured on a fixed test set.
+
+Knowledge that changes or is large (documents, manuals, code bases) is better supplied at answer time (retrieval, phase 6) than trained into a small model.
+
+## What is missing today
+
+| Needed | State | Phase |
+|---|---|---|
+| Special tokens (`<\|user\|>`, `<\|assistant\|>`, `<\|end\|>`) that BPE never splits or merges | missing | 1 |
+| Conversation dataset (JSONL) and chat template | missing; `TextDataset` reads one plain text file | 1 |
+| Loss only on answer tokens (prompt tokens masked) | missing; every position contributes to the loss | 1 |
+| Stop at `<\|end\|>` during generation | missing; generation runs for `--tokens` tokens | 1 |
+| Fine-tuning: load weights from a checkpoint, train on other data | missing; `--resume` only continues the same run | 1 |
+| Interactive chat with history | missing | 1 |
+| Fast GPU training, longer context | CUDA step 2 merged; step 3 open (M2); `block_size` 64–256 in practice | 3 |
+| Byte-level BPE (any UTF-8 text, Korean included; GPT-2 vocabulary) | character-based BPE, at most 8,192 tokens (M4) | 3, 4 |
+| Perplexity / exact-match evaluation | missing (`lm_eval` in M4) | 1 |
+
+## Phases
+
+Each phase is a branch and a PR that builds, passes `ctest`, and updates chapters 5, 6 and 8, as before.
+
+### Phase 1. Chat format and SFT in the engine (can start now)
+
+Independent of the CUDA work; small models train on the CPU.
+
+- Tokenizer: reserved special-token ids in `CharTokenizer` and `BpeTokenizer`, saved in the checkpoint; `encode` recognizes their text forms only when asked to (so user text cannot inject them).
+- `ChatDataset`: reads JSONL lines `{"messages":[{"role":"user","content":...},{"role":"assistant","content":...}]}`, renders the template, and returns token ids plus a 0/1 loss mask per position.
+- Loss: `cross_entropy` with a per-position weight (mask), normalized by the number of answer tokens. Gradient check in `test_gradcheck`.
+- `gpt_train --init-from CKPT --data-format chat`: starts from the weights of a pre-trained checkpoint (same tokenizer), new optimizer state, usually a lower learning rate.
+- Generation: `stop_tokens` in the sampling options; `lm_chat`, a REPL that keeps the history and drops the oldest turns when the context is full.
+- Test bench: a generator script `tools/make_tasks.py` for synthetic instruction tasks. One model, several tasks, the instruction word selects the task: `reverse`, `sort`, `add`, `upper`, `count` and "copy the second word". Held-out prompts use strings and numbers not seen in training.
+
+Exit: a model of at most 1 M parameters reaches ≥ 95 % exact match on the held-out prompts of every task, and the same model trained without the loss mask is measured next to it (chapter 6.15). This is the smallest case of "the prompt chooses the processing".
+
+### Phase 2. Preference tuning with DPO
+
+- DPO loss (Rafailov et al., 2023): for a prompt with a chosen and a rejected answer, compare the log-probabilities of both answers under the trained model and under a frozen copy (reference model). No reward model and no sampling loop are needed, so it fits the engine as one more loss function.
+- Dataset: JSONL `{prompt, chosen, rejected}`. For the synthetic tasks the rejected answer is generated automatically (a wrong digit, a wrong order, an answer that does not stop).
+- Gradient check of the DPO loss; chapter 4 gets a section on the derivation.
+
+Exit: on the synthetic tasks, DPO after SFT lowers the rate of a chosen error type (for example, answers that do not stop at `<|end|>`) compared with SFT alone, measured on the held-out set.
+
+### Phase 3. A small base model trained from scratch
+
+Needs M2 (activations on the GPU) and preferably mixed precision from M3; byte-level BPE from M4.
+
+- Model: about 20–30 M parameters (for example 8 layers, `n_embd` 512, 8 heads, context 512, RoPE, tied weights).
+- Data: a few hundred million tokens of simple text with a licence that allows training (a TinyStories-style corpus for English; for Korean, a licence-checked open corpus). The data language decides the tokenizer.
+- Rough budget: training costs about 6·N FLOPs per token. For N = 30 M that is 1.8·10⁸ FLOP/token; at an assumed 2–3 TFLOP/s sustained on the RTX 2000 Ada, 300 M tokens take about 5–8 hours. Chapter 6 replaces this estimate with measured throughput.
+- Then phase 1 SFT on a small instruction set (a few thousand conversations in the target domain).
+
+Exit: base model and SFT model with measured validation loss, an evaluation on a fixed set of 100 requests (phase 5), and the cost (hours, tokens) in chapter 6.
+
+### Phase 4. Import pre-trained GPT-2 weights
+
+Training a model that already knows English costs far more than this PC offers, but GPT-2 small (124 M parameters, MIT licence) has the same architecture as `MiniGPT`: pre-LayerNorm blocks, learned positions, GELU with the tanh approximation, biases, tied output weights.
+
+- `tools/convert_gpt2.py`: reads the published weights and writes an NN_Analysis checkpoint (transposes and the split of the fused QKV matrix are part of the converter, with a test).
+- GPT-2 byte-level BPE (50,257 tokens) as a tokenizer kind that loads `vocab.json` and `merges.txt`.
+- Check: logits of the C++ model equal the reference implementation's on fixed prompts, within a stated tolerance.
+- Then SFT (phase 1) and DPO (phase 2) on GPT-2 in the engine. Memory for full fine-tuning in fp32: weights, gradients and two AdamW moments ≈ 16 bytes × 124 M ≈ 2 GB plus activations, which fits 16 GB.
+
+Exit: an SFT GPT-2 in `lm_chat` answering the domain test set better than the phase 3 model (same scoring), both numbers in chapter 6.
+
+### Phase 5. Evaluation (grows with every phase)
+
+- Synthetic tasks: exact match per task (phase 1).
+- `lm_eval`: perplexity on held-out text (M4 item, needed from phase 3 on).
+- Request set: about 100 fixed requests of the target domain with a reference answer and a rubric (correct / partly / wrong, stops properly, follows the format). Scored by hand, or by a stronger model with the rubric, and the scorer is stated next to the numbers.
+- Every result names the checkpoint, data, and command, so it can be rerun.
+
+### Phase 6. Retrieval (optional)
+
+For requests about documents the model has not seen: split the documents into passages, find the passages most similar to the request (an embedding model, or BM25 as a start), and put them into the prompt before the answer. The SFT data then includes examples that answer from given passages. This makes a narrow model useful on large or changing material without retraining.
+
+## Reference track outside the engine (optional)
+
+To know what is reachable at all, the same SFT data can be used to fine-tune a small open-weight instruct model (around 0.5–1.5 B parameters) with LoRA in PyTorch on the same GPU. It is not part of the C++ engine and would live in a separate folder or repository; its role is a reference score on the phase 5 request set, so the engine's results have something to be compared with.
+
+## Order and dependencies
+
+| Phase | Depends on | Can start |
+|---|---|---|
+| 1. Chat format and SFT | nothing | now |
+| 2. DPO | 1 | after 1 |
+| 4. GPT-2 import | 1; byte-level BPE (M4) | in parallel with M2 |
+| 3. Base model from scratch | 1; M2; M3 mixed precision; byte-level BPE | after M2 |
+| 5. Evaluation | grows with 1–4 | with 1 |
+| 6. Retrieval | 1, 5 | after 4 |
+
+Recommended order: 1 → 2 → 4 → 3 → 6. Phase 4 comes before 3 because a pre-trained model shows the effect of SFT and DPO on real language much sooner than a model trained from scratch on this PC.
+
+## Open decisions (owner)
+
+- **Target domain**: which requests the assistant should answer. This decides the SFT data and the request set.
+- **Language**: Korean, English, or both. Korean needs byte-level BPE and Korean training data; GPT-2 (phase 4) was trained almost only on English.
+- **Data**: own conversations, written by hand, generated with a stronger model (check its terms of use), or open datasets (check each licence).
+- **Reference track**: whether to set it up.
+
+## Sources
+
+- Ouyang et al., 2022, *Training language models to follow instructions with human feedback* (SFT + RLHF).
+- Rafailov et al., 2023, *Direct Preference Optimization: Your Language Model is Secretly a Reward Model*.
+- Radford et al., 2019, *Language Models are Unsupervised Multitask Learners* (GPT-2).
+- Eldan and Li, 2023, *TinyStories: How Small Can Language Models Be and Still Speak Coherent English?*
+- Kaplan et al., 2020, *Scaling Laws for Neural Language Models* (the 6·N FLOPs per token estimate).
+- Hu et al., 2021, *LoRA: Low-Rank Adaptation of Large Language Models*.
+- Lewis et al., 2020, *Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks*.
