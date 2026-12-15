@@ -1,0 +1,79 @@
+# Roadmap
+
+Status and plan of NN_Analysis. The README keeps the short checklist; this file says where the work stands, what comes next in which order, and how each step is accepted.
+
+Last updated: 2026-12-15.
+
+## Where it stands
+
+| Area | State | Where |
+|---|---|---|
+| Stages 1–5 (classic network to mini GPT) | done, CI green on 4 platforms | README "Plan", chapters 1–6 |
+| Model options (KV cache, BPE, RoPE, dropout, tying, batched generation, resume) | done | chapters 5, 6.9 |
+| Tooling (sanitizers, benchmark history, attention maps, steepness port) | done; two owner actions open (see M5) | chapter 7 |
+| CUDA step 1: large linear products with cuBLAS | merged (PR #7) | chapters 5.2, 6.11 |
+| CPU vs. CUDA learning curves | merged (PR #8) | chapter 6.12 |
+| CUDA step 2: tensors with a GPU copy | merged (PR #10); **not measured yet** | chapters 5.2, 8.21–8.24 |
+| Chapter 2.2.1: one matrix product = the neurons of chapter 1 | merged (PR #10) | `docs/02_tensor_mlp.md`, `docs/images/neuron_to_matrix*.svg`, chapter 8.25 |
+| Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
+
+**In progress (uncommitted in the working tree, 2026-12-14):** CPU loops in `loss.cpp`, `optim.cpp`, the layers and `minigpt.cpp` read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called only after the cheap checks because its first call initializes CUDA. Since step 2, every `operator[]` checks where the tensor's current copy lives, so this change targets the CPU-path overhead that step 2 introduced.
+
+**Known gaps:**
+
+- Step 2 has no measurement section. The README's step 2 item points at chapter 6.12, whose numbers were taken with step 1.
+- CI builds no CUDA configuration, so a change can break `-DNN_USE_CUDA=ON` without a red check.
+- `bench.json` in the working tree is a local `nn_bench --json` run; it is not tracked and not compared with anything yet.
+
+## Plan
+
+Milestones in the order they should land. Each one is a branch and a PR that builds and passes `ctest` on its own, as the stages did.
+
+### M1. Finish CUDA step 2 (next)
+
+1. Commit the pointer-hoisting change above after `ctest` passes in both `build-cpu` and `build-cuda`.
+2. CPU regression check: `nn_bench` (CPU build) on `master` before step 2 (`dd26b9d`) and now. Step 2 must not make CPU-only runs slower beyond noise; if it does, fix it before going on.
+3. Measure step 2: `nn_bench --large` with `NN_CUDA=0` and with the GPU, and `tools/run_cpu_vs_cuda.ps1` again. Write **chapter 6.13** (step 1 vs. step 2 vs. CPU, tokens/s and host-device traffic per step).
+4. Point the README's step 2 item at 6.13.
+
+Exit: 6.13 exists with numbers from one stated setup; CPU throughput within noise of `dd26b9d`.
+
+### M2. CUDA step 3: activations stay on the GPU
+
+Attention (scores, causal softmax and their backward pass), softmax cross-entropy, embeddings (lookup and the accumulating backward pass) and dropout as GPU kernels, so a GPT training step copies only the loss and the token ids across the bus.
+
+- Same rule as step 2: each kernel computes the formula of the CPU loop it replaces, with a fixed reduction order (no atomics), so runs are reproducible and `--resume` stays bit-identical.
+- Dropout masks must come from the same portable RNG stream as on the CPU, or the CPU/GPU comparison needs a stated tolerance instead of equality.
+- Tests: `test_cuda` compares every new kernel with its CPU loop (float and double) and gradient-checks `CausalSelfAttention` and the full `MiniGPT` on the GPU.
+- Docs: chapters 5.2, 6.14 (measurement), 8.21–8.23 updated.
+
+Exit: a GPT training step with no host copy of any activation (checked by a test that counts downloads); measured speed-up in 6.14.
+
+### M3. CPU performance
+
+- Cache-blocked matrix multiplication; optional BLAS backend
+- `/arch:AVX2` for MSVC, measured against GCC
+- Parallelize the remaining single-threaded CPU parts (AdamW, LayerNorm parameter gradients, embedding backward). These run on the GPU after step 2/3 only for large tensors, so the CPU path still needs them.
+- Mixed precision (bf16/fp16) storage, after M2 so that the GPU path gets it too
+
+### M4. Models and training
+
+Larger runs depend on M1–M3; the rest can start any time.
+
+- `lm_eval`: perplexity and bits per character of a checkpoint on a held-out file
+- Nucleus (top-p) sampling
+- Batched prefill (prompts of a batch are still prefilled one by one)
+- GPT-2-style byte-level BPE with pre-splitting; faster BPE training (pair counting is O(V²) per merge)
+- Larger tiny-shakespeare models and longer runs (the 2000-step runs in 6.9 are still improving)
+
+### M5. Tooling and quality
+
+- **Proposed:** a CI job that configures and builds `-DNN_USE_CUDA=ON` with the CUDA toolkit (compile only; GitHub-hosted runners have no GPU, and `test_cuda` already exits 77 = skipped without one)
+- ThreadSanitizer job for the OpenMP kernels (needs an instrumented OpenMP runtime)
+- Owner actions: Coverity Scan secrets (chapter 7.2); a dedicated benchmark runner (`BENCH_RUNNER`) and GitHub Pages on `gh-pages` (chapter 7.3)
+
+### Ongoing: documentation
+
+- Every feature PR updates its chapters (usage 5, results 6, diagrams 8) in the same PR, as before.
+- Figures drawn by scripts are regenerated, not edited by hand: `tools/make_neuron_matrix_svg.py`, `tools/plot_cpu_vs_cuda.py`, `tools/plot_attention.py`.
+- The theory guide mirrors chapters 1–9: when a chapter changes in a way a reader of the guide would need, update the guide too.
