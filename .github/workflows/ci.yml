@@ -95,6 +95,81 @@ jobs:
         run: ctest --output-on-failure --timeout 1800
 
   # ---------------------------------------------------------------------------
+  # 1c) CUDA build (-DNN_USE_CUDA=ON) on runners without a GPU
+  # ---------------------------------------------------------------------------
+  # Compiles the cuBLAS path and the nvcc kernels (src/cuda_kernels.cu), then
+  # runs ctest: with no GPU, cudaGetDeviceCount fails, every product takes the
+  # CPU path, and test_cuda / test_cuda_f64 exit 77 (skipped). So this checks
+  # that a CUDA build compiles, links and still trains correctly without a
+  # GPU; the GPU results themselves are checked locally (docs/06 6.11-6.12).
+  # Only the toolkit parts the build needs are installed (nvcc, cudart, cuBLAS).
+  cuda-build:
+    name: cuda-build (${{ matrix.name }}, CUDA ${{ matrix.cuda }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: ubuntu-gcc
+            os: ubuntu-24.04
+            cuda: "12.9"
+          - name: windows-msvc
+            os: windows-2022
+            cuda: "12.9"
+    env:
+      # No GPU on the runner, so "native" (the CMake default here) cannot be
+      # resolved: compile for the Ada GPU the measurements were taken on.
+      CUDA_ARCH: "89"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CUDA toolkit (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          v=$(echo "${{ matrix.cuda }}" | tr . -)
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            cuda-nvcc-$v cuda-cudart-dev-$v libcublas-dev-$v
+          root=/usr/local/cuda-${{ matrix.cuda }}
+          echo "CUDAToolkit_ROOT=$root" >> "$GITHUB_ENV"
+          echo "CUDACXX=$root/bin/nvcc" >> "$GITHUB_ENV"
+          echo "$root/bin" >> "$GITHUB_PATH"
+
+      - name: Install CUDA toolkit (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $v = "${{ matrix.cuda }}"
+          $url = "https://developer.download.nvidia.com/compute/cuda/$v.1/network_installers/cuda_$v.1_windows_network.exe"
+          Invoke-WebRequest $url -OutFile cuda_installer.exe
+          $parts = "nvcc_$v", "cudart_$v", "cublas_$v", "cublas_dev_$v", "visual_studio_integration_$v"
+          $p = Start-Process -FilePath .\cuda_installer.exe -ArgumentList (@("-s") + $parts) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "CUDA installer exited with $($p.ExitCode)" }
+          $root = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$v"
+          if (-not (Test-Path "$root\bin\nvcc.exe")) { throw "nvcc not found under $root" }
+          "CUDA_PATH=$root" >> $env:GITHUB_ENV
+          "$root\bin" >> $env:GITHUB_PATH
+
+      - name: Configure
+        run: |
+          args=(-DCMAKE_BUILD_TYPE=Release -DNN_USE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=$CUDA_ARCH)
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            # Visual Studio generator: take the CUDA MSBuild rules from the
+            # toolkit just installed rather than from the VS installation.
+            args+=(-T "cuda=$CUDA_PATH")
+          fi
+          cmake -S . -B build "${args[@]}"
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test without a GPU (CPU path, test_cuda skipped)
+        working-directory: build
+        run: ctest -C Release --output-on-failure --timeout 900
+
+  # ---------------------------------------------------------------------------
   # 2) Training run: every stage end to end, results kept as artifacts
   # ---------------------------------------------------------------------------
   train:

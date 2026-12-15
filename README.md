@@ -117,6 +117,7 @@ Done:
 - [x] Ported the classic adaptive-steepness network (`Steepness.h` / `GenSteepness.h`, `classic_train --algo steepness`): each node learns the gain β of its sigmoid; reaches 95% on iris in 163 epochs vs. 296 for plain epoch BP ([chapter 1.9](docs/01_mlp_backprop.md))
 - [x] Attention-map export and visualization (`lm_generate --attention-out a.json`, `tools/plot_attention.py`), example in [chapter 6.10](docs/06_results.md)
 - [x] Sanitizer build (`-DNN_SANITIZE=ON`, ASan + UBSan) running every ctest in CI
+- [x] CUDA build in CI (`-DNN_USE_CUDA=ON`, CUDA 12.9 on Ubuntu GCC and Windows MSVC): compiles the cuBLAS path and the nvcc kernels and runs ctest without a GPU ([chapter 7.1](docs/07_ci.md))
 - [x] Benchmark history: `benchmark.yml` records the `nn_bench` throughput of every push to master with github-action-benchmark on the `gh-pages` branch (shared runner by default; see below for a dedicated runner)
 - [x] Chapter 2.2.1: why one matrix product equals the neurons of chapter 1, with a static and an animated SVG figure (`tools/make_neuron_matrix_svg.py`) and the Mermaid flow in [chapter 8.25](docs/08_diagrams.md)
 - [x] Chat fine-tuning (SFT), [ROADMAP.md](ROADMAP.md) M6 step 1: chat special tokens, JSON Lines conversations, loss on the answer tokens only (`gpt_train --chat`, `--init-from`), generation that stops at `<|end|>`, `lm_chat` and synthetic instruction tasks (`chat_tasks`); theory in [section 4.19](docs/04_transformer_gpt.md), results in [chapter 6.15](docs/06_results.md)
