@@ -25,7 +25,7 @@ Builds take minutes: run them in the background and wait for the notification.
 
 ## Which build to run
 
-- Any change to `src/`, `include/`, `apps/`, `tests/`: **both** builds. Step 2 made `Tensor` track where its copy lives, so a CPU-only change can still break the CUDA build and the other way round. CI builds no CUDA configuration, so this local build is the only check.
+- Any change to `src/`, `include/`, `apps/`, `tests/`: **both** builds. Step 2 made `Tensor` track where its copy lives, so a CPU-only change can still break the CUDA build and the other way round. CI builds the CUDA configuration but has no GPU (`cuda-build` job, chapter 7.1), so the GPU path is checked only by this local build.
 - Docs only (`docs/`, `README.md`, `ROADMAP.md`): no build.
 - `test_cuda` / `test_cuda_f64` exit 77 (reported as skipped) without a usable GPU; on this machine they must pass, not skip.
 
