@@ -53,7 +53,7 @@ The project builds on Windows (Visual Studio 2022), Linux (GCC/Clang) and macOS 
 | Document | Contents |
 |---|---|
 | [docs/01_mlp_backprop.md](docs/01_mlp_backprop.md) | neuron, MLP, loss, gradient descent, **derivation of back-propagation**, momentum; mapping to the classic code; limits of the classic design and the bugs that were fixed |
-| [docs/02_tensor_mlp.md](docs/02_tensor_mlp.md) | tensor design, matrix derivatives of Linear, Module/Layer, deterministic RNG, **gradient checking**, OpenMP |
+| [docs/02_tensor_mlp.md](docs/02_tensor_mlp.md) | tensor design, matrix derivatives of Linear, **why one matrix product equals the neurons of chapter 1** (with an animated figure), Module/Layer, deterministic RNG, **gradient checking**, OpenMP |
 | [docs/03_language_model.md](docs/03_language_model.md) | softmax CE derivation, AdamW, schedule and clipping, tokenization, **embeddings**, next-token prediction, character MLP LM, sampling, overfitting, checkpoints |
 | [docs/04_transformer_gpt.md](docs/04_transformer_gpt.md) | **self-attention and its backward pass**, causal mask, multiple heads, LayerNorm derivative, residuals, GELU, initialization, parameter count, differences from real LLMs |
 | [docs/05_usage.md](docs/05_usage.md) | building on each OS, directory layout, options and examples of every program, data formats |
@@ -87,6 +87,8 @@ Design principles:
 
 ## Roadmap / TODO
 
+[ROADMAP.md](ROADMAP.md) has the current status, the order of the next milestones and how each one is accepted. Next up: measuring CUDA step 2 (chapter 6.13), then CUDA step 3.
+
 Done:
 - [x] Remove MFC, build with CMake on Windows, Linux and macOS
 - [x] Fix the classic code (`Save` writing uninitialized memory, `Pattern` leak, CRLF loading, virtual destructors)
@@ -113,6 +115,7 @@ Done:
 - [x] Attention-map export and visualization (`lm_generate --attention-out a.json`, `tools/plot_attention.py`), example in [chapter 6.10](docs/06_results.md)
 - [x] Sanitizer build (`-DNN_SANITIZE=ON`, ASan + UBSan) running every ctest in CI
 - [x] Benchmark history: `benchmark.yml` records the `nn_bench` throughput of every push to master with github-action-benchmark on the `gh-pages` branch (shared runner by default; see below for a dedicated runner)
+- [x] Chapter 2.2.1: why one matrix product equals the neurons of chapter 1, with a static and an animated SVG figure (`tools/make_neuron_matrix_svg.py`) and the Mermaid flow in [chapter 8.25](docs/08_diagrams.md)
 
 Next (models and training):
 - [ ] GPT-2-style byte-level BPE with pre-splitting into words; faster BPE training for large vocabularies (pair counting is O(V²) per merge today)
@@ -128,6 +131,7 @@ Next (performance):
 - [ ] Mixed precision (bf16/fp16) storage
 - [x] Optional CUDA backend, step 1: large linear-layer products with cuBLAS (`-DNN_USE_CUDA=ON`; tensors still in host memory, [chapter 5.2](docs/05_usage.md))
 - [x] CUDA step 2: tensors with a GPU copy; Linear, LayerNorm, GELU, residual adds, gradient clipping and AdamW run on the GPU, so parameters, gradients and optimizer state stay there ([chapter 6.12](docs/06_results.md), diagrams in [chapter 8.21](docs/08_diagrams.md))
+- [ ] Measure CUDA step 2 against step 1 and the CPU (chapter 6.13), and check that CPU-only runs did not get slower ([ROADMAP.md](ROADMAP.md) M1)
 - [ ] CUDA step 3: attention, softmax cross-entropy, embeddings and dropout on the GPU, so that the activations stay there too
 
 Next (tooling and quality):
@@ -144,7 +148,7 @@ apps/                        classic_train, mlp_train, charlm_train, gpt_train, 
 tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
 examples/classic_nets/       saved classic networks: iris.net, twoclass.net, cross.net
-tools/                       plot_attention.py (attention-map plots from lm_generate --attention-out)
+tools/                       plot_attention.py, plot_cpu_vs_cuda.py + run_cpu_vs_cuda.ps1, make_neuron_matrix_svg.py (figures in docs/)
 docs/                        chapters 1–9 (derivations, usage, results, CI, diagrams, references) and images/
 .github/workflows/           ci.yml, benchmark.yml, coverity.yml
 ```
