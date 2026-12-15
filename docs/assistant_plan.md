@@ -31,7 +31,7 @@ Knowledge that changes or is large (documents, manuals, code bases) is better su
 | Interactive chat with history | missing | 1 |
 | Fast GPU training, longer context | CUDA step 2 merged; step 3 open (M2); `block_size` 64–256 in practice | 3 |
 | Byte-level BPE (any UTF-8 text, Korean included; GPT-2 vocabulary) | character-based BPE, at most 8,192 tokens (M4) | 3, 4 |
-| Perplexity / exact-match evaluation | missing (`lm_eval` in M4) | 1 |
+| Perplexity / exact-match evaluation | `lm_eval` (perplexity, bits per character; chapter 6.16) and `lm_chat --eval` (exact match) | 1 |
 
 ## Phases
 
@@ -83,7 +83,7 @@ Exit: an SFT GPT-2 in `lm_chat` answering the domain test set better than the ph
 ### Phase 5. Evaluation (grows with every phase)
 
 - Synthetic tasks: exact match per task (phase 1).
-- `lm_eval`: perplexity on held-out text (M4 item, needed from phase 3 on).
+- `lm_eval`: perplexity and bits per character on held-out text (done; needed from phase 3 on).
 - Request set: about 100 fixed requests of the target domain with a reference answer and a rubric (correct / partly / wrong, stops properly, follows the format). Scored by hand, or by a stronger model with the rubric, and the scorer is stated next to the numbers.
 - Every result names the checkpoint, data, and command, so it can be rerun.
 

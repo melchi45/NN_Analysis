@@ -32,7 +32,7 @@ That is **"predicted probability minus one-hot target"**. The sigmoid + MSE grad
 
 For numerical stability, $\max_j z_j$ is subtracted before exponentiation (`ops::softmax_row`).
 
-**Baseline**: a model that knows nothing gives every character probability $1/V$, so its loss is $\ln V$ (for the sample text V=49 → 3.89). **Everything the loss drops below $\ln V$ is what the model has learned.** The exponential of the loss, $e^{L}$, is the perplexity[^shannon]: roughly "how many characters the model is choosing between on average".
+**Baseline**: a model that knows nothing gives every character probability $1/V$, so its loss is $\ln V$ (for the sample text V=49 → 3.89). **Everything the loss drops below $\ln V$ is what the model has learned.** The exponential of the loss, $e^{L}$, is the perplexity[^shannon]: roughly "how many characters the model is choosing between on average". `lm_eval` (section 5.4) computes both exactly over a held-out text, and also bits per character, $L/\ln 2$ per character, which stays comparable when a tokenizer puts several characters in one token.
 
 ---
 

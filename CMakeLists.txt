@@ -94,6 +94,7 @@ set(NN_SOURCES
   src/models/language_model.cpp
   src/models/minigpt.cpp
   src/models/attention_export.cpp
+  src/models/evaluate.cpp
 )
 
 function(nn_add_library target)
