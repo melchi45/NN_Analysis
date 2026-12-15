@@ -459,7 +459,24 @@ Run 1 and run 2 use different files from the same generator (different sizes), s
 3. **The two hard tasks need the whole input before the first output.** reverse and upper copy one input position per output step, which attention learns early. Sorting and adding with carry must look at several positions at once for every output character; they converge last.
 4. **One answer of run 1 did not stop** (`sort: eacff` → a 64-character loop): the stop is learned like any other token. In run 2 every answer ended with `<|end|>`.
 
-The comparison with `--loss-on all` (same settings, every next token trained) is still open.
+### Loss mask vs. training on every token (`--loss-on all`)
+
+Run 3 repeats run 2 with the same files, model, seed and schedule, but trains every next token of the row (requests and role tokens too; padding stays ignored). That is 781,284 trained targets per pass over the data instead of 193,638. Both runs are scored on the same numbers: the validation loss on answer tokens only, and exact match.
+
+| Step | 500 | 1,000 | 2,000 | 4,000 | 5,000 | 7,000 | 8,000 | 10,000 |
+|---|---|---|---|---|---|---|---|---|
+| Run 2, loss on answers | 0.518 | 0.389 | 0.231 | 0.061 | 0.042 | 0.022 | 0.0033 | **0.0024** |
+| Run 3, loss on all tokens | 1.572 | 0.778 | 0.237 | 0.085 | 0.032 | 0.010 | 0.0069 | **0.0026** |
+
+(validation loss on answer tokens, nats per token)
+
+| Run | Validation (600) | Test (1,200) | Test errors |
+|---|---|---|---|
+| 2, loss on answers | 0.998 | **0.9992** | `count c: ccccedd` → 5 |
+| 3, loss on all tokens | 1.000 | **0.9975** | `add: 25 5` → 20, `add: 17 3` → 10, `sort: deejde` → `ddeejj` |
+
+5. **The mask makes the answers learn faster at the start.** At step 500 the masked run is three times lower (0.52 vs. 1.57), and at step 1,000 two times. Without the mask, most of each gradient comes from predicting the requests: random letter strings that carry no information to learn, plus the instruction words, which are learned quickly.
+6. **After enough steps the difference disappears on this task.** From step 2,000 on the curves cross several times, and at step 10,000 they end within 0.0002 of each other. One versus three test errors out of 1,200 is not a significant difference. The requests here are short and random, so predicting them costs little capacity once the answers are learned. The mask matters more when prompts are long and predictable (documents, conversation history), because then they dominate the gradient for the whole run; it also keeps the model from learning to write requests in place of answers.
 
 ---
 
