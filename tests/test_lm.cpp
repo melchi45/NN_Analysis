@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "nn/data/bpe_tokenizer.h"
+#include "nn/data/chat.h"
+#include "nn/data/json.h"
 #include "nn/data/text_dataset.h"
 #include "nn/data/tokenizer.h"
 #include "nn/loss.h"
@@ -424,8 +426,160 @@ static void TestAttentionExport(const std::string& dir) {
     CHECK(text.find("\"attention\"") != std::string::npos);
 }
 
+// ---------------------------------------------------------------------------
+// Chat fine-tuning (M6 phase 1)
+// ---------------------------------------------------------------------------
+static void TestJson() {
+    std::printf("[json]\n");
+    json::Value v = json::parse(
+        " {\"a\": [1, -2.5e3, true, false, null], \"s\": \"x\\\"y\\\\z\\n\\u00e9\\uD55C\\ud83d\\ude00\", \"o\": {}} ");
+    CHECK(v.is_object() && v.find("a") && v.find("a")->items.size() == 5);
+    CHECK(v.find("a")->items[1].text == "-2.5e3" && v.find("a")->items[2].boolean);
+    CHECK(v.find("missing") == nullptr && v.find("o")->is_object());
+    const std::vector<uint32_t> cps = utf8_decode(v.find("s")->text);
+    CHECK(cps.size() == 9 && cps[5] == '\n' && cps[6] == 0xE9 && cps[7] == 0xD55C && cps[8] == 0x1F600);
+    // escape() and parse() are inverse
+    const std::string raw = "quote \" back \\ tab \t nl \n bell \x07 \xED\x95\x9C";
+    CHECK(json::parse("\"" + json::escape(raw) + "\"").text == raw);
+    const char* bad[] = {"", "{", "[1,]", "{\"a\" 1}", "\"abc", "\"\\ud800\"", "1 2", "{\"a\":1,}", "tru"};
+    for (const char* b : bad) {
+        bool threw = false;
+        try {
+            json::parse(b);
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+}
+
+static void TestChatTokenizer(const std::string& dir) {
+    std::printf("[chat tokenizer]\n");
+    ChatTokenizer tok(std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::build("ab<|>endusr"))));
+    const int base = tok.inner().vocab_size();
+    CHECK(tok.vocab_size() == base + 3);
+    CHECK(tok.special_id(ChatTokenizer::kUser) == base && tok.special_id(ChatTokenizer::kEnd) == base + 2);
+    // Typed special-token text is ordinary characters, never a control token.
+    const std::vector<int> typed = tok.encode("<|end|>");
+    CHECK(typed.size() == 7);
+    for (int id : typed) CHECK(!tok.is_special(id));
+    std::vector<int> ids = tok.encode("ab");
+    ids.insert(ids.begin(), tok.special_id(ChatTokenizer::kUser));
+    ids.push_back(tok.special_id(ChatTokenizer::kEnd));
+    CHECK(tok.decode(ids) == "<|user|>ab<|end|>");
+    // Round trip through a checkpoint, with a BPE tokenizer inside.
+    ChatTokenizer btok(std::unique_ptr<Tokenizer>(new BpeTokenizer(BpeTokenizer::train("abababcabc abc", 8))));
+    Rng rng(5);
+    MiniGPT model(SmallGPT(btok.vocab_size(), 8, 0, 0), rng);
+    const std::string path = dir + "/test_chat.ckpt";
+    save_language_model(path, model, btok);
+    std::unique_ptr<Tokenizer> t2;
+    std::unique_ptr<LanguageModel> loaded = load_language_model(path, t2);
+    CHECK(t2->kind() == "chat" && t2->vocab_size() == btok.vocab_size());
+    const ChatTokenizer* c2 = dynamic_cast<const ChatTokenizer*>(t2.get());
+    CHECK(c2 && c2->inner().kind() == "bpe");
+    CHECK(c2 && c2->encode("abcab") == btok.encode("abcab"));
+}
+
+static void TestChatData(const std::string& dir) {
+    std::printf("[chat data]\n");
+    const std::string path = dir + "/test_chat.jsonl";
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "{\"task\":\"rev\",\"messages\":[{\"role\":\"user\",\"content\":\"ab\"},"
+             "{\"role\":\"assistant\",\"content\":\"ba\"}]}\r\n"
+             "\r\n"
+          << chat_to_json({{{"user", "a"}, {"assistant", "b"}, {"user", "ba"}, {"assistant", "ab"}}, ""}) << "\n";
+    }
+    const std::vector<Conversation> convs = read_chat_jsonl(path);
+    CHECK(convs.size() == 2 && convs[0].task == "rev" && convs[1].task.empty());
+    CHECK(convs[1].messages.size() == 4 && convs[1].messages[3].content == "ab");
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "{\"messages\":[{\"role\":\"assistant\",\"content\":\"x\"}]}\n";
+    }
+    bool threw = false;
+    try {
+        read_chat_jsonl(path);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    CHECK(threw);  // must start with the user
+
+    ChatTokenizer tok(std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::build(chat_corpus_text(convs)))));
+    const int U = tok.special_id(ChatTokenizer::kUser), A = tok.special_id(ChatTokenizer::kAssistant),
+              E = tok.special_id(ChatTokenizer::kEnd), I = SoftmaxCrossEntropy::kIgnore;
+    const int a = tok.encode("a")[0], b = tok.encode("b")[0];
+    std::vector<int> ids;
+    std::vector<char> ans;
+    render_chat(tok, convs[0].messages, ids, ans);
+    CHECK((ids == std::vector<int>{U, a, b, A, b, a, E}));
+    CHECK((ans == std::vector<char>{0, 0, 0, 0, 1, 1, 1}));
+    CHECK((chat_prompt(tok, {{"user", "ab"}}) == std::vector<int>{U, a, b, A}));
+
+    std::vector<int> x, y;
+    ChatDataset ds(tok, {convs[0]}, 8);
+    ds.fixed_batch(0, 1, x, y);
+    CHECK((x == std::vector<int>{U, a, b, A, b, a, E, E}));  // padded with <|end|>
+    CHECK((y == std::vector<int>{I, I, I, b, a, E, I, I}));  // only the answer is trained
+    CHECK(ds.trained_tokens() == 3 && ds.truncated() == 0);
+    ChatDataset all(tok, {convs[0]}, 8, true);
+    all.fixed_batch(0, 1, x, y);
+    CHECK((y == std::vector<int>{a, b, A, b, a, E, I, I}));  // every next token except padding
+    ChatDataset cut(tok, {convs[0]}, 4);
+    cut.fixed_batch(0, 1, x, y);
+    CHECK(cut.truncated() == 1 && (x == std::vector<int>{U, a, b, A}) && (y == std::vector<int>{I, I, I, b}));
+    // Two turns: both answers are trained, the second request is not.
+    ChatDataset two(tok, {convs[1]}, 16);
+    CHECK(two.trained_tokens() == 2 + 3);  // "b"+<|end|>, "ab"+<|end|>
+}
+
+static void TestStopAndVocab() {
+    std::printf("[stop tokens, extend_vocab]\n");
+    for (int tie = 0; tie <= 1; ++tie) {
+        GPTConfig c = SmallGPT(9, 16, 0, 0);
+        c.tie_weights = tie;
+        Rng rng(77 + tie);
+        MiniGPT model(c, rng);
+        model.set_training(false);
+        SamplingOptions so;
+        so.top_k = 1;
+        Rng r1(1);
+        const std::vector<int> free_run = generate(model, {1, 2}, 6, so, r1);
+        so.stop_tokens = {free_run[3]};  // the second generated token
+        Rng r2(1);
+        const std::vector<int> stopped = generate(model, {1, 2}, 6, so, r2);
+        const size_t first_stop =
+            static_cast<size_t>(std::find(free_run.begin() + 2, free_run.end(), free_run[3]) - free_run.begin());
+        CHECK(stopped.size() == first_stop + 1);
+        CHECK(std::equal(stopped.begin(), stopped.end(), free_run.begin()));
+        // Batched generation with stop tokens equals separate greedy runs.
+        std::vector<std::vector<int>> prompts = {{1, 2}, {3}, {4, 5, 6}};
+        Rng rb(1);
+        std::vector<std::vector<int>> batch = generate_batch(model, prompts, 6, so, rb);
+        for (size_t i = 0; i < prompts.size(); ++i) {
+            Rng r(1);
+            CHECK(batch[i] == generate(model, prompts[i], 6, so, r));
+        }
+        // Three new tokens: the logits of the old tokens do not change.
+        Rng re(3);
+        std::unique_ptr<MiniGPT> big = extend_vocab(model, 12, re);
+        big->set_training(false);
+        CHECK(big->vocab_size() == 12 && big->num_parameters() == model.num_parameters() + 3 * 16 * (tie ? 1 : 2));
+        const Tensor l0 = model.next_token_logits({1, 2, 3});
+        const Tensor l1 = big->next_token_logits({1, 2, 3});
+        double worst = 0;
+        for (size_t v = 0; v < 9; ++v) worst = std::fmax(worst, std::fabs(static_cast<double>(l0[v] - l1[v])));
+        CHECK(worst == 0.0);
+    }
+}
+
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
+    TestJson();
+    TestChatTokenizer(dir);
+    TestChatData(dir);
+    TestStopAndVocab();
     TestAttentionExport(dir);
     TestUtf8();
     TestBatches();

@@ -33,25 +33,37 @@ real SoftmaxCrossEntropy::forward(const Tensor& logits, const std::vector<int>& 
     }
     probs_ = Tensor(logits.shape());
     targets_ = targets;
+    counted_ = 0;
+    for (int t : targets) {
+        if (t == kIgnore) continue;
+        if (t < 0 || t >= V) throw std::invalid_argument("SoftmaxCrossEntropy: target out of range");
+        ++counted_;
+    }
+    if (counted_ == 0) return real(0);  // nothing to learn from in this batch
     double loss = 0.0;
 #pragma omp parallel for schedule(static) reduction(+ : loss) if (static_cast<long long>(N) * V >= 65536)
     for (int n = 0; n < N; ++n) {
+        const int t = targets[static_cast<size_t>(n)];
+        if (t == kIgnore) continue;  // probs_ row stays zero: zero gradient
         const size_t off = static_cast<size_t>(n) * V;
         ops::softmax_row(logits.data() + off, probs_.data() + off, V);
-        const int t = targets[static_cast<size_t>(n)];
         const real p = probs_[off + static_cast<size_t>(t)];
         loss += -std::log(static_cast<double>(p) + 1e-12);
     }
-    return static_cast<real>(loss / N);
+    // Without ignored rows counted_ == N: the same result as before.
+    return static_cast<real>(loss / counted_);
 }
 
 Tensor SoftmaxCrossEntropy::backward() const {
     Tensor g = probs_;
     const int N = g.rows(), V = g.cols();
-    const real inv = real(1) / static_cast<real>(N);
+    if (counted_ == 0) return g;  // all rows ignored: probs_ is all zero
+    const real inv = real(1) / static_cast<real>(counted_);
     for (int n = 0; n < N; ++n) {
+        const int t = targets_[static_cast<size_t>(n)];
+        if (t == kIgnore) continue;
         real* row = g.data() + static_cast<size_t>(n) * V;
-        row[targets_[static_cast<size_t>(n)]] -= real(1);
+        row[t] -= real(1);
         for (int v = 0; v < V; ++v) row[v] *= inv;
     }
     return g;

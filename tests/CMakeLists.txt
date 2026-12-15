@@ -77,6 +77,35 @@ add_test(NAME lm_generate_gpt
   COMMAND lm_generate --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt --tokens 50 --top-k 5)
 set_tests_properties(lm_generate_gpt PROPERTIES DEPENDS gpt_sample_text)
 
+# M6 phase 1: chat fine-tuning. Two synthetic tasks, a tiny GPT trained on
+# the answer tokens only must answer most unseen validation requests exactly.
+add_test(NAME chat_tasks_generate
+  COMMAND chat_tasks --out ${CMAKE_CURRENT_BINARY_DIR}/ctasks --tasks upper,reverse
+          --train 3000 --val 100 --test 100 --min-len 3 --max-len 5 --seed 1)
+add_test(NAME gpt_chat_sft
+  COMMAND gpt_train --chat ${CMAKE_CURRENT_BINARY_DIR}/ctasks_train.jsonl
+          --chat-val ${CMAKE_CURRENT_BINARY_DIR}/ctasks_val.jsonl
+          --block 24 --layers 2 --heads 2 --embd 64 --batch 32 --steps 2000
+          --lr 0.003 --warmup 50 --eval-every 500 --eval-batches 2 --eval-answers 100
+          --target-exact 0.9 --seed 1
+          --save ${CMAKE_CURRENT_BINARY_DIR}/chat.ckpt
+          --log ${CMAKE_CURRENT_BINARY_DIR}/chat.csv)
+set_tests_properties(gpt_chat_sft PROPERTIES DEPENDS chat_tasks_generate)
+add_test(NAME lm_chat_eval
+  COMMAND lm_chat --ckpt ${CMAKE_CURRENT_BINARY_DIR}/chat.ckpt
+          --eval ${CMAKE_CURRENT_BINARY_DIR}/ctasks_test.jsonl --show 3)
+add_test(NAME lm_chat_ask
+  COMMAND lm_chat --ckpt ${CMAKE_CURRENT_BINARY_DIR}/chat.ckpt --ask "upper: abc")
+set_tests_properties(lm_chat_eval lm_chat_ask PROPERTIES DEPENDS gpt_chat_sft)
+# Fine-tuning a plain-text checkpoint: the chat tokens are added to its vocabulary.
+add_test(NAME gpt_chat_init_from
+  COMMAND gpt_train --init-from ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt
+          --chat ${CMAKE_CURRENT_BINARY_DIR}/ctasks_train.jsonl --batch 8 --steps 20
+          --eval-every 10 --eval-batches 2 --eval-answers 10 --seed 1
+          --save ${CMAKE_CURRENT_BINARY_DIR}/chat_init.ckpt
+          --log ${CMAKE_CURRENT_BINARY_DIR}/chat_init.csv)
+set_tests_properties(gpt_chat_init_from PROPERTIES DEPENDS "gpt_sample_text;chat_tasks_generate")
+
 # Performance smoke test (the full benchmark is run separately in CI)
 add_test(NAME bench_quick COMMAND nn_bench --quick --json ${CMAKE_CURRENT_BINARY_DIR}/bench.json)
 

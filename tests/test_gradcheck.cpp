@@ -83,6 +83,30 @@ static void TestLosses(Rng& rng) {
         }
     }
     {
+        // Ignored rows (chat loss mask): the loss averages the other rows only,
+        // and equals the plain loss on those rows alone.
+        Tensor logits = RandomTensor({5, 7}, rng, 2);
+        const int I = SoftmaxCrossEntropy::kIgnore;
+        std::vector<int> t = {I, 3, I, 2, 6};
+        SoftmaxCrossEntropy ce;
+        const double masked = ce.forward(logits, t);
+        CHECK(ce.counted() == 3);
+        Tensor g = ce.backward();
+        test::check_grad("SoftmaxCrossEntropy ignore", logits, g,
+                         [&]() { return static_cast<double>(ce.forward(logits, t)); });
+        for (int c = 0; c < 7; ++c) CHECK(g.at(0, c) == 0.0 && g.at(2, c) == 0.0);
+        Tensor kept({3, 7});
+        const int rows[3] = {1, 3, 4};
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 7; ++c) kept.at(r, c) = logits.at(rows[r], c);
+        SoftmaxCrossEntropy plain;
+        CHECK_NEAR(masked, static_cast<double>(plain.forward(kept, {3, 2, 6})), 1e-12);
+        // All rows ignored: zero loss and zero gradient, no division by zero.
+        CHECK(ce.forward(logits, {I, I, I, I, I}) == 0.0);
+        Tensor z = ce.backward();
+        for (size_t i = 0; i < z.size(); ++i) CHECK(z[i] == 0.0);
+    }
+    {
         // End to end: MLP + cross-entropy, gradient w.r.t. all parameters
         auto mlp = make_mlp({3, 8, 4}, "relu", "none", rng);
         Tensor x = RandomTensor({6, 3}, rng);

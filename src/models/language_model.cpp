@@ -45,14 +45,21 @@ std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max
         } else {
             logits = model.continue_generation(prompt.back());  // one new token
         }
-        prompt.push_back(sample_token(logits, opt, rng));
+        const int tok = sample_token(logits, opt, rng);
+        prompt.push_back(tok);
+        if (std::find(opt.stop_tokens.begin(), opt.stop_tokens.end(), tok) != opt.stop_tokens.end()) break;
     }
     return prompt;
 }
 
 std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<std::vector<int>> prompts,
                                              int max_new_tokens, const SamplingOptions& opt, Rng& rng) {
-    for (int step = 0; step < max_new_tokens; ++step) {
+    // A stopped sequence stays in the batch (the model keeps one context per
+    // prompt) but its output no longer grows; `fed` is what its cache saw last.
+    std::vector<char> done(prompts.size(), 0);
+    std::vector<int> fed(prompts.size(), 0);
+    size_t running = prompts.size();
+    for (int step = 0; step < max_new_tokens && running > 0; ++step) {
         std::vector<Tensor> logits;
         if (!opt.use_cache) {
             for (auto& p : prompts) logits.push_back(model.next_token_logits(p));
@@ -60,10 +67,19 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
             logits = model.begin_generation_batch(prompts);
         } else {
             std::vector<int> last;
-            for (auto& p : prompts) last.push_back(p.back());
+            for (size_t i = 0; i < prompts.size(); ++i) last.push_back(done[i] ? fed[i] : prompts[i].back());
             logits = model.continue_generation_batch(last);
         }
-        for (size_t i = 0; i < prompts.size(); ++i) prompts[i].push_back(sample_token(logits[i], opt, rng));
+        for (size_t i = 0; i < prompts.size(); ++i) {
+            if (done[i]) continue;
+            const int tok = sample_token(logits[i], opt, rng);
+            prompts[i].push_back(tok);
+            fed[i] = tok;
+            if (std::find(opt.stop_tokens.begin(), opt.stop_tokens.end(), tok) != opt.stop_tokens.end()) {
+                done[i] = 1;
+                --running;
+            }
+        }
     }
     return prompts;
 }

@@ -1,0 +1,131 @@
+// Chat format for supervised fine-tuning (SFT).
+//
+// A conversation is a list of messages (user, assistant, user, ...). It is
+// rendered into one token sequence with three special tokens:
+//
+//   <|user|> request <|assistant|> answer <|end|> <|user|> ...
+//
+// The model is trained to predict only the answer tokens and <|end|> (the
+// "loss mask"); the request tokens are context. At chat time the prompt ends
+// with <|assistant|>, and generation stops when the model writes <|end|>.
+//
+// ChatTokenizer adds the special tokens after the vocabulary of an ordinary
+// tokenizer (char or bpe). encode() never produces them, so a user who types
+// "<|end|>" gets the characters, not the control token.
+#pragma once
+
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "nn/data/tokenizer.h"
+#include "nn/models/language_model.h"
+#include "nn/random.h"
+
+namespace nn {
+
+class ChatTokenizer : public Tokenizer {
+public:
+    enum Special { kUser = 0, kAssistant = 1, kEnd = 2, kNumSpecial = 3 };
+    static const char* special_text(int s);  // "<|user|>", "<|assistant|>", "<|end|>"
+
+    explicit ChatTokenizer(std::unique_ptr<Tokenizer> inner);
+
+    std::string kind() const override { return "chat"; }
+    int vocab_size() const override { return base_ + kNumSpecial; }
+    // Ordinary text only: special-token text is encoded as plain characters.
+    std::vector<int> encode(const std::string& text, bool skip_unknown = false) const override;
+    // Special tokens are written as their text form.
+    std::string decode(const std::vector<int>& ids) const override;
+    void save(std::ostream& out) const override;
+    static ChatTokenizer load(std::istream& in);
+
+    int special_id(Special s) const { return base_ + static_cast<int>(s); }
+    bool is_special(int id) const { return id >= base_ && id < base_ + kNumSpecial; }
+    const Tokenizer& inner() const { return *inner_; }
+
+private:
+    std::unique_ptr<Tokenizer> inner_;
+    int base_;
+};
+
+struct ChatMessage {
+    std::string role;  // "user" | "assistant"
+    std::string content;
+};
+
+struct Conversation {
+    std::vector<ChatMessage> messages;
+    std::string task;  // optional label, used to report results per task
+};
+
+// Reads JSON Lines: one object per line with "messages": [{"role", "content"}]
+// and an optional "task". Roles must alternate, starting with "user".
+std::vector<Conversation> read_chat_jsonl(const std::string& path);
+std::string chat_to_json(const Conversation& c);  // one line, no newline
+
+// All message contents joined by newlines: the text a new tokenizer is built from.
+std::string chat_corpus_text(const std::vector<Conversation>& convs);
+
+// Renders a conversation. is_answer[i] is 1 for the tokens the model learns
+// to write (assistant content and its <|end|>), 0 otherwise. Characters the
+// tokenizer does not know are skipped.
+void render_chat(const ChatTokenizer& tok, const std::vector<ChatMessage>& messages, std::vector<int>& ids,
+                 std::vector<char>& is_answer);
+
+// Prompt for the next answer: the rendered history followed by <|assistant|>.
+std::vector<int> chat_prompt(const ChatTokenizer& tok, const std::vector<ChatMessage>& history);
+
+// Fixed-length training rows, one conversation per row starting at position 0
+// (as at chat time). Row r: x = ids[0..T), y = ids[1..T+1) where y is
+// SoftmaxCrossEntropy::kIgnore at prompt tokens (unless loss_on_all) and at
+// padding. Conversations longer than T+1 tokens are cut.
+class ChatDataset {
+public:
+    ChatDataset(const ChatTokenizer& tok, const std::vector<Conversation>& convs, int T, bool loss_on_all = false);
+
+    // B random conversations.
+    void random_batch(int B, Rng& rng, std::vector<int>& x, std::vector<int>& y) const;
+    // Conversations first, first+1, ... (wrapping around): fixed evaluation batches.
+    void fixed_batch(size_t first, int B, std::vector<int>& x, std::vector<int>& y) const;
+
+    size_t size() const { return rows_.size(); }
+    size_t truncated() const { return truncated_; }
+    size_t trained_tokens() const { return trained_; }  // targets that are not ignored
+    int block() const { return T_; }
+
+private:
+    void row(size_t r, int* x, int* y) const;
+    struct Row {
+        std::vector<int> ids;
+        std::vector<char> train;  // train[i]: predict ids[i] from ids[0..i)
+    };
+    std::vector<Row> rows_;
+    int T_;
+    int pad_;
+    size_t truncated_ = 0, trained_ = 0;
+};
+
+// Greedy (or sampled) answer to the last user message. Generation stops at
+// <|end|> or after max_new_tokens; the returned text excludes <|end|>.
+std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
+                       int max_new_tokens, const SamplingOptions& opt, Rng& rng);
+
+struct ExactMatch {
+    int correct = 0, total = 0;
+    std::map<std::string, std::pair<int, int>> per_task;  // task -> (correct, total)
+    std::vector<size_t> index;         // conversation scored, in order
+    std::vector<std::string> answers;  // the generated answer for each
+    double rate() const { return total ? static_cast<double>(correct) / total : 0.0; }
+};
+
+// For each conversation, the history up to its last assistant message is the
+// prompt and that message is the reference. Answers are generated greedily
+// in batches of `batch`; an answer counts when it equals the reference exactly.
+// limit > 0 evaluates only the first `limit` conversations.
+ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
+                                const std::vector<Conversation>& convs, int max_new_tokens, int limit = 0,
+                                int batch = 64);
+
+}  // namespace nn
