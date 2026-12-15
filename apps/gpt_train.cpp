@@ -61,8 +61,9 @@ void PrintUsage() {
         "  --tie-weights        share wte with the output head\n"
         "  --dropout X          dropout on embeddings, attention, residuals [0]\n"
         "  --rope               rotary position embeddings instead of wpe\n"
-        "  --tokenizer K        char | bpe                       [char]\n"
-        "  --vocab N            target vocabulary size for bpe  [256]\n"
+        "  --tokenizer K        char | bpe | bytebpe            [char]\n"
+        "  --vocab N            target vocabulary size for bpe and bytebpe\n"
+        "                       (bytebpe: 256 bytes + merges)   [256]\n"
         "  --eval-every N       evaluate every N steps          [100]\n"
         "  --eval-batches N     batches per evaluation          [8]\n"
         "  --save FILE          best (lowest val loss) checkpoint [gpt.ckpt]\n"
@@ -170,7 +171,12 @@ int main(int argc, char** argv) {
                             tok->vocab_size());
             }
         } else {
+            const auto t_tok = std::chrono::steady_clock::now();
             tok = build_tokenizer(args.str("tokenizer", "char"), text, args.i("vocab", 256));
+            if (tok->kind() != "char")
+                std::printf("tokenizer %s trained in %.2f s (vocabulary %d)\n", tok->kind().c_str(),
+                            std::chrono::duration<double>(std::chrono::steady_clock::now() - t_tok).count(),
+                            tok->vocab_size());
             if (chat) tok.reset(new ChatTokenizer(std::move(tok)));
         }
     } catch (const std::exception& e) {

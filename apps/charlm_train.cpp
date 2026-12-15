@@ -45,8 +45,9 @@ void PrintUsage() {
         "  --sample-tokens N    characters to generate         [300]\n"
         "  --temperature X      sampling temperature           [0.8]\n"
         "  --target-val-loss X  exit code 1 if final val loss is above X\n"
-        "  --tokenizer K        char | bpe                     [char]\n"
-        "  --vocab N            target vocabulary size for bpe [256]\n"
+        "  --tokenizer K        char | bpe | bytebpe           [char]\n"
+        "  --vocab N            target vocabulary size for bpe and bytebpe\n"
+        "                       (bytebpe: 256 bytes + merges)  [256]\n"
         "  --grad-accum N       micro-batches per optimizer step [1]\n"
         "  --state FILE         save the full training state at every evaluation\n"
         "  --resume             continue from --state FILE (bit-identical)\n"
@@ -84,7 +85,12 @@ int main(int argc, char** argv) {
     }
     std::unique_ptr<Tokenizer> tok;
     try {
+        const auto t_tok = std::chrono::steady_clock::now();
         tok = build_tokenizer(args.str("tokenizer", "char"), text, args.i("vocab", 256));
+        if (tok->kind() != "char")
+            std::printf("tokenizer %s trained in %.2f s (vocabulary %d)\n", tok->kind().c_str(),
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_tok).count(),
+                        tok->vocab_size());
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
         return 2;

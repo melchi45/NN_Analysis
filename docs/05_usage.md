@@ -78,7 +78,7 @@ classic/include/nn_classic/   stage 1: the original node/link network (header-on
 include/nn/                   stage 2+: headers of the tensor library
   tensor.h random.h ops.h module.h loss.h optim.h serialize.h args.h
   layers/   linear activations sequential embedding layernorm attention transformer_block
-  data/     pattern_dataset tokenizer bpe_tokenizer text_dataset json chat
+  data/     pattern_dataset tokenizer bpe_tokenizer byte_bpe text_dataset json chat
   models/   mlp char_mlp minigpt language_model
 src/                          library implementation (optional CUDA backend: ops_cuda.cpp, device_ops.cpp, cuda_kernels.cu)
 apps/                         executables (table below)
@@ -174,9 +174,9 @@ It also accepts `--tokenizer bpe --vocab N`, `--grad-accum N` and `--state FILE`
 | `--stop-after` | (none) | stop at the first evaluation at or after this step (for time-limited sessions) |
 | `--dropout` | 0 | dropout probability for embeddings, attention weights and residual branches (section 4.15; patent note in 9.5) |
 | `--rope` | off | rotary position embeddings instead of the learned `wpe` table (section 4.16); the head size must be even |
-| `--tokenizer` / `--vocab` | char / 256 | `bpe` trains a byte-pair-encoding vocabulary of N tokens on the text (section 3.3) |
+| `--tokenizer` / `--vocab` | char / 256 | `bpe` trains a byte-pair-encoding vocabulary of N tokens on the text; `bytebpe` trains a GPT-2-style byte-level one (256 bytes + merges, so N > 256; section 3.3) |
 
-With `--tokenizer bpe` the losses are per token. The program also prints the best validation loss **per character**, which is comparable across tokenizers.
+With `--tokenizer bpe` or `bytebpe` the losses are per token, and the time to train the tokenizer is printed. The program also prints the best validation loss **per character**, which is comparable across tokenizers.
 
 The number of threads is controlled with the `OMP_NUM_THREADS` environment variable.
 
@@ -220,7 +220,7 @@ Use the same model and training options in both sessions. The state file stores 
 ./build/bin/lm_generate --ckpt gpt.ckpt --tokens 400 --no-kv-cache    # full recomputation per token
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompts "ROMEO:|JULIET:|KING:" --tokens 200   # one batch
 ```
-Characters in `--prompt` that are not in the vocabulary are skipped. The tokenizer (char or BPE) is read from the checkpoint. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window; after that the cache is rebuilt (learned positions) or slides (RoPE), and the output may differ. `--prompts` separates several prompts with `|` and generates them as one batch (section 4.17). Older checkpoints load unchanged: options added later default to off, and version-1 files are read as character checkpoints.
+Characters in `--prompt` that are not in the vocabulary are skipped (a byte-level BPE checkpoint knows every character). The tokenizer (char, BPE or byte-level BPE) is read from the checkpoint. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window; after that the cache is rebuilt (learned positions) or slides (RoPE), and the output may differ. `--prompts` separates several prompts with `|` and generates them as one batch (section 4.17). Older checkpoints load unchanged: options added later default to off, and version-1 files are read as character checkpoints.
 
 #### Attention maps
 ```bash

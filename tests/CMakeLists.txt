@@ -156,6 +156,20 @@ add_test(NAME lm_generate_batch
           --prompts "The |A neuron |Attention " --tokens 30 --top-k 5)
 set_tests_properties(lm_generate_batch PROPERTIES DEPENDS gpt_rope_dropout_bpe)
 
+# Byte-level BPE (GPT-2 pre-splitting): a tiny GPT learns, and lm_eval
+# scores it per character although tokens may end inside a character.
+add_test(NAME gpt_bytebpe
+  COMMAND gpt_train --text ${PROJECT_SOURCE_DIR}/data/sample.txt --tokenizer bytebpe --vocab 384
+          --block 32 --layers 2 --heads 2 --embd 32 --batch 8 --steps 300 --lr 0.003
+          --warmup 30 --eval-every 100 --eval-batches 4 --sample-tokens 40 --seed 1
+          --save ${CMAKE_CURRENT_BINARY_DIR}/gpt_bytebpe.ckpt
+          --log ${CMAKE_CURRENT_BINARY_DIR}/gpt_bytebpe.csv)
+add_test(NAME lm_eval_bytebpe
+  COMMAND lm_eval --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt_bytebpe.ckpt
+          --text ${PROJECT_SOURCE_DIR}/data/sample.txt --val-fraction 0.1)
+set_tests_properties(lm_eval_bytebpe PROPERTIES DEPENDS gpt_bytebpe
+  PASS_REGULAR_EXPRESSION "bits per char")
+
 # Classic adaptive-steepness network (Steepness.h, ported from VC6)
 add_test(NAME classic_steepness_iris
   COMMAND classic_train --algo steepness --data ${PROJECT_SOURCE_DIR}/data/iris.dat

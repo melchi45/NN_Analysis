@@ -73,7 +73,7 @@ void export_attention_json(MiniGPT& model, const Tokenizer& tok, const std::vect
     js << "  \"layers\": " << att.size() << ",\n  \"heads\": " << (att.empty() ? 0 : att[0].size()) << ",\n";
     js << "  \"tokens\": [";
     for (size_t i = 0; i < used.size(); ++i)
-        js << (i ? ", " : "") << "\"" << json_escape(tok.decode({used[i]})) << "\"";
+        js << (i ? ", " : "") << "\"" << json_escape(utf8_encode(utf8_decode(tok.decode({used[i]})))) << "\"";
     js << "],\n  \"attention\": [\n";
     char num[32];
     for (size_t l = 0; l < att.size(); ++l) {

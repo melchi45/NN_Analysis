@@ -5,6 +5,7 @@
 #include <ostream>
 #include <stdexcept>
 
+#include "nn/data/byte_bpe.h"
 #include "nn/data/chat.h"
 #include "nn/serialize.h"
 
@@ -101,6 +102,7 @@ BpeTokenizer BpeTokenizer::load(std::istream& in) {
 std::unique_ptr<Tokenizer> load_tokenizer(const std::string& kind, std::istream& in) {
     if (kind == "char") return std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::load(in)));
     if (kind == "bpe") return std::unique_ptr<Tokenizer>(new BpeTokenizer(BpeTokenizer::load(in)));
+    if (kind == "bytebpe") return std::unique_ptr<Tokenizer>(new ByteBpeTokenizer(ByteBpeTokenizer::load(in)));
     if (kind == "chat") return std::unique_ptr<Tokenizer>(new ChatTokenizer(ChatTokenizer::load(in)));
     throw std::runtime_error("unknown tokenizer kind: " + kind);
 }
@@ -108,7 +110,9 @@ std::unique_ptr<Tokenizer> load_tokenizer(const std::string& kind, std::istream&
 std::unique_ptr<Tokenizer> build_tokenizer(const std::string& kind, const std::string& text, int bpe_vocab) {
     if (kind == "char") return std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::build(text)));
     if (kind == "bpe") return std::unique_ptr<Tokenizer>(new BpeTokenizer(BpeTokenizer::train(text, bpe_vocab)));
-    throw std::invalid_argument("unknown tokenizer: " + kind + " (use char or bpe)");
+    if (kind == "bytebpe")
+        return std::unique_ptr<Tokenizer>(new ByteBpeTokenizer(ByteBpeTokenizer::train(text, bpe_vocab)));
+    throw std::invalid_argument("unknown tokenizer: " + kind + " (use char, bpe or bytebpe)");
 }
 
 double chars_per_token(const Tokenizer& tok, const std::string& text) {

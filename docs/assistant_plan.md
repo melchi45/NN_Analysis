@@ -30,7 +30,7 @@ Knowledge that changes or is large (documents, manuals, code bases) is better su
 | Fine-tuning: load weights from a checkpoint, train on other data | missing; `--resume` only continues the same run | 1 |
 | Interactive chat with history | missing | 1 |
 | Fast GPU training, longer context | CUDA step 2 merged; step 3 open (M2); `block_size` 64–256 in practice | 3 |
-| Byte-level BPE (any UTF-8 text, Korean included; GPT-2 vocabulary) | character-based BPE, at most 8,192 tokens (M4) | 3, 4 |
+| Byte-level BPE (any UTF-8 text, Korean included; GPT-2 vocabulary) | `bytebpe`: trained on the text, GPT-2 pre-splitting (chapter 6.17); GPT-2's own vocabulary not loadable yet | 3, 4 |
 | Perplexity / exact-match evaluation | `lm_eval` (perplexity, bits per character; chapter 6.16) and `lm_chat --eval` (exact match) | 1 |
 
 ## Phases

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "nn/data/bpe_tokenizer.h"
+#include "nn/data/byte_bpe.h"
 #include "nn/data/chat.h"
 #include "nn/data/json.h"
 #include "nn/data/text_dataset.h"
@@ -349,6 +350,109 @@ static void TestBpe(const std::string& dir) {
     CHECK(loaded->vocab_size() == a.vocab_size());
 }
 
+// Reference trainer for the byte-level BPE: recounts every pair of every
+// chunk before each merge (slow but obviously right); ties go to the
+// smallest pair, as in ByteBpeTokenizer::train.
+static std::vector<std::pair<int, int>> NaiveByteBpeMerges(const std::string& text, int vocab) {
+    std::map<std::string, long long> freq_of;
+    for (const std::string& c : gpt2_split(text)) ++freq_of[c];
+    std::vector<std::vector<int>> words;
+    std::vector<long long> freq;
+    for (const auto& kv : freq_of) {
+        std::vector<int> w;
+        for (char ch : kv.first) w.push_back(static_cast<unsigned char>(ch));
+        words.push_back(w);
+        freq.push_back(kv.second);
+    }
+    std::vector<std::pair<int, int>> merges;
+    for (int id = 256; id < vocab; ++id) {
+        std::map<std::pair<int, int>, long long> count;
+        for (size_t w = 0; w < words.size(); ++w)
+            for (size_t i = 0; i + 1 < words[w].size(); ++i) count[{words[w][i], words[w][i + 1]}] += freq[w];
+        std::pair<int, int> best{-1, -1};
+        long long bc = 0;
+        for (const auto& kv : count)  // ascending pairs: the first maximum is the smallest pair
+            if (kv.second > bc) bc = kv.second, best = kv.first;
+        if (bc < 2) break;
+        merges.push_back(best);
+        for (auto& w : words) {
+            std::vector<int> out;
+            for (size_t i = 0; i < w.size(); ++i) {
+                if (i + 1 < w.size() && w[i] == best.first && w[i + 1] == best.second) {
+                    out.push_back(id);
+                    ++i;
+                } else {
+                    out.push_back(w[i]);
+                }
+            }
+            w = out;
+        }
+    }
+    return merges;
+}
+
+static void TestByteBpe(const std::string& dir) {
+    std::printf("[byte-level bpe]\n");
+    // GPT-2 pre-splitting.
+    const std::vector<std::string> want = {"Hello", " world", "'s", " ", " 3", ".", "14", "!", "\n\n", " ok"};
+    CHECK(gpt2_split("Hello world's  3.14!\n\n ok") == want);
+    const std::string ko = "\xED\x95\x9C\xEA\xB8\x80 \xED\x85\x8C\xEC\x8A\xA4\xED\x8A\xB8";  // "한글 테스트"
+    const std::vector<std::string> want_ko = {"\xED\x95\x9C\xEA\xB8\x80", " \xED\x85\x8C\xEC\x8A\xA4\xED\x8A\xB8"};
+    CHECK(gpt2_split(ko) == want_ko);
+    CHECK(gpt2_split("a   b  ").size() == 4);  // "a", "  ", " b", "  " (trailing white space stays one chunk)
+    const std::string bad = std::string("x\xFF\xFEy ") + "\xE2\x82" + "z";  // invalid and cut UTF-8
+    std::string joined;
+    for (const std::string& c : gpt2_split(bad)) joined += c;
+    CHECK(joined == bad);
+
+    const std::string text =
+        "the cat sat on the mat. the cat ate the rat. that's the end of the tale, isn't it? "
+        "1234 5678 1234. " + ko + " " + ko + " " + ko + " the end.\n\nThe END!!";
+    ByteBpeTokenizer a = ByteBpeTokenizer::train(text, 320), b = ByteBpeTokenizer::train(text, 320);
+    std::vector<int> ids = a.encode(text);
+    CHECK(a.decode(ids) == text);
+    CHECK(ids == b.encode(text));  // deterministic
+    CHECK(a.vocab_size() <= 320 && a.num_merges() > 0);
+    CHECK(ids.size() < text.size());  // shorter than the bytes
+    std::printf("  %zu bytes -> %zu tokens, vocabulary %d (%d merges)\n", text.size(), ids.size(), a.vocab_size(),
+                a.num_merges());
+
+    // Incremental training = recounting every pair at every step.
+    const std::vector<std::pair<int, int>> ref = NaiveByteBpeMerges(text, 320);
+    bool same = static_cast<int>(ref.size()) == a.num_merges();
+    for (int k = 0; same && k < a.num_merges(); ++k) same = a.merge(k) == ref[static_cast<size_t>(k)];
+    CHECK(same);
+
+    // Merges never cross a chunk: encoding the chunks one by one is the same.
+    std::vector<int> by_chunk;
+    for (const std::string& c : gpt2_split(text)) {
+        const std::vector<int> part = a.encode(c);
+        by_chunk.insert(by_chunk.end(), part.begin(), part.end());
+    }
+    CHECK(by_chunk == ids);
+
+    // Any text round-trips, also characters never seen in training and bad bytes.
+    for (const std::string& s : {std::string("\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E and \xF0\x9F\x98\x80"), bad,
+                                 std::string(""), std::string("   ")}) {
+        CHECK(a.decode(a.encode(s)) == s);
+    }
+    // Characters per token add up even when a token ends inside a character.
+    size_t chars = 0;
+    for (int id : ids) chars += utf8_char_starts(a.decode({id}));
+    CHECK(chars == utf8_decode(text).size());
+
+    // Checkpoint round trip.
+    Rng rng(4);
+    MiniGPT model(SmallGPT(a.vocab_size(), 8, 1, 0), rng);
+    const std::string path = dir + "/test_bytebpe.ckpt";
+    save_language_model(path, model, a);
+    std::unique_ptr<Tokenizer> tok;
+    std::unique_ptr<LanguageModel> loaded = load_language_model(path, tok);
+    CHECK(tok->kind() == "bytebpe");
+    CHECK(tok->encode(text) == ids);
+    CHECK(loaded->vocab_size() == a.vocab_size());
+}
+
 // Checkpoints written before the tokenizer kind existed (version 1) still load.
 static void TestCheckpointV1(const std::string& dir) {
     std::printf("[checkpoint version 1]\n");
@@ -672,6 +776,7 @@ int main(int argc, char** argv) {
     TestRopeSlidingCache();
     TestBatchGeneration();
     TestBpe(dir);
+    TestByteBpe(dir);
     TestCheckpointV1(dir);
     return test::finish("test_lm");
 }

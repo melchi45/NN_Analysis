@@ -307,7 +307,7 @@ Sampling draws the sequences in order 0..N-1 from one RNG. With greedy decoding 
 
 | Aspect | Mini GPT (this repository) | Real GPT-2/3-class LLMs |
 |---|---|---|
-| Tokenizer | characters, or BPE trained on the text (`--tokenizer bpe`, V of a few hundred) | byte-level BPE (V≈50k–200k) |
+| Tokenizer | characters, or BPE trained on the text: on characters (`--tokenizer bpe`) or GPT-2-style on bytes (`--tokenizer bytebpe`), V of a few hundred to a few thousand | byte-level BPE (V≈50k–200k) |
 | Size | 10⁵–10⁶ parameters | 10⁸–10¹² parameters |
 | Data | KB to MB | hundreds of billions to trillions of tokens |
 | Compute | CPU, OpenMP | thousands of GPUs/TPUs, mixed precision (bf16) |
