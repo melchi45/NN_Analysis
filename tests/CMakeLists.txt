@@ -77,6 +77,18 @@ add_test(NAME lm_generate_gpt
   COMMAND lm_generate --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt --tokens 50 --top-k 5)
 set_tests_properties(lm_generate_gpt PROPERTIES DEPENDS gpt_sample_text)
 
+# lm_eval: exact held-out loss of both checkpoints on the training split.
+add_test(NAME lm_eval_gpt
+  COMMAND lm_eval --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt
+          --text ${PROJECT_SOURCE_DIR}/data/sample.txt --val-fraction 0.1 --stride 16)
+set_tests_properties(lm_eval_gpt PROPERTIES DEPENDS gpt_sample_text
+  PASS_REGULAR_EXPRESSION "bits per char")
+add_test(NAME lm_eval_charlm
+  COMMAND lm_eval --ckpt ${CMAKE_CURRENT_BINARY_DIR}/charlm.ckpt
+          --text ${PROJECT_SOURCE_DIR}/data/sample.txt --val-fraction 0.1)
+set_tests_properties(lm_eval_charlm PROPERTIES DEPENDS charlm_sample_text
+  PASS_REGULAR_EXPRESSION "bits per char")
+
 # M6 phase 1: chat fine-tuning. Two synthetic tasks, a tiny GPT trained on
 # the answer tokens only must answer most unseen validation requests exactly.
 add_test(NAME chat_tasks_generate

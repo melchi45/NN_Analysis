@@ -18,6 +18,7 @@
 #include "nn/data/tokenizer.h"
 #include "nn/loss.h"
 #include "nn/models/char_mlp.h"
+#include "nn/models/evaluate.h"
 #include "nn/models/language_model.h"
 #include "nn/models/attention_export.h"
 #include "nn/models/minigpt.h"
@@ -574,8 +575,87 @@ static void TestStopAndVocab() {
     }
 }
 
+// -ln softmax(logits)[target] for the reference sums of TestEvaluate.
+static double RefNll(const Tensor& logits, int target) {
+    const int V = static_cast<int>(logits.size());
+    double mx = logits[0];
+    for (int v = 1; v < V; ++v) mx = std::max(mx, static_cast<double>(logits[static_cast<size_t>(v)]));
+    double s = 0;
+    for (int v = 0; v < V; ++v) s += std::exp(static_cast<double>(logits[static_cast<size_t>(v)]) - mx);
+    return mx + std::log(s) - static_cast<double>(logits[static_cast<size_t>(target)]);
+}
+
+// lm_eval: scoring every token in batched windows equals predicting each
+// token on its own from next_token_logits(prefix), for GPT (stride 1: every
+// token sees min(t, T) previous tokens) and the char MLP (left padding).
+static void TestEvaluate() {
+    std::printf("[evaluate_tokens]\n");
+    const CharTokenizer tok = CharTokenizer::build("abcdefghijklm");  // V = 13
+    Rng rd(5);
+    std::vector<int> tokens(41);
+    for (int& t : tokens) t = rd.randint(13);
+
+    auto reference = [&](LanguageModel& m) {
+        double nats = 0;
+        for (size_t t = 1; t < tokens.size(); ++t) {
+            std::vector<int> prefix(tokens.begin(), tokens.begin() + static_cast<std::ptrdiff_t>(t));
+            nats += RefNll(m.next_token_logits(prefix), tokens[t]);
+        }
+        return nats;
+    };
+
+    Rng rg(7);
+    MiniGPT gpt(SmallGPT(13, 8, 0, 100), rg);  // dropout: evaluate_tokens must switch it off
+    gpt.set_training(false);
+    const double ref_gpt = reference(gpt);
+    gpt.set_training(true);
+    EvalOptions o1;
+    o1.stride = 1;
+    o1.batch = 5;
+    const EvalResult g1 = evaluate_tokens(gpt, tok, tokens, o1);
+    std::printf("  gpt stride 1: %.6f nats vs reference %.6f\n", g1.nats, ref_gpt);
+    CHECK(g1.tokens == tokens.size() - 1);
+    CHECK(g1.characters == g1.tokens);  // one character per token
+    CHECK_NEAR(g1.nats, ref_gpt, 1e-4 * ref_gpt);
+    CHECK(gpt.training());  // mode restored
+
+    // Every stride scores every token once; non-overlapping windows give
+    // the early tokens of each window less context, so a higher loss.
+    for (int stride : {0, 3, 7, 8}) {
+        EvalOptions o;
+        o.stride = stride;
+        o.batch = 2;
+        const EvalResult g = evaluate_tokens(gpt, tok, tokens, o);
+        CHECK(g.tokens == tokens.size() - 1);
+        CHECK(g.nats > 0);
+    }
+    // Shorter than the context: one window, the same as stride 1.
+    const std::vector<int> few(tokens.begin(), tokens.begin() + 6);
+    EvalOptions o2;
+    o2.stride = 1;
+    CHECK_NEAR(evaluate_tokens(gpt, tok, few).nats, evaluate_tokens(gpt, tok, few, o2).nats, 1e-5);
+
+    CharMLPConfig mc;
+    mc.vocab_size = 13;
+    mc.context = 4;
+    mc.embd = 6;
+    mc.hidden = 20;
+    Rng rm(9);
+    CharMLP mlp(mc, rm);
+    const double ref_mlp = reference(mlp);
+    EvalOptions o3;
+    o3.batch = 1;  // 16 rows per pass: several passes over 40 targets
+    const EvalResult m = evaluate_tokens(mlp, tok, tokens, o3);
+    std::printf("  char mlp: %.6f nats vs reference %.6f\n", m.nats, ref_mlp);
+    CHECK(m.tokens == tokens.size() - 1);
+    CHECK_NEAR(m.nats, ref_mlp, 1e-4 * ref_mlp);
+    CHECK_NEAR(m.perplexity(), std::exp(m.nats / 40.0), 1e-9 * m.perplexity());
+    CHECK_NEAR(m.bits_per_char(), m.nats / 40.0 / std::log(2.0), 1e-12);
+}
+
 int main(int argc, char** argv) {
     const std::string dir = argc > 1 ? argv[1] : ".";
+    TestEvaluate();
     TestJson();
     TestChatTokenizer(dir);
     TestChatData(dir);

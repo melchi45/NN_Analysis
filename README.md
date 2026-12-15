@@ -121,12 +121,12 @@ Done:
 - [x] Benchmark history: `benchmark.yml` records the `nn_bench` throughput of every push to master with github-action-benchmark on the `gh-pages` branch (shared runner by default; see below for a dedicated runner)
 - [x] Chapter 2.2.1: why one matrix product equals the neurons of chapter 1, with a static and an animated SVG figure (`tools/make_neuron_matrix_svg.py`) and the Mermaid flow in [chapter 8.25](docs/08_diagrams.md)
 - [x] Chat fine-tuning (SFT), [ROADMAP.md](ROADMAP.md) M6 step 1: chat special tokens, JSON Lines conversations, loss on the answer tokens only (`gpt_train --chat`, `--init-from`), generation that stops at `<|end|>`, `lm_chat` and synthetic instruction tasks (`chat_tasks`); theory in [section 4.19](docs/04_transformer_gpt.md), results in [chapter 6.15](docs/06_results.md)
+- [x] `lm_eval`: exact loss, perplexity and bits per character of a checkpoint on a held-out text, with `--val-fraction` for the training split and `--stride` for longer context ([chapter 5.4](docs/05_usage.md), results in [chapter 6.16](docs/06_results.md))
 
 Next (models and training):
 - [ ] GPT-2-style byte-level BPE with pre-splitting into words; faster BPE training for large vocabularies (pair counting is O(V²) per merge today)
 - [ ] Batched *prefill*: prompts of a batch are still prefilled one by one; only the per-token steps are batched
 - [ ] Nucleus (top-p) sampling
-- [ ] `lm_eval`: perplexity / bits per character of a checkpoint on a held-out text file
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)
 
 Next (performance):

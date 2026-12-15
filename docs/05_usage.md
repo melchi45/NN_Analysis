@@ -100,6 +100,7 @@ Every program prints its options with `--help`. They assume they are run from th
 | `charlm_train` | 4 | train the character MLP language model and print a sample |
 | `gpt_train` | 5 | train the mini GPT and print a sample |
 | `lm_generate` | 4·5 | generate text from a saved checkpoint (char_mlp/gpt) |
+| `lm_eval` | 4·5 | exact loss, perplexity and bits per character of a checkpoint on a text |
 | `chat_tasks` | M6 | write synthetic instruction tasks as JSON Lines conversations |
 | `lm_chat` | M6 | chat with a fine-tuned checkpoint, or score it by exact match |
 | `nn_bench` | 5 | measure matrix-product GFLOP/s and GPT training speed, write JSON |
@@ -227,6 +228,19 @@ Characters in `--prompt` that are not in the vocabulary are skipped. The tokeniz
 python tools/plot_attention.py att.json att.png --layers 0,3   # needs matplotlib
 ```
 `--attention-out` runs the prompt once through a GPT checkpoint in evaluation mode and writes the attention weights of every layer and head as JSON: `{"model", "layers", "heads", "tokens": [...], "attention": [layer][head][t][s]}`. Row `t` is the query position and sums to 1; entries with `s > t` are 0 because of the causal mask. Prompts longer than the context keep their last `block_size` tokens. `tools/plot_attention.py` draws one heatmap per (layer, head); Python is only needed for the plot, not for the C++ project. An example is in chapter 6.10.
+
+### lm_eval
+```bash
+./build/bin/lm_eval --ckpt gpt.ckpt --text data/heldout.txt                          # the whole file
+./build/bin/lm_eval --ckpt gpt.ckpt --text data/tinyshakespeare.txt --val-fraction 0.1   # the training split
+./build/bin/lm_eval --ckpt gpt.ckpt --text data/tinyshakespeare.txt --val-fraction 0.1 --stride 64
+```
+`lm_eval` predicts every token of the text after the first exactly once and prints the average loss in nats per token, the perplexity e^loss, bits per token and **bits per character** (the total loss in bits divided by the characters of the scored tokens). Bits per character does not depend on the tokenizer, so it compares a character checkpoint with a BPE one. The training programs only estimate the validation loss from 8 fixed random batches; chapter 6.16 compares the two.
+
+- `--val-fraction F` scores only the last F of the tokens: the same validation split that `gpt_train` and `charlm_train` hold out on that file (they use 0.1).
+- GPT checkpoints are scored in windows of the context length. By default the windows do not overlap, so the first token of each window has no context. `--stride S` moves the window by S tokens and scores only the tokens no earlier window scored, so every token gets at least context − S tokens of context, at about context/S times the cost.
+- Character MLP checkpoints score each token from the n tokens before it, padded on the left as in generation.
+- Characters that the checkpoint's tokenizer does not know are skipped, with a warning that says how many.
 
 ### lm_chat
 ```bash

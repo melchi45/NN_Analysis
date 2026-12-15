@@ -478,6 +478,36 @@ Run 3 repeats run 2 with the same files, model, seed and schedule, but trains ev
 5. **The mask makes the answers learn faster at the start.** At step 500 the masked run is three times lower (0.52 vs. 1.57), and at step 1,000 two times. Without the mask, most of each gradient comes from predicting the requests: random letter strings that carry no information to learn, plus the instruction words, which are learned quickly.
 6. **After enough steps the difference disappears on this task.** From step 2,000 on the curves cross several times, and at step 10,000 they end within 0.0002 of each other. One versus three test errors out of 1,200 is not a significant difference. The requests here are short and random, so predicting them costs little capacity once the answers are learned. The mask matters more when prompts are long and predictable (documents, conversation history), because then they dominate the gradient for the whole run; it also keeps the model from learning to write requests in place of answers.
 
+## 6.16 Exact held-out loss with `lm_eval`
+
+`lm_eval` (section 5.4) scores every token of the validation split once. The training programs report an estimate instead: the mean over 8 fixed random batches, and the saved checkpoint is the one with the lowest estimate. On the checkpoints of chapter 6.12 the two differ by up to 0.06 nats.
+
+Setup: Windows 11, MSVC 19.44, CPU build with OpenMP (20 threads). Checkpoints: the CPU runs of chapter 6.12 (settings of 6.3, 6.4 and run A of 6.9), validation split `--val-fraction 0.1`, windows without overlap.
+
+| Checkpoint | Saved at step | Training estimate | `lm_eval` exact | Perplexity | Bits per char | Tokens scored |
+|---|---|---|---|---|---|---|
+| char MLP, sample text (6.3) | 1,250 | 1.8984 | **1.9587** | 7.09 | 2.826 | 928 |
+| GPT 210k, sample text (6.4) | 900 | 1.9266 | **1.9104** | 6.76 | 2.756 | 928 |
+| GPT 826k, tiny-shakespeare (6.9 run A) | 2,000 | 1.7704 | **1.8037** | 6.07 | 2.602 | 111,538 |
+
+(loss in nats per character; all three use the character tokenizer, so bits per character = bits per token)
+
+Longer context for every token (tiny-shakespeare checkpoint, context 128):
+
+| `--stride` | Context per scored token | Loss | Bits per char | Time |
+|---|---|---|---|---|
+| 128 (default) | 0–127 | 1.8037 | 2.602 | 10.0 s |
+| 64 | 64–127 (first window: 0–127) | **1.7851** | 2.575 | 15.7 s |
+| 32 | 96–127 | 1.7863 | 2.577 | 31.3 s |
+| 16 | 112–127 | 1.7889 | 2.581 | 66.1 s |
+
+Observations:
+
+1. **The training estimate is good for watching a run, not for comparing checkpoints.** It covers 8 batches of windows, a few percent of the tiny-shakespeare split. The best-checkpoint rule then picks the lowest of these noisy values, which favours an estimate that came out low. On the 928-token split of the sample text the estimate is off by 0.06 in one direction for the char MLP and 0.02 in the other for the GPT.
+2. **Context up to about 64 characters helps; more does not.** Giving every Shakespeare token at least 64 characters of context lowers the loss by 0.019 nats (1 %). Strides 32 and 16 give still longer contexts but do not lower it further (+0.001 and +0.004).
+3. **The overfitted sample GPT gets worse with full context.** With `--stride 1` (63 tokens of context for nearly every token) it scores 1.9741 instead of 1.9104. The model is overfitted (6.4); this was not examined further.
+4. `lm_eval` scores the tiny-shakespeare split at about 11,000 tokens per second with the default stride on the CPU, and at about 45,000 (2.5 s) with the CUDA build on the RTX 2000 Ada of 6.11, with the same loss to the printed four digits. The cost grows with context/stride, because every window is a full forward pass.
+
 ---
 
 ### Sources
