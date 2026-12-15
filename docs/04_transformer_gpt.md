@@ -337,7 +337,7 @@ A model trained on plain text continues whatever it is given. To make it *answer
 
 $$L = \frac{1}{|A|}\sum_{n\in A} -\log p_n(y_n), \qquad \frac{\partial L}{\partial z_{n,v}} = \begin{cases}\dfrac{p_{n,v} - [v = y_n]}{|A|} & n \in A\\[4pt] 0 & n \notin A\end{cases}$$
 
-where A is the set of answer positions. The request still shapes the gradient: it is the context every answer position attends to; it is just never a target itself. Without the mask (`--loss-on all`) the model also spends capacity on predicting the requests, which are random strings in the test tasks and cannot be predicted. With no ignored rows, |A| = N and the loss is exactly the one of section 3.1, so text training is unchanged.
+where A is the set of answer positions. The request still shapes the gradient: it is the context every answer position attends to; it is just never a target itself. Without the mask (`--loss-on all`) most of the gradient comes from predicting the requests, so the answers are learned more slowly at the start; on the short synthetic tasks of chapter 6.15 both settings end at the same accuracy. With no ignored rows, |A| = N and the loss is exactly the one of section 3.1, so text training is unchanged.
 
 **Stopping.** Training includes `<|end|>` as the last answer target, so the model learns where an answer ends. At chat time the prompt is the rendered history followed by `<|assistant|>`, and generation stops when `<|end|>` is sampled (`SamplingOptions::stop_tokens`). In a batch, a sequence that has stopped is no longer sampled while the others continue.
 
