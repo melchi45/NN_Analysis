@@ -675,6 +675,41 @@ What this means for M6 step 3: SFT of GPT-2 on the chat tasks (`--init-from` add
 
 Reproduce: `gpt_train --init-from gpt2.ckpt --text data/tinyshakespeare.txt --block 256 --batch 4 --steps 300 --warmup 20 --lr 3e-5 --eval-every 50 --eval-batches 16` (CUDA build), then `lm_eval --ckpt gpt.ckpt --text <last 100,000 characters>`.
 
+
+## 6.22 Chat fine-tuning (SFT) of GPT-2 small on the synthetic tasks
+
+On the six tasks of 6.15, GPT-2 small (124 M) answers **79.5 %** of the test requests exactly after 2,000 steps, against **99.9 %** for the 0.81 M character model of run 2. It learns the tasks that work on whole tokens (count, second, add) but stays near 50 % on reverse and sort, which work on single letters that GPT-2's tokens hide. A pre-trained model is not better at everything: the tokenizer decides which tasks are easy.
+
+Setup: the files of run 2 (`chat_tasks --out tasks --train 40000 --val 600 --test 1200`, seed 1), the checkpoint of 6.18, CUDA build on the machine of 6.21. `gpt_train --init-from gpt2.ckpt --chat tasks_train.jsonl --chat-val tasks_val.jsonl --block 32 --batch 64 --steps 2000 --warmup 100` adds the three chat tokens to GPT-2's vocabulary (50,260 tokens, 4.19) and trains on the answer tokens only. No request was cut at 33 tokens; GPT-2's tokens cover 1.89 characters each on these files. Test: `lm_chat --eval tasks_test.jsonl` with the best checkpoint by validation loss.
+
+| Run | Learning rate | Val loss at 250 / 1,000 / 2,000 | add | count | reverse | second | sort | upper | **Test (1,200)** |
+|---|---|---|---|---|---|---|---|---|---|
+| GPT-2 A | 1·10⁻⁴ | 1.339 / 0.753 / 0.584 | 0.520 | 0.990 | 0.530 | 0.960 | 0.495 | 0.875 | **0.728** |
+| GPT-2 B | 3·10⁻⁴ | 1.297 / 0.757 / 0.554 (best 0.538 at 1,750) | 0.935 | 0.975 | 0.545 | 0.970 | 0.515 | 0.830 | **0.795** |
+| run 2 of 6.15 (0.81 M, characters, 10,000 steps) | 1·10⁻³ | | 1.000 | 0.995 | 1.000 | 1.000 | 1.000 | 1.000 | **0.999** |
+
+GPT-2 trained at about 1,600 tokens/s (2,048 tokens per step), 46–48 minutes per run; 4.0 GB host memory, +6.3 GB on the GPU. The validation losses are per GPT-2 token and per character for run 2, so only the exact-match columns compare across models.
+
+**How GPT-2 sees the requests** (its own tokens, `|` between them):
+
+| Text | GPT-2 tokens |
+|---|---|
+| `reverse: dyfvbk` → `kbvfyd` | `reverse` `:` ` dy` `f` `v` `b` `k` → `kb` `v` `f` `yd` |
+| `sort: reykt` → `ekrty` | `sort` `:` ` re` `y` `kt` → `ek` `r` `ty` |
+| `upper: dalfghux` → `DALFGHUX` | `upper` `:` ` d` `alf` `gh` `ux` → `D` `AL` `F` `GH` `UX` |
+| `add: 37 26` → `63` | `add` `:` ` 37` ` 26` → `63` |
+
+Observations:
+
+1. **The tokenizer decides the difficulty.** For reverse and sort the answer is cut into different pieces than the request (` dy` | `f` … → `kb` | … | `yd`), so the model must know the letters inside every token and spell a new split. The character model sees one letter per token, and for it reversing is copying positions. count and second leave tokens whole or need one decision per answer, and GPT-2 learns them at once (97–99 %).
+2. **It is not under-training.** Three times the learning rate raised add from 52 % to 94 % but left reverse (53 → 55 %) and sort (50 → 52 %) where they were, while the gap between training loss (0.12) and validation loss (0.55) widened: the model starts to memorize the training requests instead.
+3. **Every new chat token starts far off.** The step-0 loss is 20.4 nats, almost twice ln V = 10.8: the rows of `<|end|>` and the role tokens are small random vectors, and the tied head gives `<|end|>` a very low probability. In a trial run with 20 warmup steps it fell to 2.3 within 50 steps.
+4. **What it learns does not transfer to real text.** Model A on requests outside the training distribution: `upper: hello` → `MYO`, `reverse: hello` → `yoh`, `add: 12 30` → `46`, `What is the capital of France?` → `PR`. The training requests are random letter strings; real words are single GPT-2 tokens the model never saw in this format. Some test answers contain `<|assistant|>` (`reverse: gro` → `<|assistant|>oro`, `sort: jehviv` → `e<|assistant|>ehivvz`), a role token it should never produce.
+
+For the assistant plan this means: GPT-2 SFT needs natural-language requests and answers, which is what its pre-training knows. Letter-level synthetic tasks measure the tokenizer more than the model. The next SFT data (M6 step 3) should come from the target domain, as `docs/assistant_plan.md` asks.
+
+Reproduce: the commands above, then `lm_chat --ckpt gpt.ckpt --eval tasks_test.jsonl` (CUDA build, about 1 minute for the 1,200 test requests).
+
 ---
 
 ### Sources
