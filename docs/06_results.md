@@ -629,6 +629,52 @@ The 20 generated tokens of every prompt are identical before and after (`--token
 
 Reproduce: `nn_bench` (lines `prefill 8 prompts`) and the `lm_generate` command above with the GPT-2 checkpoint of 6.18.
 
+
+## 6.21 Fine-tuning GPT-2 small in the engine
+
+GPT-2 small (124 M) trains in this engine on one 16 GB laptop GPU: 300 steps of continued pre-training on tiny-shakespeare (307,200 tokens, 12.5 minutes) lower the exact held-out loss from 1.870 to **1.538 bits per character**. Run D of 6.17, trained from scratch, reached 2.281. This is a feasibility check for ROADMAP M6 step 3, not a tuned run.
+
+Setup: Windows 11, MSVC 19.44, NVIDIA RTX 2000 Ada (16 GB, of which other programs used 8.3–8.6 GB before each run), CPU with 20 threads. The model is the checkpoint of 6.18 (`gpt2_import`). `gpt_train --init-from gpt2.ckpt --text data/tinyshakespeare.txt` with `--block N`, which with `--init-from` sets only the training window: the model keeps its 1,024 positions. AdamW (β₂ 0.95, weight decay 0.1), gradient clipping 1.0. Peak host memory is the process working set; GPU memory is the rise of `nvidia-smi`'s used memory during the run.
+
+**Speed and memory** (a few steps each):
+
+| Build | Batch × window | Tokens per step | Tokens/s | Host memory | GPU memory |
+|---|---|---|---|---|---|
+| CPU | 4 × 256 | 1,024 | 36 | 3.7 GB | – |
+| CUDA | 4 × 256 | 1,024 | 618 | 3.6 GB | +2.8 GB |
+| CUDA | 8 × 512 | 4,096 | 466 | 6.1 GB | +5.7 GB |
+| CUDA | 2 × 1,024 | 2,048 | 191 | 4.9 GB | +3.8 GB |
+
+The CPU and CUDA runs of 4 × 256 print the same losses to 4 decimals over 5 steps (train 4.4543 → 3.8435, val 4.2186 → 3.7339).
+
+**A short fine-tune** (CUDA, 4 × 256, 300 steps, learning rate 3·10⁻⁵ with 20 warmup steps and cosine decay; loss in nats per token on 16 random batches of each split):
+
+| Step | 0 | 50 | 100 | 150 | 200 | 250 | 300 |
+|---|---|---|---|---|---|---|---|
+| train | 4.409 | 3.613 | 3.498 | 3.447 | 3.409 | 3.388 | 3.382 |
+| val | 4.303 | 3.542 | 3.481 | 3.452 | 3.442 | 3.431 | 3.426 |
+
+Exact loss on the last 100,000 characters (validation part, `lm_eval`, windows of 1,024 without overlap, as in 6.18):
+
+| Model | Loss (nats/token) | Perplexity | Bits per character |
+|---|---|---|---|
+| GPT-2 small, zero-shot (6.18) | 4.010 | 55.1 | 1.870 |
+| **GPT-2 small, 300 steps on tiny-shakespeare** | **3.298** | **27.1** | **1.538** |
+| run D of 6.17 (0.92 M, from scratch, 2,000 steps; its own tokens, `--stride 64`) | – | – | 2.281 |
+
+Sample (`--prompt ROMEO: --temperature 0.8 --top-p 0.9`): `CLIFFORD:` / `I'll do so, sir;` / `DUKE VINCENTIO:` / `Sir, do you mind me, and I will go, sir?` / `ROMEO:` / `I'll be in my chamber.` The model writes the play format: speaker names in capitals, then short lines.
+
+Observations:
+
+1. **Full fine-tuning fits.** Weights, gradients and two AdamW moments are 4 × 124 M floats ≈ 2 GB; with a training window of 256 the whole run needs 3.6 GB of host memory and 2.8 GB on the GPU.
+2. **The loss falls quickly.** Most of the gain comes in the first 50 steps (val 4.30 → 3.54): the model already knows English and only has to learn the style and the format of the text.
+3. **Longer windows are slower per token.** 618 tokens/s at 256 positions, 466 at 512, 191 at 1,024. The matrix products run on the GPU, but attention (O(T²) per sequence), the softmax over 50,257 tokens and AdamW still run on the CPU, and the activations cross the bus every step. This is the work of M2 (CUDA step 3).
+4. **`lm_eval` in the CUDA build needs a smaller batch on long texts.** With the default `--batch 16` (16 × 1,024 × 50,257 logits, 3.3 GB) it stopped with `bad allocation`; `--batch 4` gives the same numbers as the CPU build.
+
+What this means for M6 step 3: SFT of GPT-2 on the chat tasks (`--init-from` adds the chat tokens, 4.19) can start now with windows of 256 tokens. Full 1,024-token windows at a useful speed need M2.
+
+Reproduce: `gpt_train --init-from gpt2.ckpt --text data/tinyshakespeare.txt --block 256 --batch 4 --steps 300 --warmup 20 --lr 3e-5 --eval-every 50 --eval-batches 16` (CUDA build), then `lm_eval --ckpt gpt.ckpt --text <last 100,000 characters>`.
+
 ---
 
 ### Sources

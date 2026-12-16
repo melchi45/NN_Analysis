@@ -159,7 +159,7 @@ It also accepts `--tokenizer bpe --vocab N`, `--grad-accum N` and `--state FILE`
 
 | Option | Default | Description |
 |---|---|---|
-| `--block` | 64 | context length T (maximum number of positions) |
+| `--block` | 64 | context length T (maximum number of positions); with `--init-from` only the training window, at most the checkpoint's block size, which the model keeps (6.21) |
 | `--layers` / `--heads` / `--embd` | 4 / 4 / 64 | number of blocks L, heads H, embedding size C (C must be divisible by H) |
 | `--batch` | 16 | sequences per step B (B·T tokens per step) |
 | `--lr` / `--warmup` | 0.001 / 100 | peak learning rate, warmup steps |
@@ -254,7 +254,7 @@ python tools/plot_attention.py att.json att.png --layers 0,3   # needs matplotli
 ./build/bin/lm_eval --ckpt gpt2.ckpt --text data/sample.txt
 python tools/gpt2_reference.py external/gpt2 data/sample.txt   # the same numbers from Hugging Face transformers
 ```
-`gpt2_import` reads GPT-2's `vocab.json` and `merges.txt` into a byte-level BPE tokenizer (section 3.3) and `model.safetensors` (float32) into a `MiniGPT` with learned positions and tied weights, and writes an ordinary checkpoint (498 MB for GPT-2 small) that `lm_generate` and `lm_eval` read. Fine-tuning it (ROADMAP M6 step 3) is not done yet. GPT-2's Conv1D matrices are stored as [in, out] and are transposed; the names are listed in `include/nn/models/gpt2_import.h`. The larger GPT-2 models (`gpt2-medium`, `-large`, `-xl`) have the same layout; the number of heads is taken as n_embd / 64 unless `--heads` is given, and `--block N` keeps only the first N positions. The weights are released by OpenAI under a modified MIT licence; they are not part of this repository.
+`gpt2_import` reads GPT-2's `vocab.json` and `merges.txt` into a byte-level BPE tokenizer (section 3.3) and `model.safetensors` (float32) into a `MiniGPT` with learned positions and tied weights, and writes an ordinary checkpoint (498 MB for GPT-2 small) that `lm_generate` and `lm_eval` read. `gpt_train --init-from gpt2.ckpt` fine-tunes it; `--block 256` shortens the training window to save memory (chapter 6.21). GPT-2's Conv1D matrices are stored as [in, out] and are transposed; the names are listed in `include/nn/models/gpt2_import.h`. The larger GPT-2 models (`gpt2-medium`, `-large`, `-xl`) have the same layout; the number of heads is taken as n_embd / 64 unless `--heads` is given, and `--block N` keeps only the first N positions. The weights are released by OpenAI under a modified MIT licence; they are not part of this repository.
 
 ### lm_chat
 ```bash

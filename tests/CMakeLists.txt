@@ -117,6 +117,16 @@ add_test(NAME gpt_chat_init_from
           --save ${CMAKE_CURRENT_BINARY_DIR}/chat_init.ckpt
           --log ${CMAKE_CURRENT_BINARY_DIR}/chat_init.csv)
 set_tests_properties(gpt_chat_init_from PROPERTIES DEPENDS "gpt_sample_text;chat_tasks_generate")
+# Continued pre-training on plain text with a training window shorter than the
+# checkpoint's block size (how GPT-2 is fine-tuned in chapter 6.21).
+add_test(NAME gpt_init_from_short_window
+  COMMAND gpt_train --init-from ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt
+          --text ${PROJECT_SOURCE_DIR}/data/sample.txt --block 16 --batch 4 --steps 10
+          --eval-every 5 --eval-batches 2 --sample-tokens 20 --seed 1
+          --save ${CMAKE_CURRENT_BINARY_DIR}/gpt_short.ckpt
+          --log ${CMAKE_CURRENT_BINARY_DIR}/gpt_short.csv)
+set_tests_properties(gpt_init_from_short_window PROPERTIES DEPENDS gpt_sample_text
+  PASS_REGULAR_EXPRESSION "\\(64 tokens\\) per optimizer step \\(training window shorter than the block size\\)")
 
 # Performance smoke test (the full benchmark is run separately in CI)
 add_test(NAME bench_quick COMMAND nn_bench --quick --json ${CMAKE_CURRENT_BINARY_DIR}/bench.json)
