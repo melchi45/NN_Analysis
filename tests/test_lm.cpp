@@ -392,6 +392,49 @@ static std::vector<std::pair<int, int>> NaiveByteBpeMerges(const std::string& te
     return merges;
 }
 
+static void TestTopP() {
+    std::printf("[top-p sampling]\n");
+    // Probabilities 0.5, 0.3, 0.15, 0.05 (temperature 1).
+    const std::vector<double> pr = {0.15, 0.5, 0.05, 0.3};  // ids 0..3; order by probability: 1, 3, 0, 2
+    Tensor logits({4});
+    for (size_t i = 0; i < pr.size(); ++i) logits[i] = static_cast<real>(std::log(pr[i]));
+    auto counts = [&](real p, int n) {
+        SamplingOptions so;
+        so.top_p = p;
+        Rng rng(7);
+        std::vector<int> c(4, 0);
+        for (int i = 0; i < n; ++i) ++c[static_cast<size_t>(sample_token(logits, so, rng))];
+        return c;
+    };
+    const int n = 20000;
+    // p = 0.5: the most likely token alone reaches 0.5.
+    std::vector<int> c = counts(real(0.5), n);
+    CHECK(c[1] == n);
+    // p = 0.6: tokens 1 and 3 (0.8), renormalized to 0.625 / 0.375.
+    c = counts(real(0.6), n);
+    CHECK(c[0] == 0 && c[2] == 0);
+    CHECK_NEAR(static_cast<double>(c[1]) / n, 0.625, 0.02);
+    // p = 0.9: tokens 1, 3, 0 (0.95); token 2 never.
+    c = counts(real(0.9), n);
+    CHECK(c[2] == 0 && c[0] > 0);
+    CHECK_NEAR(static_cast<double>(c[0]) / n, 0.15 / 0.95, 0.02);
+    // p = 1 is off: the same draws as without top-p.
+    SamplingOptions off, one;
+    one.top_p = real(1);
+    Rng r1(3), r2(3);
+    bool same = true;
+    for (int i = 0; i < 200; ++i) same = same && sample_token(logits, off, r1) == sample_token(logits, one, r2);
+    CHECK(same);
+    // A tiny p keeps exactly the most likely token: greedy.
+    SamplingOptions tiny;
+    tiny.top_p = real(1e-6);
+    Rng r3(5);
+    bool greedy = true;
+    for (int i = 0; i < 100; ++i) greedy = greedy && sample_token(logits, tiny, r3) == 1;
+    CHECK(greedy);
+    std::printf("  p=0.9: %d / %d / %d / %d\n", c[0], c[1], c[2], c[3]);
+}
+
 static void TestByteBpe(const std::string& dir) {
     std::printf("[byte-level bpe]\n");
     // GPT-2 pre-splitting.
@@ -914,6 +957,7 @@ int main(int argc, char** argv) {
     TestRopeSlidingCache();
     TestBatchGeneration();
     TestBpe(dir);
+    TestTopP();
     TestByteBpe(dir);
     TestGpt2Import(dir);
     TestCheckpointV1(dir);

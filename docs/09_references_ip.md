@@ -37,7 +37,7 @@ This chapter collects the sources behind the methods used in this repository. Th
 | [Sennrich et al. 2016] | R. Sennrich, B. Haddow and A. Birch, "Neural machine translation of rare words with subword units," *ACL*, 2016. arXiv:1508.07909. | BPE tokenizer (`BpeTokenizer`, `--tokenizer bpe`) |
 | [Hinton et al. 2015] | G. Hinton, O. Vinyals and J. Dean, "Distilling the knowledge in a neural network," arXiv:1503.02531, 2015. | softmax temperature |
 | [Fan et al. 2018] | A. Fan, M. Lewis and Y. Dauphin, "Hierarchical neural story generation," *ACL*, 2018. arXiv:1805.04833. | top-k sampling |
-| [Holtzman et al. 2020] | A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751. | effect of sampling strategies on generated text |
+| [Holtzman et al. 2020] | A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751. | effect of sampling strategies on generated text; nucleus (top-p) sampling |
 | [Srivastava et al. 2014] | N. Srivastava, G. Hinton, A. Krizhevsky, I. Sutskever and R. Salakhutdinov, "Dropout: A simple way to prevent neural networks from overfitting," *JMLR*, 15, 1929–1958, 2014. | dropout (`--dropout`, off by default; see patent P2) |
 
 ### Transformers and GPT (chapter 4)

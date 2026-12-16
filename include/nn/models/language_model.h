@@ -63,11 +63,15 @@ protected:
 struct SamplingOptions {
     real temperature = real(1.0);  // <1: more conservative, >1: more random
     int top_k = 0;                  // 0 = sample from the whole vocabulary
+    real top_p = real(1.0);         // nucleus: the most likely tokens whose probabilities
+                                    // (after temperature) add up to p; 1 = off
     bool use_cache = true;          // use begin/continue_generation (KV cache for GPT)
     std::vector<int> stop_tokens;   // generation ends after one of these (it is kept in the output)
 };
 
-// Draw one token from logits [V] (top-k, temperature, categorical sample).
+// Draw one token from logits [V]: top-k on the logits, softmax with the
+// temperature, top-p on the probabilities, then a categorical sample from
+// what is left (renormalized).
 int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng);
 
 // Autoregressive generation: repeatedly predict, sample and append a token,

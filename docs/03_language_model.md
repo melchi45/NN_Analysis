@@ -171,12 +171,20 @@ repeat:
     logits = model.next_token_logits(prompt)     # V scores for the last position
     p = softmax(logits / temperature)
     (with top-k, every token outside the k best gets probability 0)
+    (with top-p, only the most likely tokens whose p adds up to top_p stay; renormalize)
     next ~ Categorical(p)                        # random draw proportional to p
     prompt.append(next)
 ```
 
 - **Temperature** $\tau$[^temperature]: $\mathrm{softmax}(z/\tau)$. With $\tau<1$ the distribution gets sharper (safe but repetitive text); with $\tau>1$ it gets flatter (creative but more errors).
-- **Top-k**: sample only among the k most likely tokens[^topk][^holtzman], so unlikely odd characters do not slip in. `top_k=1` always picks the maximum (greedy decoding); a test checks that it is deterministic.
+- **Top-k**: sample only among the k most likely tokens[^topk], so unlikely odd characters do not slip in. `top_k=1` always picks the maximum (greedy decoding); a test checks that it is deterministic.
+- **Top-p (nucleus)**[^holtzman]: sort the tokens by probability (after the temperature), keep the smallest set $S$ whose probabilities add up to at least $p$, and sample from it renormalized:
+
+$$
+S = \{v_1, \dots, v_m\},\ m = \min\{m : \textstyle\sum_{i\le m} p_{v_i} \ge p\},\qquad p'(v) = \frac{p_v}{\sum_{u\in S} p_u}\ (v \in S),\ 0 \text{ otherwise}
+$$
+
+  Unlike top-k, the number of candidates follows the model's confidence: after `"The United"` a handful of tokens can hold 90 % of the probability, while after a full stop hundreds may share it. Ties are broken by the smaller id, so the set is deterministic; `top_p = 1` turns it off and gives exactly the draws of plain sampling, and a tiny `top_p` keeps only the most likely token (greedy). Order in `sample_token`: top-k on the logits, softmax with the temperature, then top-p. Chapter 6.19 compares the settings on GPT-2.
 
 ---
 

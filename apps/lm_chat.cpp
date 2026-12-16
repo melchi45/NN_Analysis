@@ -49,6 +49,7 @@ int main(int argc, char** argv) {
                      "  --show N          --eval: print up to N wrong answers   [10]\n"
                      "  --max-tokens N    longest answer                        [64]\n"
                      "  --top-k N         sample among the k best (1 = greedy)  [1]\n"
+                     "  --top-p P         nucleus sampling                      [1 = off]\n"
                      "  --temperature X   sampling temperature                  [1.0]\n"
                      "  --no-history      interactive: every request on its own\n"
                      "  --seed N          random seed                           [1]\n"
@@ -94,6 +95,7 @@ int main(int argc, char** argv) {
 
         SamplingOptions so;
         so.top_k = args.i("top-k", 1);
+        so.top_p = static_cast<real>(args.d("top-p", 1.0));
         so.temperature = static_cast<real>(args.d("temperature", 1.0));
         Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
 

@@ -25,6 +25,32 @@ int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng) {
     const real temp = opt.temperature > real(0) ? opt.temperature : real(1e-6);
     std::vector<real> probs(static_cast<size_t>(V));
     ops::softmax_row(logits.data(), probs.data(), V, temp);
+    if (opt.top_p > real(0) && opt.top_p < real(1)) {
+        // Nucleus: the smallest set of most likely tokens whose probabilities
+        // add up to at least p (ties: the smaller id first, so the set is
+        // deterministic). The rest get probability 0; the kept ones are
+        // renormalized by the sampling loop below (r is scaled by their sum).
+        std::vector<int> order(static_cast<size_t>(V));
+        std::iota(order.begin(), order.end(), 0);
+        std::sort(order.begin(), order.end(), [&probs](int a, int b) {
+            const real pa = probs[static_cast<size_t>(a)], pb = probs[static_cast<size_t>(b)];
+            return pa != pb ? pa > pb : a < b;
+        });
+        double kept = 0.0;
+        size_t n = 0;
+        while (n < order.size() && (n == 0 || kept < static_cast<double>(opt.top_p)))
+            kept += probs[static_cast<size_t>(order[n++])];
+        for (size_t i = n; i < order.size(); ++i) probs[static_cast<size_t>(order[i])] = real(0);
+        double r = rng.uniform01() * kept, acc = 0.0;
+        int last = order[0];
+        for (int v = 0; v < V; ++v) {
+            if (probs[static_cast<size_t>(v)] == real(0)) continue;
+            last = v;
+            acc += probs[static_cast<size_t>(v)];
+            if (r < acc) return v;
+        }
+        return last;
+    }
     // Sample from the categorical distribution
     double r = rng.uniform01(), acc = 0.0;
     for (int v = 0; v < V; ++v) {

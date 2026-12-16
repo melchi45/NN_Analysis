@@ -167,7 +167,7 @@ It also accepts `--tokenizer bpe --vocab N`, `--grad-accum N` and `--state FILE`
 | `--eval-every` / `--eval-batches` | 100 / 8 | evaluation interval, batches per evaluation |
 | `--save` | gpt.ckpt | weights with the **lowest validation loss** |
 | `--log` | gpt_log.csv | step,lr,train_loss,val_loss,tokens_per_s,elapsed_s (wall-clock seconds since the start of this process; `charlm_train` and `mlp_train` log `elapsed_s` as their last column too) |
-| `--top-k` / `--temperature` | 0 / 0.8 | sampling settings for the final sample |
+| `--top-k` / `--top-p` / `--temperature` | 0 / 1 / 0.8 | sampling settings for the final sample (top-p 1 = off) |
 | `--target-val-loss` | (none) | exit code 1 if the best validation loss is above this value |
 | `--tie-weights` | off | share `wte` with the output head (section 4.12) |
 | `--grad-accum` | 1 | micro-batches per optimizer step; effective batch = `batch × grad-accum` (section 4.13) |
@@ -219,10 +219,11 @@ Use the same model and training options in both sessions. The state file stores 
 ### lm_generate
 ```bash
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompt "Attention " --tokens 400 --temperature 0.8 --top-k 10
+./build/bin/lm_generate --ckpt gpt2.ckpt --prompt "The meaning of life is" --tokens 200 --temperature 1 --top-p 0.9   # nucleus
 ./build/bin/lm_generate --ckpt gpt.ckpt --tokens 400 --no-kv-cache    # full recomputation per token
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompts "ROMEO:|JULIET:|KING:" --tokens 200   # one batch
 ```
-Characters in `--prompt` that are not in the vocabulary are skipped (a byte-level BPE checkpoint knows every character). The tokenizer (char, BPE or byte-level BPE) is read from the checkpoint. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window; after that the cache is rebuilt (learned positions) or slides (RoPE), and the output may differ. `--prompts` separates several prompts with `|` and generates them as one batch (section 4.17). Older checkpoints load unchanged: options added later default to off, and version-1 files are read as character checkpoints.
+`--top-p P` samples from the smallest set of most likely tokens whose probabilities add up to P (nucleus sampling, section 3.7); it combines with `--top-k` and `--temperature`. Characters in `--prompt` that are not in the vocabulary are skipped (a byte-level BPE checkpoint knows every character). The tokenizer (char, BPE or byte-level BPE) is read from the checkpoint. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window; after that the cache is rebuilt (learned positions) or slides (RoPE), and the output may differ. `--prompts` separates several prompts with `|` and generates them as one batch (section 4.17). Older checkpoints load unchanged: options added later default to off, and version-1 files are read as character checkpoints.
 
 #### Attention maps
 ```bash
@@ -249,7 +250,7 @@ python tools/plot_attention.py att.json att.png --layers 0,3   # needs matplotli
 ```bash
 # from https://huggingface.co/openai-community/gpt2: model.safetensors (548 MB), vocab.json, merges.txt
 ./build/bin/gpt2_import --dir external/gpt2 --out gpt2.ckpt            # 124 M parameters, context 1024
-./build/bin/lm_generate --ckpt gpt2.ckpt --prompt "The meaning of life is" --tokens 60 --top-k 40
+./build/bin/lm_generate --ckpt gpt2.ckpt --prompt "The meaning of life is" --tokens 60 --temperature 1 --top-p 0.9
 ./build/bin/lm_eval --ckpt gpt2.ckpt --text data/sample.txt
 python tools/gpt2_reference.py external/gpt2 data/sample.txt   # the same numbers from Hugging Face transformers
 ```
@@ -261,7 +262,7 @@ python tools/gpt2_reference.py external/gpt2 data/sample.txt   # the same number
 ./build/bin/lm_chat --ckpt chat.ckpt --ask "reverse: hello"  # one answer
 ./build/bin/lm_chat --ckpt chat.ckpt --eval tasks_test.jsonl --show 10   # exact match per task
 ```
-Needs a checkpoint written by `gpt_train --chat` (a chat tokenizer). Answers are greedy (`--top-k 1`) unless `--top-k` / `--temperature` say otherwise, and end at `<|end|>` or after `--max-tokens`. In interactive mode the history is kept and the oldest exchanges are dropped when the prompt and the longest answer would not fit into the context; `--no-history` answers every line on its own. `--eval` prints the wrong answers as `request | expected | generated`.
+Needs a checkpoint written by `gpt_train --chat` (a chat tokenizer). Answers are greedy (`--top-k 1`) unless `--top-k` / `--top-p` / `--temperature` say otherwise, and end at `<|end|>` or after `--max-tokens`. In interactive mode the history is kept and the oldest exchanges are dropped when the prompt and the longest answer would not fit into the context; `--no-history` answers every line on its own. `--eval` prints the wrong answers as `request | expected | generated`.
 
 ### chat_tasks
 ```bash
