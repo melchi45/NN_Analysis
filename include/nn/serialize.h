@@ -6,7 +6,9 @@
 //   string tokenizer_kind ("char" | "bpe" | "bytebpe" | "chat"; version >= 2 only, v1 means char)
 //   tokenizer (char: u32 vocab, vocab x u32 code point; bpe: char part,
 //              u32 n_merges, n x (i32 a, i32 b); bytebpe: u32 format 1,
-//              u32 pre-split 1 (GPT-2), u32 n_merges, n x (i32 a, i32 b);
+//              u32 pre-split 1 (GPT-2), u32 n_merges, n x (i32 a, i32 b)
+//              [format 2, GPT-2's vocabulary: u32 has_map, 256 x i32 byte id,
+//              u32 n_specials, n x string];
 //              chat: string inner kind, inner tokenizer, u32 number of special tokens)
 //   u32 n_params, n_params x (string name, u32 ndim, ndim x i32 dim, data f32[])
 //

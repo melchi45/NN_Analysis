@@ -79,11 +79,12 @@ include/nn/                   stage 2+: headers of the tensor library
   tensor.h random.h ops.h module.h loss.h optim.h serialize.h args.h
   layers/   linear activations sequential embedding layernorm attention transformer_block
   data/     pattern_dataset tokenizer bpe_tokenizer byte_bpe text_dataset json chat
-  models/   mlp char_mlp minigpt language_model
+  models/   mlp char_mlp minigpt language_model evaluate gpt2_import
 src/                          library implementation (optional CUDA backend: ops_cuda.cpp, device_ops.cpp, cuda_kernels.cu)
 apps/                         executables (table below)
 tests/                        unit tests, gradient checks, training regression tests (ctest)
 data/                         iris.dat, twoclass.dat, cross.dat, sample.txt
+external/gpt2/                GPT-2's downloaded files for gpt2_import (not in the repository)
 examples/classic_nets/        .net files saved by the original application
 docs/                         this documentation
 .github/workflows/            CI, Coverity
@@ -101,6 +102,7 @@ Every program prints its options with `--help`. They assume they are run from th
 | `gpt_train` | 5 | train the mini GPT and print a sample |
 | `lm_generate` | 4·5 | generate text from a saved checkpoint (char_mlp/gpt) |
 | `lm_eval` | 4·5 | exact loss, perplexity and bits per character of a checkpoint on a text |
+| `gpt2_import` | M6 | convert OpenAI's GPT-2 weights and vocabulary into a GPT checkpoint |
 | `chat_tasks` | M6 | write synthetic instruction tasks as JSON Lines conversations |
 | `lm_chat` | M6 | chat with a fine-tuned checkpoint, or score it by exact match |
 | `nn_bench` | 5 | measure matrix-product GFLOP/s and GPT training speed, write JSON |
@@ -241,6 +243,17 @@ python tools/plot_attention.py att.json att.png --layers 0,3   # needs matplotli
 - GPT checkpoints are scored in windows of the context length. By default the windows do not overlap, so the first token of each window has no context. `--stride S` moves the window by S tokens and scores only the tokens no earlier window scored, so every token gets at least context − S tokens of context, at about context/S times the cost.
 - Character MLP checkpoints score each token from the n tokens before it, padded on the left as in generation.
 - Characters that the checkpoint's tokenizer does not know are skipped, with a warning that says how many.
+- `--dump-tokens F` writes the token ids of the whole text to F, one per line (used to compare the GPT-2 tokenizer with the reference, chapter 6.18).
+
+### gpt2_import
+```bash
+# from https://huggingface.co/openai-community/gpt2: model.safetensors (548 MB), vocab.json, merges.txt
+./build/bin/gpt2_import --dir external/gpt2 --out gpt2.ckpt            # 124 M parameters, context 1024
+./build/bin/lm_generate --ckpt gpt2.ckpt --prompt "The meaning of life is" --tokens 60 --top-k 40
+./build/bin/lm_eval --ckpt gpt2.ckpt --text data/sample.txt
+python tools/gpt2_reference.py external/gpt2 data/sample.txt   # the same numbers from Hugging Face transformers
+```
+`gpt2_import` reads GPT-2's `vocab.json` and `merges.txt` into a byte-level BPE tokenizer (section 3.3) and `model.safetensors` (float32) into a `MiniGPT` with learned positions and tied weights, and writes an ordinary checkpoint (498 MB for GPT-2 small) that `lm_generate` and `lm_eval` read. Fine-tuning it (ROADMAP M6 step 3) is not done yet. GPT-2's Conv1D matrices are stored as [in, out] and are transposed; the names are listed in `include/nn/models/gpt2_import.h`. The larger GPT-2 models (`gpt2-medium`, `-large`, `-xl`) have the same layout; the number of heads is taken as n_embd / 64 unless `--heads` is given, and `--block N` keeps only the first N positions. The weights are released by OpenAI under a modified MIT licence; they are not part of this repository.
 
 ### lm_chat
 ```bash

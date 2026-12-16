@@ -4,4 +4,5 @@ out/
 *.net
 *.csv
 *.ckpt
+external/gpt2/
 !examples/classic_nets/*.net

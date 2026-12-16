@@ -20,6 +20,7 @@
 #include "nn/loss.h"
 #include "nn/models/char_mlp.h"
 #include "nn/models/evaluate.h"
+#include "nn/models/gpt2_import.h"
 #include "nn/models/language_model.h"
 #include "nn/models/attention_export.h"
 #include "nn/models/minigpt.h"
@@ -453,6 +454,143 @@ static void TestByteBpe(const std::string& dir) {
     CHECK(loaded->vocab_size() == a.vocab_size());
 }
 
+// GPT-2's printable form of a byte (bytes_to_unicode in GPT-2's encoder.py)
+// and its token id in GPT-2's vocabulary: the printable bytes first, in
+// byte order, then the others.
+static void Gpt2ByteTable(std::vector<std::string>& text, std::vector<int>& id) {
+    std::vector<int> order;
+    auto printable = [](int b) { return (b >= '!' && b <= '~') || (b >= 0xA1 && b <= 0xAC) || (b >= 0xAE && b <= 0xFF); };
+    text.assign(256, "");
+    id.assign(256, 0);
+    for (int b = 0; b < 256; ++b)
+        if (printable(b)) order.push_back(b);
+    int n = 0;
+    for (int b = 0; b < 256; ++b)
+        if (!printable(b)) {
+            text[static_cast<size_t>(b)] = utf8_encode({static_cast<uint32_t>(256 + n++)});
+            order.push_back(b);
+        } else {
+            text[static_cast<size_t>(b)] = utf8_encode({static_cast<uint32_t>(b)});
+        }
+    for (size_t i = 0; i < order.size(); ++i) id[static_cast<size_t>(order[i])] = static_cast<int>(i);
+}
+
+static void WriteSafetensors(const std::string& path, const std::map<std::string, SafeTensor>& t) {
+    std::string header = "{\"__metadata__\":{\"format\":\"pt\"}";
+    size_t off = 0;
+    for (const auto& kv : t) {
+        header += ",\"" + kv.first + "\":{\"dtype\":\"F32\",\"shape\":[";
+        for (size_t i = 0; i < kv.second.shape.size(); ++i) header += (i ? "," : "") + std::to_string(kv.second.shape[i]);
+        header += "],\"data_offsets\":[" + std::to_string(off) + "," + std::to_string(off + 4 * kv.second.data.size()) + "]}";
+        off += 4 * kv.second.data.size();
+    }
+    header += "}";
+    std::ofstream out(path, std::ios::binary);
+    uint64_t n = header.size();
+    for (int i = 0; i < 8; ++i) out.put(static_cast<char>((n >> (8 * i)) & 0xFF));
+    out << header;
+    for (const auto& kv : t) out.write(reinterpret_cast<const char*>(kv.second.data.data()), static_cast<std::streamsize>(4 * kv.second.data.size()));
+}
+
+static void TestGpt2Import(const std::string& dir) {
+    std::printf("[gpt-2 import]\n");
+    // A GPT-2-style vocabulary: 256 bytes in GPT-2's order, 3 merges, <|endoftext|>.
+    std::vector<std::string> btext;
+    std::vector<int> bid;
+    Gpt2ByteTable(btext, bid);
+    CHECK(bid[' '] == 220 && bid['!'] == 0 && bid['A'] == 32);  // as in GPT-2's vocab.json
+    const std::string G = btext[' '];                             // "Ġ"
+    std::string vocab = "{";
+    for (int b = 0; b < 256; ++b) vocab += "\"" + json::escape(btext[static_cast<size_t>(b)]) + "\": " + std::to_string(bid[static_cast<size_t>(b)]) + ", ";
+    vocab += "\"" + G + "t\": 256, \"he\": 257, \"" + G + "the\": 258, \"<|endoftext|>\": 259}";
+    const std::string merges = "#version: 0.2\n" + G + " t\nh e\r\n" + G + "t he\n";
+    const ByteBpeTokenizer tok = ByteBpeTokenizer::from_gpt2(vocab, merges);
+    CHECK(tok.vocab_size() == 260 && tok.num_merges() == 3 && tok.num_specials() == 1);
+    CHECK(tok.byte_id(' ') == 220);
+    const std::vector<int> want = {bid['t'], 257, 258, bid['.']};
+    CHECK(tok.encode("the the.") == want);
+    CHECK(tok.decode({259}) == "<|endoftext|>");
+    const std::string mixed = "\xED\x95\x9C the\tthe \xF0\x9F\x98\x80 \xFF";
+    CHECK(tok.decode(tok.encode(mixed)) == mixed);
+    bool threw = false;
+    try {
+        ByteBpeTokenizer::from_gpt2(vocab, "#version: 0.2\nh e\n");  // creates 257, not 256
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+
+    // Tiny GPT-2 weights: V 260, C 8, 1 layer, 2 heads, 16 positions.
+    const int V = 260, C = 8, P = 16;
+    std::map<std::string, SafeTensor> t;
+    int seed = 0;
+    auto add = [&](const std::string& name, std::vector<int> shape) {
+        SafeTensor x;
+        x.shape = shape;
+        size_t n = 1;
+        for (int d : shape) n *= static_cast<size_t>(d);
+        for (size_t i = 0; i < n; ++i) x.data.push_back(0.1f * std::sin(0.37f * static_cast<float>(i) + static_cast<float>(seed)));
+        ++seed;
+        t[name] = x;
+    };
+    add("wte.weight", {V, C});
+    add("wpe.weight", {P, C});
+    add("h.0.ln_1.weight", {C});
+    add("h.0.ln_1.bias", {C});
+    add("h.0.attn.bias", {1, 1, P, P});  // causal mask buffer, not a weight
+    add("h.0.attn.c_attn.weight", {C, 3 * C});
+    add("h.0.attn.c_attn.bias", {3 * C});
+    add("h.0.attn.c_proj.weight", {C, C});
+    add("h.0.attn.c_proj.bias", {C});
+    add("h.0.ln_2.weight", {C});
+    add("h.0.ln_2.bias", {C});
+    add("h.0.mlp.c_fc.weight", {C, 4 * C});
+    add("h.0.mlp.c_fc.bias", {4 * C});
+    add("h.0.mlp.c_proj.weight", {4 * C, C});
+    add("h.0.mlp.c_proj.bias", {C});
+    add("ln_f.weight", {C});
+    add("ln_f.bias", {C});
+    const std::string st = dir + "/test_gpt2.safetensors";
+    WriteSafetensors(st, t);
+    const std::map<std::string, SafeTensor> r = read_safetensors(st);
+    CHECK(r.size() == t.size());
+    CHECK(r.at("h.0.mlp.c_fc.weight").data == t.at("h.0.mlp.c_fc.weight").data);
+
+    const GPTConfig cfg = gpt2_config(r, 2, 12);
+    CHECK(cfg.vocab_size == V && cfg.n_embd == C && cfg.n_layer == 1 && cfg.n_head == 2 && cfg.block_size == 12);
+    CHECK(cfg.tie_weights == 1 && cfg.rope == 0);
+    Rng rng(0);
+    MiniGPT model(cfg, rng);
+    load_gpt2_weights(model, r);
+    std::map<std::string, Parameter*> p;
+    for (Parameter* q : model.parameters()) p[q->name] = q;
+    // Conv1D [in, out] -> Linear [out, in]; wpe keeps its first 12 rows.
+    const SafeTensor& qkv = t.at("h.0.attn.c_attn.weight");
+    bool ok = true;
+    for (int o = 0; o < 3 * C; ++o)
+        for (int i = 0; i < C; ++i) ok = ok && p["h0.attn.qkv.weight"]->value[static_cast<size_t>(o * C + i)] == static_cast<real>(qkv.data[static_cast<size_t>(i * 3 * C + o)]);
+    CHECK(ok);
+    const SafeTensor& fp = t.at("h.0.mlp.c_proj.weight");  // [4C, C] -> [C, 4C]
+    CHECK(p["h0.fc_proj.weight"]->value[static_cast<size_t>(2 * 4 * C + 5)] == static_cast<real>(fp.data[static_cast<size_t>(5 * C + 2)]));
+    CHECK(p["wpe.weight"]->value.size() == static_cast<size_t>(12 * C));
+    CHECK(p["wpe.weight"]->value[static_cast<size_t>(11 * C + 3)] == static_cast<real>(t.at("wpe.weight").data[static_cast<size_t>(11 * C + 3)]));
+    CHECK(p["ln_f.beta"]->value[4] == static_cast<real>(t.at("ln_f.bias").data[4]));
+
+    // Saved with the GPT-2 tokenizer (format 2) and loaded back.
+    const std::string path = dir + "/test_gpt2.ckpt";
+    save_language_model(path, model, tok);
+    std::unique_ptr<Tokenizer> tok2;
+    std::unique_ptr<LanguageModel> loaded = load_language_model(path, tok2);
+    CHECK(tok2->kind() == "bytebpe" && tok2->vocab_size() == 260);
+    CHECK(tok2->encode(mixed) == tok.encode(mixed) && tok2->decode({259}) == "<|endoftext|>");
+    model.set_training(false);
+    const Tensor a = model.next_token_logits(tok.encode("the the"));
+    const Tensor b = loaded->next_token_logits(tok.encode("the the"));
+    bool same = a.size() == b.size();
+    for (size_t i = 0; same && i < a.size(); ++i) same = a[i] == b[i];
+    CHECK(same);
+}
+
 // Checkpoints written before the tokenizer kind existed (version 1) still load.
 static void TestCheckpointV1(const std::string& dir) {
     std::printf("[checkpoint version 1]\n");
@@ -777,6 +915,7 @@ int main(int argc, char** argv) {
     TestBatchGeneration();
     TestBpe(dir);
     TestByteBpe(dir);
+    TestGpt2Import(dir);
     TestCheckpointV1(dir);
     return test::finish("test_lm");
 }
