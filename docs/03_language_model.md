@@ -87,6 +87,19 @@ for new_id = B, B+1, ... until vocab_size:
     record merge (a, b) -> new_id, replace every "a b" in seq by new_id
 ```
 
+A small example:
+
+```
+text:            "low lower lowest"
+base symbols:    l o w ␣ l o w e r ␣ l o w e s t
+step 1  (l,o)   3× -> "lo"    lo w ␣ lo w e r ␣ lo w e s t
+step 2  (lo,w)  3× -> "low"   low ␣ low e r ␣ low e s t
+step 3  (low,e) 2× -> "lowe"  low ␣ lowe r ␣ lowe s t
+...              until the vocabulary size is reached
+```
+
+The vocabulary size is a trade-off. A larger vocabulary makes each token stand for more characters, so sequences get shorter and the same context covers more text. The cost is a larger embedding table and output layer, and rare tokens that are seen too seldom to be learned well.
+
 - **Encoding** splits a new text into characters and applies the learned merges **in training order**, which reproduces the training segmentation exactly. **Decoding** concatenates the strings of the tokens, so `decode(encode(text)) == text` (tested, including Korean text).
 - **Simplifications** compared with GPT-2: the base symbols are the characters (code points) of the training text instead of the 256 bytes, so unseen characters are skipped. There is also no pre-splitting into words, so merges may span spaces (for example `"e "` or `" the"`).
 - **Cost**: pair counting uses a dense $n \times n$ table, which is fast for a few hundred tokens but grows as $O(V^2)$ per merge. The byte-level tokenizer below trains incrementally instead.
@@ -110,7 +123,19 @@ On tiny-shakespeare, a 512-token vocabulary encodes 2.217 characters per token (
 
 Training counts each distinct chunk once with its frequency. The pair counts are updated incrementally: a merge recounts only the chunks that contain the merged pair, and a heap gives the most frequent pair (ties: smallest a, then smallest b). A test checks that this gives exactly the merges of recounting every pair at every step. Encoding merges, inside each chunk, the adjacent pair that was learned first, until no pair has a merge, as GPT-2 does.
 
-On tiny-shakespeare, training takes 0.14 s for 512 tokens and 0.18 s for 8,192, against 7.7 s for 2,048 with `BpeTokenizer` (chapter 6.17). 
+On tiny-shakespeare, training takes 0.14 s for 512 tokens and 0.18 s for 8,192, against 7.7 s for 2,048 with `BpeTokenizer` (chapter 6.17).
+
+**What byte-level BPE improves, and its price.** The merge loop is the same; bytes as the base, pre-splitting and incremental training are added. With the same model and a 512-token vocabulary on tiny-shakespeare (chapter 6.17):
+
+| | Character BPE | Byte-level BPE | Why |
+|---|---|---|---|
+| Characters never seen in training | skipped, information lost | all encoded | bytes as the base |
+| Bits per character (`lm_eval`) | 2.329 | **2.281** | tokens stay inside words and generalize better |
+| Train/validation gap per character | 0.20 | **0.14** | no chance combinations across words to memorize |
+| Tokenizer training | 7.66 s for 2,048 tokens | 0.18 s for 8,192 tokens | incremental pair counts |
+
+The price is shorter tokens at the same vocabulary size: 1.94 against 2.22 characters. On English text 191 of the 256 byte ids never occur, and merges may not cross chunks. Run D therefore saw 13 % less text in the same number of steps, and still ended lower. Korean starts at a disadvantage too: a syllable begins as 3 byte tokens, and only a large enough vocabulary merges whole syllables or words.
+
 **GPT-2's own vocabulary.** `ByteBpeTokenizer::from_gpt2` loads GPT-2's `vocab.json` and `merges.txt` (`gpt2_import` does this, chapter 6.18). GPT-2 writes every token as printable characters: the printable bytes `!`–`~`, 0xA1–0xAC and 0xAE–0xFF stand for themselves, and the n-th remaining byte is the character U+0100 + n, so a space is `Ġ` (U+0120) and `"Ġthe"` is the token " the". Its 256 byte tokens are numbered in that order (`!` is 0, a space is 220), not by byte value, so the tokenizer keeps a byte → id table; merge k still creates id 256 + k (checked while loading), and id 50256, `<|endoftext|>`, follows as a special token that decodes to its text. On tiny-shakespeare (338,025 tokens) and on mixed Korean, emoji and white-space text the ids equal those of Hugging Face's GPT-2 tokenizer exactly (`tools/gpt2_reference.py`).
 
 ---
