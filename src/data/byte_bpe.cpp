@@ -1,0 +1,335 @@
+#include "nn/data/byte_bpe.h"
+
+#include <algorithm>
+#include <istream>
+#include <map>
+#include <ostream>
+#include <queue>
+#include <stdexcept>
+#include <unordered_set>
+
+#include "nn/serialize.h"
+
+namespace nn {
+
+namespace {
+
+struct CodeRange {
+    uint32_t lo, hi;
+};
+
+#include "unicode_classes.inc"
+
+template <size_t N>
+bool InRanges(const CodeRange (&r)[N], uint32_t cp) {
+    // First range whose upper end is >= cp.
+    const CodeRange* it = std::lower_bound(r, r + N, cp, [](const CodeRange& c, uint32_t v) { return c.hi < v; });
+    return it != r + N && it->lo <= cp;
+}
+
+enum Class { kLetter, kNumber, kSpace, kOther };
+
+// One decoded character: its class, its code point and where its bytes are.
+struct Sym {
+    Class cls;
+    uint32_t cp;
+    size_t pos, len;
+};
+
+// Decodes UTF-8 without replacing anything: an invalid byte becomes a
+// one-byte symbol of class kOther, so the chunks still cover every byte.
+std::vector<Sym> Decode(const std::string& s) {
+    std::vector<Sym> out;
+    const auto* b = reinterpret_cast<const unsigned char*>(s.data());
+    const size_t n = s.size();
+    for (size_t i = 0; i < n;) {
+        uint32_t cp = b[i];
+        size_t len = 1;
+        if (cp >= 0x80) {
+            size_t need = 0;
+            uint32_t min = 0;
+            if ((cp & 0xE0) == 0xC0) need = 1, cp &= 0x1F, min = 0x80;
+            else if ((cp & 0xF0) == 0xE0) need = 2, cp &= 0x0F, min = 0x800;
+            else if ((cp & 0xF8) == 0xF0) need = 3, cp &= 0x07, min = 0x10000;
+            bool ok = need > 0;
+            if (ok) {
+                for (size_t k = 1; k <= need; ++k) {
+                    if (i + k >= n || (b[i + k] & 0xC0) != 0x80) {
+                        ok = false;
+                        break;
+                    }
+                    cp = (cp << 6) | (b[i + k] & 0x3F);
+                }
+            }
+            ok = ok && cp >= min && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+            if (ok) {
+                len = need + 1;
+            } else {
+                out.push_back({kOther, 0xFFFD, i, 1});
+                ++i;
+                continue;
+            }
+        }
+        Class c = kOther;
+        if (InRanges(kLetterRanges, cp)) c = kLetter;
+        else if (InRanges(kNumberRanges, cp)) c = kNumber;
+        else if (InRanges(kSpaceRanges, cp)) c = kSpace;
+        out.push_back({c, cp, i, len});
+        i += len;
+    }
+    return out;
+}
+
+uint64_t Key(int a, int b) { return (static_cast<uint64_t>(static_cast<uint32_t>(a)) << 32) | static_cast<uint32_t>(b); }
+
+// Merges every non-overlapping (a, b) of seq, left to right, into id.
+void MergePair(std::vector<int>& seq, int a, int b, int id) {
+    size_t w = 0;
+    for (size_t r = 0; r < seq.size(); ++r) {
+        if (r + 1 < seq.size() && seq[r] == a && seq[r + 1] == b) {
+            seq[w++] = id;
+            ++r;
+        } else {
+            seq[w++] = seq[r];
+        }
+    }
+    seq.resize(w);
+}
+
+std::vector<int> Bytes(const std::string& s) {
+    std::vector<int> ids(s.size());
+    for (size_t i = 0; i < s.size(); ++i) ids[i] = static_cast<unsigned char>(s[i]);
+    return ids;
+}
+
+}  // namespace
+
+std::vector<std::string> gpt2_split(const std::string& text) {
+    const std::vector<Sym> sy = Decode(text);
+    const size_t n = sy.size();
+    std::vector<std::string> chunks;
+    auto emit = [&](size_t i, size_t j) {  // symbols [i, j)
+        const size_t from = sy[i].pos, to = sy[j - 1].pos + sy[j - 1].len;
+        chunks.push_back(text.substr(from, to - from));
+    };
+    auto is = [&](size_t k, Class c) { return k < n && sy[k].cls == c; };
+    auto cp = [&](size_t k) { return k < n ? sy[k].cp : 0u; };
+    size_t i = 0;
+    while (i < n) {
+        // 's 't 're 've 'm 'll 'd
+        if (cp(i) == '\'') {
+            const uint32_t c1 = cp(i + 1), c2 = cp(i + 2);
+            size_t len = 0;
+            if (c1 == 's' || c1 == 't' || c1 == 'm' || c1 == 'd') len = 2;
+            else if ((c1 == 'r' && c2 == 'e') || (c1 == 'v' && c2 == 'e') || (c1 == 'l' && c2 == 'l')) len = 3;
+            if (len) {
+                emit(i, i + len);
+                i += len;
+                continue;
+            }
+        }
+        // ` ?\p{L}+`, ` ?\p{N}+`, ` ?[^\s\p{L}\p{N}]+`
+        const size_t s = cp(i) == ' ' ? i + 1 : i;
+        if (s < n && sy[s].cls != kSpace) {
+            const Class c = sy[s].cls;
+            size_t j = s + 1;
+            while (is(j, c)) ++j;
+            emit(i, j);
+            i = j;
+            continue;
+        }
+        // `\s+(?!\S)` then `\s+`: a run of white space; when a non-space
+        // follows, its last character is left to start the next chunk.
+        size_t j = i;
+        while (is(j, kSpace)) ++j;
+        if (j > i + 1 && j < n) --j;
+        emit(i, j);
+        i = j;
+    }
+    return chunks;
+}
+
+size_t utf8_char_starts(const std::string& bytes) {
+    size_t n = 0;
+    for (char c : bytes)
+        if ((static_cast<unsigned char>(c) & 0xC0) != 0x80) ++n;
+    return n;
+}
+
+ByteBpeTokenizer ByteBpeTokenizer::train(const std::string& text, int vocab_size) {
+    if (vocab_size < kBase || vocab_size > kMaxVocab)
+        throw std::invalid_argument("ByteBpeTokenizer: vocab_size must be in [256, 65536]");
+
+    // Distinct chunks with their frequencies, in byte order (deterministic).
+    std::map<std::string, long long> freq_of;
+    for (const std::string& c : gpt2_split(text)) ++freq_of[c];
+    std::vector<std::vector<int>> words;
+    std::vector<long long> freq;
+    for (const auto& kv : freq_of) {
+        words.push_back(Bytes(kv.first));
+        freq.push_back(kv.second);
+    }
+
+    // Pair counts (weighted by chunk frequency) and the chunks a pair may be in.
+    std::unordered_map<uint64_t, long long> count;
+    std::unordered_map<uint64_t, std::vector<int>> where;
+    for (size_t w = 0; w < words.size(); ++w) {
+        const std::vector<int>& s = words[w];
+        for (size_t i = 0; i + 1 < s.size(); ++i) {
+            const uint64_t k = Key(s[i], s[i + 1]);
+            count[k] += freq[w];
+            std::vector<int>& v = where[k];
+            if (v.empty() || v.back() != static_cast<int>(w)) v.push_back(static_cast<int>(w));
+        }
+    }
+    // Max-heap on (count, smallest pair): ties go to the smallest (a, b), as
+    // in BpeTokenizer. Entries go stale when a count changes; they are
+    // skipped when popped.
+    using Entry = std::pair<long long, uint64_t>;
+    auto worse = [](const Entry& x, const Entry& y) {
+        return x.first != y.first ? x.first < y.first : x.second > y.second;
+    };
+    std::priority_queue<Entry, std::vector<Entry>, decltype(worse)> heap(worse);
+    for (const auto& kv : count) heap.push({kv.second, kv.first});
+
+    ByteBpeTokenizer t;
+    std::vector<int> stamp(words.size(), -1);
+    for (int id = kBase; id < vocab_size; ++id) {
+        Entry top{0, 0};
+        bool found = false;
+        while (!heap.empty()) {
+            top = heap.top();
+            heap.pop();
+            auto it = count.find(top.second);
+            if (it != count.end() && it->second == top.first) {
+                found = true;
+                break;
+            }
+        }
+        if (!found || top.first < 2) break;  // nothing worth merging
+        const int a = static_cast<int>(top.second >> 32), b = static_cast<int>(top.second & 0xFFFFFFFFu);
+        t.merges_.emplace_back(a, b);
+
+        std::unordered_set<uint64_t> changed;
+        std::vector<int> users;
+        users.swap(where[top.second]);
+        for (int w : users) {
+            if (stamp[static_cast<size_t>(w)] == id) continue;  // listed twice
+            stamp[static_cast<size_t>(w)] = id;
+            std::vector<int>& s = words[static_cast<size_t>(w)];
+            const long long f = freq[static_cast<size_t>(w)];
+            bool has = false;
+            for (size_t i = 0; i + 1 < s.size() && !has; ++i) has = s[i] == a && s[i + 1] == b;
+            if (!has) continue;  // stale entry: the pair was merged away earlier
+            for (size_t i = 0; i + 1 < s.size(); ++i) {
+                const uint64_t k = Key(s[i], s[i + 1]);
+                count[k] -= f;
+                changed.insert(k);
+            }
+            MergePair(s, a, b, id);
+            for (size_t i = 0; i + 1 < s.size(); ++i) {
+                const uint64_t k = Key(s[i], s[i + 1]);
+                count[k] += f;
+                changed.insert(k);
+                if (s[i] == id || s[i + 1] == id) {
+                    std::vector<int>& v = where[k];
+                    if (v.empty() || v.back() != w) v.push_back(w);
+                }
+            }
+        }
+        count.erase(top.second);
+        where.erase(top.second);
+        // Sorted, so the heap is built in the same order on every platform.
+        std::vector<uint64_t> keys(changed.begin(), changed.end());
+        std::sort(keys.begin(), keys.end());
+        for (uint64_t k : keys) {
+            auto it = count.find(k);
+            if (it == count.end()) continue;
+            if (it->second <= 0) {
+                count.erase(it);
+                continue;
+            }
+            heap.push({it->second, k});
+        }
+    }
+    t.build_index();
+    return t;
+}
+
+void ByteBpeTokenizer::build_index() {
+    pieces_.clear();
+    rank_.clear();
+    cache_.clear();
+    for (int i = 0; i < kBase; ++i) pieces_.push_back(std::string(1, static_cast<char>(i)));
+    for (size_t k = 0; k < merges_.size(); ++k) {
+        const auto& m = merges_[k];
+        pieces_.push_back(pieces_[static_cast<size_t>(m.first)] + pieces_[static_cast<size_t>(m.second)]);
+        rank_[Key(m.first, m.second)] = static_cast<int>(k);
+    }
+}
+
+std::vector<int> ByteBpeTokenizer::encode_chunk(const std::string& chunk) const {
+    auto hit = cache_.find(chunk);
+    if (hit != cache_.end()) return hit->second;
+    std::vector<int> s = Bytes(chunk);
+    // Merge the pair learned first, until no adjacent pair has a merge.
+    while (s.size() > 1) {
+        int best = -1;
+        for (size_t i = 0; i + 1 < s.size(); ++i) {
+            auto it = rank_.find(Key(s[i], s[i + 1]));
+            if (it != rank_.end() && (best < 0 || it->second < best)) best = it->second;
+        }
+        if (best < 0) break;
+        const auto& m = merges_[static_cast<size_t>(best)];
+        MergePair(s, m.first, m.second, kBase + best);
+    }
+    if (cache_.size() >= 100000) cache_.clear();  // bound the memory on large texts
+    cache_.emplace(chunk, s);
+    return s;
+}
+
+std::vector<int> ByteBpeTokenizer::encode(const std::string& text, bool) const {
+    std::vector<int> ids;
+    for (const std::string& c : gpt2_split(text)) {
+        const std::vector<int> part = encode_chunk(c);
+        ids.insert(ids.end(), part.begin(), part.end());
+    }
+    return ids;
+}
+
+std::string ByteBpeTokenizer::decode(const std::vector<int>& ids) const {
+    std::string s;
+    for (int id : ids)
+        if (id >= 0 && id < vocab_size()) s += pieces_[static_cast<size_t>(id)];
+    return s;
+}
+
+// Format: u32 version (1), u32 pre-split pattern (1 = GPT-2), u32 merges,
+// then (i32 a, i32 b) per merge.
+void ByteBpeTokenizer::save(std::ostream& out) const {
+    io::write_u32(out, 1);
+    io::write_u32(out, 1);
+    io::write_u32(out, static_cast<uint32_t>(merges_.size()));
+    for (const auto& m : merges_) {
+        io::write_i32(out, m.first);
+        io::write_i32(out, m.second);
+    }
+}
+
+ByteBpeTokenizer ByteBpeTokenizer::load(std::istream& in) {
+    if (io::read_u32(in) != 1) throw std::runtime_error("bytebpe: unknown format version");
+    if (io::read_u32(in) != 1) throw std::runtime_error("bytebpe: unknown pre-split pattern");
+    const uint32_t n = io::read_u32(in);
+    if (n > static_cast<uint32_t>(kMaxVocab - kBase)) throw std::runtime_error("bytebpe: too many merges");
+    ByteBpeTokenizer t;
+    for (uint32_t k = 0; k < n; ++k) {
+        const int a = io::read_i32(in), b = io::read_i32(in);
+        const int limit = kBase + static_cast<int>(k);
+        if (a < 0 || b < 0 || a >= limit || b >= limit) throw std::runtime_error("bytebpe: corrupt merge table");
+        t.merges_.emplace_back(a, b);
+    }
+    t.build_index();
+    return t;
+}
+
+}  // namespace nn

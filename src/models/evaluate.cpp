@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "nn/data/byte_bpe.h"
 #include "nn/models/char_mlp.h"
 #include "nn/models/minigpt.h"
 
@@ -29,10 +30,12 @@ double NegLogProb(const real* z, int V, int target) {
     return mx + std::log(sum) - static_cast<double>(z[target]);
 }
 
-// Number of Unicode characters each token id stands for.
+// Number of characters each token id stands for.
 std::vector<size_t> CharsPerId(const Tokenizer& tok, int V) {
     std::vector<size_t> n(static_cast<size_t>(V));
-    for (int id = 0; id < V; ++id) n[static_cast<size_t>(id)] = utf8_decode(tok.decode({id})).size();
+    // Counting the bytes that start a character also works for byte-level
+    // tokens that end inside a character (ByteBpeTokenizer).
+    for (int id = 0; id < V; ++id) n[static_cast<size_t>(id)] = utf8_char_starts(tok.decode({id}));
     return n;
 }
 

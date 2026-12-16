@@ -17,7 +17,8 @@ Last updated: 2026-12-15.
 | Chapter 2.2.1: one matrix product = the neurons of chapter 1 | merged (PR #10) | `docs/02_tensor_mlp.md`, `docs/images/neuron_to_matrix*.svg`, chapter 8.25 |
 | M6 step 1: chat format and supervised fine-tuning | merged (PRs #12, #13): 99.9 % exact match on unseen synthetic requests | `include/nn/data/chat.h`, sections 4.19, 5.4, 6.15, 8.26 |
 | CI: CUDA build without a GPU (Ubuntu GCC, Windows MSVC) | merged (PR #14) | chapter 7.1 ⑤ |
-| `lm_eval`: exact held-out loss, perplexity, bits per character | this PR | sections 5.4, 6.16 |
+| `lm_eval`: exact held-out loss, perplexity, bits per character | merged (PR #15) | sections 5.4, 6.16 |
+| Byte-level BPE (`--tokenizer bytebpe`) | this PR | sections 3.3, 6.17 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
 **In progress (uncommitted in the working tree, 2026-12-14):** CPU loops in `loss.cpp`, `optim.cpp`, the layers and `minigpt.cpp` read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called only after the cheap checks because its first call initializes CUDA. Since step 2, every `operator[]` checks where the tensor's current copy lives, so this change targets the CPU-path overhead that step 2 introduced.
@@ -67,7 +68,7 @@ Larger runs depend on M1–M3; the rest can start any time.
 - **Done (2026-12-15).** `lm_eval`: exact loss, perplexity and bits per character of a checkpoint on a held-out file (chapter 5.4); the training estimate differs from it by up to 0.06 nats (chapter 6.16)
 - Nucleus (top-p) sampling
 - Batched prefill (prompts of a batch are still prefilled one by one)
-- GPT-2-style byte-level BPE with pre-splitting; faster BPE training (pair counting is O(V²) per merge)
+- **Done (2026-12-15).** GPT-2-style byte-level BPE with pre-splitting and incremental training (`--tokenizer bytebpe`, section 3.3, chapter 6.17). Not yet: loading GPT-2's `vocab.json` / `merges.txt` (M6 step 3)
 - Larger tiny-shakespeare models and longer runs (the 2000-step runs in 6.9 are still improving)
 
 ### M5. Tooling and quality

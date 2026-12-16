@@ -122,9 +122,9 @@ Done:
 - [x] Chapter 2.2.1: why one matrix product equals the neurons of chapter 1, with a static and an animated SVG figure (`tools/make_neuron_matrix_svg.py`) and the Mermaid flow in [chapter 8.25](docs/08_diagrams.md)
 - [x] Chat fine-tuning (SFT), [ROADMAP.md](ROADMAP.md) M6 step 1: chat special tokens, JSON Lines conversations, loss on the answer tokens only (`gpt_train --chat`, `--init-from`), generation that stops at `<|end|>`, `lm_chat` and synthetic instruction tasks (`chat_tasks`); theory in [section 4.19](docs/04_transformer_gpt.md), results in [chapter 6.15](docs/06_results.md)
 - [x] `lm_eval`: exact loss, perplexity and bits per character of a checkpoint on a held-out text, with `--val-fraction` for the training split and `--stride` for longer context ([chapter 5.4](docs/05_usage.md), results in [chapter 6.16](docs/06_results.md))
+- [x] GPT-2-style byte-level BPE (`--tokenizer bytebpe`): 256 byte ids, GPT-2 pre-splitting with Unicode letter/number classes, incremental training (0.18 s for 8,192 tokens on tiny-shakespeare); 2.1 % lower loss per character than the character BPE at the same vocabulary ([section 3.3](docs/03_language_model.md), [chapter 6.17](docs/06_results.md))
 
 Next (models and training):
-- [ ] GPT-2-style byte-level BPE with pre-splitting into words; faster BPE training for large vocabularies (pair counting is O(V²) per merge today)
 - [ ] Batched *prefill*: prompts of a batch are still prefilled one by one; only the per-token steps are batched
 - [ ] Nucleus (top-p) sampling
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)

@@ -87,6 +87,7 @@ set(NN_SOURCES
   src/data/pattern_dataset.cpp
   src/data/tokenizer.cpp
   src/data/bpe_tokenizer.cpp
+  src/data/byte_bpe.cpp
   src/data/text_dataset.cpp
   src/data/json.cpp
   src/data/chat.cpp

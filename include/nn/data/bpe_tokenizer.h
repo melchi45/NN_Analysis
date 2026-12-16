@@ -44,7 +44,7 @@ private:
     std::vector<std::string> pieces_;          // UTF-8 string of every token
 };
 
-// "char" or "bpe" (with the target vocabulary size) built from text.
+// "char", "bpe" or "bytebpe" (with the target vocabulary size) built from text.
 std::unique_ptr<Tokenizer> build_tokenizer(const std::string& kind, const std::string& text, int bpe_vocab);
 
 // Average number of characters (code points) per token for this text: used

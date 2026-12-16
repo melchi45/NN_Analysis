@@ -508,6 +508,41 @@ Observations:
 3. **The overfitted sample GPT gets worse with full context.** With `--stride 1` (63 tokens of context for nearly every token) it scores 1.9741 instead of 1.9104. The model is overfitted (6.4); this was not examined further.
 4. `lm_eval` scores the tiny-shakespeare split at about 11,000 tokens per second with the default stride on the CPU, and at about 45,000 (2.5 s) with the CUDA build on the RTX 2000 Ada of 6.11, with the same loss to the printed four digits. The cost grows with context/stride, because every window is a full forward pass.
 
+
+## 6.17 Byte-level BPE on tiny-shakespeare
+
+With the same vocabulary of 512 tokens, the GPT-2-style byte-level BPE (section 3.3) gives a 2.1 % lower loss per character than the character BPE of run C, although its tokens are shorter. Its tokenizer also trains almost 50× faster at 2,048 tokens (0.16 s against 7.66 s).
+
+Setup: Windows 11, MSVC 19.44, CPU build with OpenMP (20 threads), tiny-shakespeare (1,115,394 characters). Model and schedule of run C in 6.9: block 128, 4 layers, 4 heads, C = 128, RoPE, dropout 0.1, batch 16, 2,000 steps, lr 1e-3, seed 1. Run C was trained again with this build and gave the same validation loss as in 6.9 (3.5502 per token).
+
+**Tokenizer training** (`gpt_train` prints the time):
+
+| Tokenizer | Vocabulary | Training time | Characters per token |
+|---|---|---|---|
+| `bpe` (characters, dense pair table) | 512 | 0.58 s | 2.217 |
+| `bpe` | 2,048 | 7.66 s | 3.188 |
+| `bytebpe` (bytes, GPT-2 pre-splitting, incremental) | 512 | 0.14 s | 1.939 |
+| `bytebpe` | 2,048 | 0.16 s | 2.871 |
+| `bytebpe` | 8,192 | 0.18 s | 3.515 |
+
+**Training runs** (exact values from `lm_eval` on the last 100,000 characters of the file, which lie in the validation part of both runs; `--stride 64`):
+
+| Run | Tokenizer | Parameters | Training estimate per char | **`lm_eval` bits per char** | `lm_eval` nats per char | Train/val gap per char | Time |
+|---|---|---|---|---|---|---|---|
+| C | `bpe` 512 | 924,416 | 1.601 | 2.329 | 1.614 | 0.20 | 19.2 min |
+| D | `bytebpe` 512 | 924,416 | 1.540 | **2.281** | **1.581** | 0.14 | 19.7 min |
+
+(Training estimate per char = best validation loss per token ÷ characters per token of the whole text, as printed by `gpt_train`. Without overlap, `lm_eval` gives 2.342 and 2.294 bits per character.)
+
+Samples of run D (`--prompt ROMEO: --temperature 0.8`): `ROMEO:` / `Pleeper, sir, they are good offend it were` / `...` / `Come, and every such a king better'd upon,` / `Lance her fairly; and I will reforce the much,`
+
+Observations:
+
+1. **Byte-level BPE wins although it sees less text.** At 1.94 characters per token, run D processed about 7.9 M characters in 2,000 steps against 9.1 M for run C, and its 128-token context covers about 250 characters instead of 280. It still ends 0.049 bits per character lower. Pre-splitting keeps every token inside a word, a number or a run of punctuation, and a word with its leading space is always the same token sequence.
+2. **Less overfitting.** The train/validation gap per character is 0.14 for run D and 0.20 for run C.
+3. **The 256 byte ids cost vocabulary.** Tiny-shakespeare uses 65 distinct characters, so 191 of the 256 base ids never occur, and run D has 256 merges against 447 for run C. That is why its tokens are shorter at the same vocabulary size; on text with many scripts (Korean, for example) the byte base is what makes every character encodable at all.
+4. **Training cost no longer grows with the vocabulary.** The character BPE recounts a dense V × V table for every merge, so 2,048 tokens take 13× longer than 512. The incremental byte-level trainer spends most of its time splitting the text and stays below 0.2 s up to 8,192 tokens.
+
 ---
 
 ### Sources
