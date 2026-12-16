@@ -48,6 +48,8 @@ void PrintUsage() {
         "  --eval-answers N     chat: validation answers scored at the end (0 = all) [500]\n"
         "  --target-exact X     chat: exit code 1 if the exact-match rate is below X\n"
         "  --block N            context length T                [64]\n"
+        "                       with --init-from: training window, at most the\n"
+        "                       checkpoint's block size (which it keeps) [block size]\n"
         "  --layers N           transformer blocks              [4]\n"
         "  --heads N            attention heads                 [4]\n"
         "  --embd N             embedding size C                [64]\n"
@@ -205,7 +207,10 @@ int main(int argc, char** argv) {
     model.set_training(true);
 
     const int B = args.i("batch", 16);
-    const int T = cfg.block_size;
+    // A loaded model keeps its block size (positions, checkpoint); --block can
+    // only shorten the training window, which saves activation memory.
+    const int T = init && args.has("block") ? std::max(1, std::min(args.i("block", cfg.block_size), cfg.block_size))
+                                            : cfg.block_size;
 
     // Plain text: random windows. Chat: one conversation per row; the
     // evaluation sets always score the answer tokens only, so runs with
@@ -245,8 +250,8 @@ int main(int argc, char** argv) {
     std::printf("model gpt: block %d, layers %d, heads %d, embd %d, tied %d, dropout %.3f, rope %d, parameters %zu\n",
                 cfg.block_size, cfg.n_layer, cfg.n_head, cfg.n_embd, cfg.tie_weights,
                 cfg.dropout_permille / 1000.0, cfg.rope, model.num_parameters());
-    std::printf("batch %d x grad-accum %d = %d sequences (%d tokens) per optimizer step\n", B, accum,
-                B * accum, B * accum * T);
+    std::printf("batch %d x grad-accum %d = %d sequences (%d tokens) per optimizer step%s\n", B, accum,
+                B * accum, B * accum * T, T < cfg.block_size ? " (training window shorter than the block size)" : "");
     std::printf("uniform-guess loss ln(V) = %.4f\n", std::log(static_cast<double>(tok->vocab_size())));
 
     // ----- resume ---------------------------------------------------------

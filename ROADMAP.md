@@ -21,7 +21,8 @@ Last updated: 2026-12-16.
 | Byte-level BPE (`--tokenizer bytebpe`) | merged (PR #16) | sections 3.3, 6.17 |
 | GPT-2 small import (`gpt2_import`, GPT-2 vocabulary) | merged (PR #17) | sections 3.3, 5.4, 6.18 |
 | Top-p (nucleus) sampling | merged (PR #18) | sections 3.7, 6.19, 8.9 |
-| Batched prefill | this PR | sections 4.10, 4.17, 6.20, 8.19 |
+| Batched prefill | merged (PR #19) | sections 4.10, 4.17, 6.20, 8.19 |
+| GPT-2 fine-tuning check (`--init-from` with a shorter `--block`) | this PR | sections 5.4, 6.21 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
 **In progress (uncommitted in the working tree, 2026-12-14):** CPU loops in `loss.cpp`, `optim.cpp`, the layers and `minigpt.cpp` read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called only after the cheap checks because its first call initializes CUDA. Since step 2, every `operator[]` checks where the tensor's current copy lives, so this change targets the CPU-path overhead that step 2 introduced.
@@ -86,7 +87,7 @@ From a model that continues text to one that answers requests. Full plan, estima
 
 1. **Done (2026-12-15).** Chat format and supervised fine-tuning in the engine: special tokens (`ChatTokenizer`), JSON Lines conversations, `ChatDataset` with a loss mask (`SoftmaxCrossEntropy::kIgnore`), `gpt_train --chat` / `--init-from`, stop tokens in `generate` / `generate_batch`, `lm_chat`, and the synthetic task generator `chat_tasks`. Exit met: a 0.81 M parameter GPT answers 1,199 of 1,200 unseen test requests exactly, every task ≥ 99.5 % (chapter 6.15). Training on every token (`--loss-on all`) learns the answers 2–3× slower at the start but ends at the same accuracy on these tasks (99.75 %).
 2. Preference tuning with DPO.
-3. Import GPT-2 small (124 M) weights; SFT and DPO on it. Needs byte-level BPE (M4). **Import done (2026-12-16):** `gpt2_import`, token ids, loss and greedy text equal Hugging Face transformers (chapter 6.18). Not yet: fine-tuning it (memory and speed of a 124 M model in training, M2).
+3. Import GPT-2 small (124 M) weights; SFT and DPO on it. Needs byte-level BPE (M4). **Import done (2026-12-16):** `gpt2_import`, token ids, loss and greedy text equal Hugging Face transformers (chapter 6.18). **Fine-tuning checked (2026-12-16, chapter 6.21):** 618 tokens/s on the GPU with windows of 256, 3.6 GB host + 2.8 GB GPU; 300 steps on tiny-shakespeare give 1.538 bits per character (zero-shot 1.870). Windows of 1,024 run at 191 tokens/s: attention and the softmax still run on the CPU (M2). Next: SFT on GPT-2.
 4. A 20–30 M parameter base model trained from scratch. Needs M2 and mixed precision (M3).
 5. Evaluation on a fixed request set, growing with each step; retrieval as an option.
 

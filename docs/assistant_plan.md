@@ -76,6 +76,7 @@ Training a model that already knows English costs far more than this PC offers, 
 - **Done (2026-12-16, chapter 6.18).** `gpt2_import` (C++) reads `model.safetensors` and writes an NN_Analysis checkpoint, transposing GPT-2's Conv1D matrices (test in `test_lm`).
 - **Done.** GPT-2's `vocab.json` and `merges.txt` load into `ByteBpeTokenizer` (50,257 tokens).
 - **Done.** Check against Hugging Face transformers (`tools/gpt2_reference.py`): identical token ids on 338,025 tokens, loss equal to 4 decimals, identical greedy text.
+- **Checked (2026-12-16, chapter 6.21).** Full fine-tuning runs: 618 tokens/s on the GPU with windows of 256 (3.6 GB host, 2.8 GB GPU); 300 steps on tiny-shakespeare lower held-out 1.870 → 1.538 bits per character. Windows of 1,024 run at 191 tokens/s until attention moves to the GPU (M2).
 - Then SFT (phase 1) and DPO (phase 2) on GPT-2 in the engine. Memory for full fine-tuning in fp32: weights, gradients and two AdamW moments ≈ 16 bytes × 124 M ≈ 2 GB plus activations, which fits 16 GB.
 
 Exit: an SFT GPT-2 in `lm_chat` answering the domain test set better than the phase 3 model (same scoring), both numbers in chapter 6.

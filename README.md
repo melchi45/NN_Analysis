@@ -124,6 +124,7 @@ Done:
 - [x] `lm_eval`: exact loss, perplexity and bits per character of a checkpoint on a held-out text, with `--val-fraction` for the training split and `--stride` for longer context ([chapter 5.4](docs/05_usage.md), results in [chapter 6.16](docs/06_results.md))
 - [x] GPT-2-style byte-level BPE (`--tokenizer bytebpe`): 256 byte ids, GPT-2 pre-splitting with Unicode letter/number classes, incremental training (0.18 s for 8,192 tokens on tiny-shakespeare); 2.1 % lower loss per character than the character BPE at the same vocabulary ([section 3.3](docs/03_language_model.md), [chapter 6.17](docs/06_results.md))
 - [x] GPT-2 small (124 M) in the engine (`gpt2_import`): GPT-2's vocabulary and weights load into `MiniGPT`; token ids, loss and greedy text equal Hugging Face transformers; 1.87 bits per character zero-shot on tiny-shakespeare ([section 5.4](docs/05_usage.md), [chapter 6.18](docs/06_results.md))
+- [x] Fine-tuning GPT-2 small (`gpt_train --init-from`, `--block` as the training window): 618 tokens/s on the GPU, 1.870 → 1.538 bits per character on tiny-shakespeare after 300 steps ([chapter 6.21](docs/06_results.md))
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)
