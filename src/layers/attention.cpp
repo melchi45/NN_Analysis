@@ -146,54 +146,72 @@ Tensor CausalSelfAttention::forward_cached(const Tensor& x, std::vector<real>& k
     if (x.ndim() != 3 || x.dim(0) != 1 || x.dim(2) != C_) {
         throw std::invalid_argument("forward_cached: expected [1,T,C], got " + x.shape_str());
     }
-    const int Tn = x.dim(1), C = C_, NH = NH_, hs = C / NH;
-    const int past = static_cast<int>(k_cache.size() / static_cast<size_t>(C));
-
-    Tensor q3 = qkv.forward(x);  // [1, Tn, 3C]
-    for (int t = 0; t < Tn; ++t) {
-        real* row = q3.data() + static_cast<size_t>(t) * 3 * C;
-        if (rope_) {
-            for (int h = 0; h < NH; ++h) {
-                rope_rotate(row + h * hs, hs, pos0 + t, rope_theta_, false);
-                rope_rotate(row + C + h * hs, hs, pos0 + t, rope_theta_, false);
-            }
-        }
-        k_cache.insert(k_cache.end(), row + C, row + 2 * C);
-        v_cache.insert(v_cache.end(), row + 2 * C, row + 3 * C);
-    }
-    Tensor out({1, Tn, C});
-    for (int t = 0; t < Tn; ++t)
-        for (int h = 0; h < NH; ++h)
-            attend_cached(q3.data() + static_cast<size_t>(t) * 3 * C + h * hs, k_cache, v_cache,
-                          past + t + 1, h, out.data() + static_cast<size_t>(t) * C + h * hs);
-    return proj.forward(out);
+    return forward_cached_packed(x, {&k_cache}, {&v_cache}, {pos0}, {x.dim(1)});
 }
 
 Tensor CausalSelfAttention::forward_cached_batch(const Tensor& x,
                                                  const std::vector<std::vector<real>*>& k_caches,
                                                  const std::vector<std::vector<real>*>& v_caches,
                                                  const std::vector<long long>& positions) {
-    const int Bn = x.dim(0), C = C_, NH = NH_, hs = C / NH;
-    if (x.dim(1) != 1 || static_cast<int>(k_caches.size()) != Bn) {
+    if (x.ndim() != 3 || x.dim(1) != 1 || static_cast<int>(k_caches.size()) != x.dim(0)) {
         throw std::invalid_argument("forward_cached_batch: expected [Bn,1,C] and Bn caches");
     }
-    Tensor q3 = qkv.forward(x);  // one matrix product for all sequences
-    Tensor out({Bn, 1, C});
-    for (int b = 0; b < Bn; ++b) {
-        real* row = q3.data() + static_cast<size_t>(b) * 3 * C;
+    return forward_cached_packed(x, k_caches, v_caches, positions, std::vector<int>(k_caches.size(), 1));
+}
+
+Tensor CausalSelfAttention::forward_cached_packed(const Tensor& x,
+                                                  const std::vector<std::vector<real>*>& k_caches,
+                                                  const std::vector<std::vector<real>*>& v_caches,
+                                                  const std::vector<long long>& positions,
+                                                  const std::vector<int>& counts) {
+    const int C = C_, NH = NH_, hs = C / NH;
+    const size_t S = counts.size();
+    if (x.cols() != C || k_caches.size() != S || v_caches.size() != S || positions.size() != S) {
+        throw std::invalid_argument("forward_cached_packed: sizes do not match");
+    }
+    // Row r of x belongs to sequence seq[r]; it is that sequence's new token
+    // number t, so it attends to rows [0, past + t + 1) of that cache.
+    std::vector<int> seq, rows_seen;
+    for (size_t s = 0; s < S; ++s) {
+        const int past = static_cast<int>(k_caches[s]->size() / static_cast<size_t>(C));
+        for (int t = 0; t < counts[s]; ++t) {
+            seq.push_back(static_cast<int>(s));
+            rows_seen.push_back(past + t + 1);
+        }
+    }
+    const int N = static_cast<int>(seq.size());
+    if (N != x.rows()) throw std::invalid_argument("forward_cached_packed: rows != sum of counts");
+
+    Tensor q3 = qkv.forward(x);  // one matrix product for every new row of every sequence
+    real* Q = q3.data();
+    for (int r = 0, t = 0; r < N; ++r) {
+        const size_t s = static_cast<size_t>(seq[static_cast<size_t>(r)]);
+        t = (r > 0 && seq[static_cast<size_t>(r - 1)] == seq[static_cast<size_t>(r)]) ? t + 1 : 0;
+        real* row = Q + static_cast<size_t>(r) * 3 * C;
         if (rope_) {
             for (int h = 0; h < NH; ++h) {
-                rope_rotate(row + h * hs, hs, positions[static_cast<size_t>(b)], rope_theta_, false);
-                rope_rotate(row + C + h * hs, hs, positions[static_cast<size_t>(b)], rope_theta_, false);
+                rope_rotate(row + h * hs, hs, positions[s] + t, rope_theta_, false);
+                rope_rotate(row + C + h * hs, hs, positions[s] + t, rope_theta_, false);
             }
         }
-        std::vector<real>& kc = *k_caches[static_cast<size_t>(b)];
-        std::vector<real>& vc = *v_caches[static_cast<size_t>(b)];
-        kc.insert(kc.end(), row + C, row + 2 * C);
-        vc.insert(vc.end(), row + 2 * C, row + 3 * C);
-        const int rows = static_cast<int>(kc.size() / static_cast<size_t>(C));
-        for (int h = 0; h < NH; ++h)
-            attend_cached(row + h * hs, kc, vc, rows, h, out.data() + static_cast<size_t>(b) * C + h * hs);
+        k_caches[s]->insert(k_caches[s]->end(), row + C, row + 2 * C);
+        v_caches[s]->insert(v_caches[s]->end(), row + 2 * C, row + 3 * C);
+    }
+    std::vector<int> shape = x.shape();
+    Tensor out(shape);
+    real* O = out.data();
+    // Every (row, head) pair writes its own slice of out and only reads the
+    // caches, so it can run in parallel without changing any result.
+    long long work = 0;
+    for (int r = 0; r < N; ++r) work += static_cast<long long>(rows_seen[static_cast<size_t>(r)]) * C;
+    const int pairs = N * NH;
+    (void)work;
+#pragma omp parallel for schedule(dynamic, 4) if (work >= 32768)
+    for (int rh = 0; rh < pairs; ++rh) {
+        const int r = rh / NH, h = rh % NH;
+        const size_t s = static_cast<size_t>(seq[static_cast<size_t>(r)]);
+        attend_cached(Q + static_cast<size_t>(r) * 3 * C + h * hs, *k_caches[s], *v_caches[s],
+                      rows_seen[static_cast<size_t>(r)], h, O + static_cast<size_t>(r) * C + h * hs);
     }
     return proj.forward(out);
 }

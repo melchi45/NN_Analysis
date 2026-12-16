@@ -290,6 +290,38 @@ static void TestRopeSlidingCache() {
     CHECK(SlidingDiff(2) > 0.0);   // longer effective context: differs by design
 }
 
+// Batched prefill: all prompts of a batch go through the model in one pass,
+// packed row after row. The logits after the prompt and after every further
+// token must equal those of prefilling each prompt on its own, bit for bit
+// (the position-wise layers compute rows independently), for prompts of
+// different lengths, an empty one, one longer than the window, with learned
+// positions and with RoPE, and with a tied head.
+static void TestBatchedPrefill() {
+    std::printf("[batched prefill]\n");
+    for (int rope = 0; rope <= 1; ++rope)
+        for (int tie = 0; tie <= 1; ++tie) {
+            GPTConfig c = SmallGPT(13, 8, rope, 0);
+            c.tie_weights = tie;
+            Rng rng(61 + 2 * rope + tie);
+            MiniGPT model(c, rng);
+            model.set_training(false);
+            const std::vector<std::vector<int>> prompts = {
+                {1}, {2, 3, 4}, {}, {5, 6, 7, 8, 9, 10}, {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}};
+            const std::vector<int> next = {3, 7, 1, 12, 4};
+            std::vector<Tensor> batch = model.begin_generation_batch(prompts);
+            CHECK(batch.size() == prompts.size());
+            std::vector<std::vector<Tensor>> steps(3);
+            for (auto& st : steps) st = model.continue_generation_batch(next);
+            double worst = 0;
+            for (size_t i = 0; i < prompts.size(); ++i) {
+                worst = std::fmax(worst, MaxDiff(batch[i], model.begin_generation(prompts[i])));
+                for (auto& st : steps) worst = std::fmax(worst, MaxDiff(st[i], model.continue_generation(next[i])));
+            }
+            std::printf("  rope=%d tie=%d: max |packed - one by one| = %.3g\n", rope, tie, worst);
+            CHECK(worst == 0.0);
+        }
+}
+
 // Batched generation must give the same tokens as generating every prompt
 // separately (greedy sampling), for prompts of different lengths and past
 // the end of the window, with learned positions and with RoPE.
@@ -956,6 +988,7 @@ int main(int argc, char** argv) {
     TestDropoutModes();
     TestRopeSlidingCache();
     TestBatchGeneration();
+    TestBatchedPrefill();
     TestBpe(dir);
     TestTopP();
     TestByteBpe(dir);

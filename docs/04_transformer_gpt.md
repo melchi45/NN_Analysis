@@ -186,7 +186,7 @@ The structure is the same as the classic training loop of chapter 1 (`Set_Value 
 2. in every block: LayerNorm, the `qkv` projection **of the new position only**, appending its $k_t, v_t$ to the cache, attention of $q_t$ over the $t+1$ cached keys and values, the output projection and the MLP **of the new position only**,
 3. `ln_f` and the output head for one position.
 
-The cost per token drops to $O(t \cdot C)$ for attention plus $O(C^2)$ for the projections. The prompt itself is processed in one "prefill" call that fills the cache for all prompt positions at once.
+The cost per token drops to $O(t \cdot C)$ for attention plus $O(C^2)$ for the projections. The prompt itself is processed in one "prefill" call that fills the cache for all prompt positions at once. Only the logits of the last prompt position are needed, so `ln_f` and the output head run on that row alone; both work row by row, so this changes no number. For GPT-2 (V = 50,257) the head is a large share of the work: a prompt of P tokens would otherwise cost $2 \cdot P \cdot 768 \cdot 50{,}257$ multiply-adds in the head alone.
 
 ```
 begin_generation(prompt)   -> forward_incremental(prompt)   cache: [0 .. P-1]
@@ -291,7 +291,7 @@ Because rotations compose, $R(p\theta)^\top R(s\theta) = R((s-p)\theta)$, the sc
 
 ## 4.17 Batched generation
 
-`generate_batch(model, prompts, n, ...)` generates several texts at once. Each sequence has its own `KVCache` (keys, values, tokens, length, absolute position). Prompts of different lengths are prefilled one by one. After that, every step processes **one new token of every sequence together**:
+`generate_batch(model, prompts, n, ...)` generates several texts at once. Each sequence has its own `KVCache` (keys, values, tokens, length, absolute position). The prompts, whatever their lengths, are prefilled **in one pass**: their positions are packed one after another into one matrix of $\sum_i P_i$ rows (no padding), so every projection and MLP is one matrix product, and each row attends only to the rows of its own prompt. After that, every step processes **one new token of every sequence together**:
 
 | Part of the step | How |
 |---|---|
@@ -299,7 +299,9 @@ Because rotations compose, $R(p\theta)^\top R(s\theta) = R((s-p)\theta)$, the sc
 | attention | per sequence, against that sequence's own cache |
 | full caches | per sequence: RoPE slides, learned positions rebuild |
 
-Sampling draws the sequences in order 0..N-1 from one RNG. With greedy decoding the batched result is identical to generating each prompt separately; a test checks this for learned positions and RoPE, across the window boundary. The speed-up comes from turning N matrix-vector products into one matrix-matrix product (chapter 6.9).
+Prefill and the steps use the same packed form (`CausalSelfAttention::forward_cached_packed`): sequence $s$ brings $n_s$ new rows (the prompt length for the prefill, 1 for a step), the projections run once over all rows, and row $t$ of sequence $s$ attends to the first $\text{past}_s + t + 1$ rows of cache $s$. The linear layers compute every output row from its input row alone, in a fixed order, so the logits equal those of prefilling each prompt on its own **bit for bit** (`TestBatchedPrefill`, maximum difference 0).
+
+Sampling draws the sequences in order 0..N-1 from one RNG. With greedy decoding the batched result is identical to generating each prompt separately; a test checks this for learned positions and RoPE, across the window boundary. The speed-up comes from turning N matrix-vector products into one matrix-matrix product (chapter 6.9), and for the prefill from one larger matrix product instead of N smaller ones (chapter 6.20).
 
 ---
 

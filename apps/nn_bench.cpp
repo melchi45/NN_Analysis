@@ -191,6 +191,25 @@ int main(int argc, char** argv) {
     std::printf("generate %d prompts x %d tokens: one by one %.0f tokens/s, batched %.0f tokens/s (%.1fx)\n",
                 NP, T - 1, NP * (T - 1) / g_seq, NP * (T - 1) / g_bat, g_seq / g_bat);
 
+    // 5) Prefill: 8 prompts of different lengths (T/4 to T/2 tokens), one
+    //    after another vs. packed into one pass (begin_generation_batch).
+    std::vector<std::vector<int>> long_prompts;
+    long long prompt_tokens = 0;
+    for (int i = 0; i < NP; ++i) {
+        std::vector<int> p(static_cast<size_t>(T / 4 + i * (T / 4) / (NP - 1)));
+        for (size_t t = 0; t < p.size(); ++t) p[t] = static_cast<int>((t * 7 + static_cast<size_t>(i)) % cfg.vocab_size);
+        prompt_tokens += static_cast<long long>(p.size());
+        long_prompts.push_back(p);
+    }
+    const double p_seq = TimeIt([&]() {
+        for (auto& p : long_prompts) model.begin_generation(p);
+    }, min_secs);
+    const double p_bat = TimeIt([&]() { model.begin_generation_batch(long_prompts); }, min_secs);
+    results.push_back({gname.str() + " prefill 8 prompts (one by one)", "tokens/s", prompt_tokens / p_seq});
+    results.push_back({gname.str() + " prefill 8 prompts (batched)", "tokens/s", prompt_tokens / p_bat});
+    std::printf("prefill %d prompts (%lld tokens): one by one %.0f tokens/s, batched %.0f tokens/s (%.1fx)\n", NP,
+                prompt_tokens, prompt_tokens / p_seq, prompt_tokens / p_bat, p_seq / p_bat);
+
     const std::string json_path = args.str("json", "bench.json");
     std::ofstream js(json_path);
     js << "[\n";
