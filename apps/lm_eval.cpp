@@ -28,7 +28,9 @@ int main(int argc, char** argv) {
             "  --max-tokens N    score at most the first N tokens (after the split)     [0 = all]\n"
             "  --stride S        GPT: move the context window by S tokens; smaller = longer\n"
             "                    context per token, slower                [0 = context length]\n"
-            "  --batch N         windows per forward pass                                [16]\n"
+            "  --batch N         windows per forward pass (at most)                      [16]\n"
+            "  --max-memory G    GPT: lower the batch until one forward pass needs about\n"
+            "                    G GiB (logits, attention weights, activations); 0 = off [2]\n"
             "  --dump-tokens F   write the token ids of the whole text to F, one per line\n";
         return args.has("help") ? 0 : 2;
     }
@@ -70,6 +72,7 @@ int main(int argc, char** argv) {
         EvalOptions opt;
         opt.stride = args.i("stride", 0);
         opt.batch = args.i("batch", 16);
+        opt.max_gib = args.d("max-memory", 2.0);
         const auto t0 = std::chrono::steady_clock::now();
         const EvalResult r = evaluate_tokens(*model, *tok, tokens, opt);
         const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
@@ -82,6 +85,8 @@ int main(int argc, char** argv) {
         std::printf("perplexity      %.3f\n", r.perplexity());
         std::printf("bits per token  %.4f\n", r.bits_per_token());
         std::printf("bits per char   %.4f\n", r.bits_per_char());
+        std::printf("batch           %d per forward pass%s\n", r.batch,
+                    r.batch < opt.batch ? " (lowered to fit --max-memory)" : "");
         std::printf("time            %.2f s (%.0f tokens/s)\n", sec,
                     sec > 0 ? static_cast<double>(r.tokens) / sec : 0.0);
     } catch (const std::exception& e) {

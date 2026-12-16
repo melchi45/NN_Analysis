@@ -55,6 +55,22 @@ void Accumulate(const Tensor& logits, const std::vector<int>& targets, const std
 
 constexpr int kSkip = -1;
 
+// Windows per forward pass: opt.batch, lowered until the estimated memory of
+// one pass fits opt.max_gib. Per window of T tokens the forward pass keeps
+// the logits T*V (counted twice: host and GPU copy in the CUDA build), the
+// attention weights layers*heads*T*T and about 16*C activations per position
+// and layer (qkv, attention output, LayerNorms, MLP with its 4C hidden layer).
+int GptBatch(const GPTConfig& c, int T, const EvalOptions& opt) {
+    const int B = std::max(1, opt.batch);
+    if (opt.max_gib <= 0) return B;
+    const double t = static_cast<double>(T);
+    const double per_window = static_cast<double>(sizeof(real)) *
+                              (2.0 * t * c.vocab_size + static_cast<double>(c.n_layer) * c.n_head * t * t +
+                               16.0 * c.n_layer * t * c.n_embd);
+    const double fit = std::floor(opt.max_gib * 1024.0 * 1024.0 * 1024.0 / per_window);
+    return static_cast<int>(std::max(1.0, std::min(static_cast<double>(B), fit)));
+}
+
 // Windows of T tokens moved by `stride`; window w covers inputs
 // [s, s+T) and targets [s+1, s+T+1) and scores the targets after `scored`.
 // The last window is moved back to end at the last token, so every window
@@ -65,7 +81,8 @@ EvalResult EvaluateGpt(MiniGPT& model, const std::vector<int>& tokens, const std
     const size_t N = tokens.size();
     const int T = static_cast<int>(std::min<size_t>(static_cast<size_t>(model.context_size()), N - 1));
     const int stride = opt.stride > 0 ? std::min(opt.stride, T) : T;
-    const int B = std::max(1, opt.batch);
+    const int B = GptBatch(model.cfg(), T, opt);
+    r.batch = B;
 
     // Window starts and the first target index (into tokens) each one scores.
     std::vector<size_t> starts, first;
@@ -103,6 +120,7 @@ EvalResult EvaluateCharMlp(CharMLP& model, const std::vector<int>& tokens, const
     const size_t N = tokens.size();
     const int n = model.context_size();
     const size_t rows = static_cast<size_t>(std::max(1, opt.batch)) * 16;
+    r.batch = std::max(1, opt.batch);
     std::vector<int> x, y;
     for (size_t t0 = 1; t0 < N; t0 += rows) {
         const size_t nb = std::min(rows, N - t0);

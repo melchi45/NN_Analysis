@@ -245,6 +245,7 @@ python tools/plot_attention.py att.json att.png --layers 0,3   # needs matplotli
 - Character MLP checkpoints score each token from the n tokens before it, padded on the left as in generation.
 - Characters that the checkpoint's tokenizer does not know are skipped, with a warning that says how many.
 - `--dump-tokens F` writes the token ids of the whole text to F, one per line (used to compare the GPT-2 tokenizer with the reference, chapter 6.18).
+- `--batch N` windows go through the model at once, but never more than fit `--max-memory G` GiB (default 2): one forward pass keeps the logits, every layer's attention weights and the block activations, about 1.6 GiB per 1,024-token window of GPT-2 small, so GPT-2 is scored one window at a time. The output line `batch` shows the number used. The result does not depend on it.
 
 ### gpt2_import
 ```bash

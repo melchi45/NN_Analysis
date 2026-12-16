@@ -32,7 +32,6 @@ Last updated: 2026-12-16.
 - Step 2 has no measurement section. The README's step 2 item points at chapter 6.12, whose numbers were taken with step 1.
 - CI builds and tests the CUDA configuration on runners without a GPU (chapter 7.1 ⑤), so the GPU path itself (`test_cuda`) is still checked only on a local GPU.
 - M6 step 1 trains with `SoftmaxCrossEntropy::kIgnore` targets. The GPU softmax cross-entropy planned in M2 must skip those rows and divide by the kept count, or chat training on the GPU will be wrong; `test_gradcheck` and `test_lm` cover the CPU path.
-- `lm_eval` in the CUDA build stops with `bad allocation` on GPT-2 with the default `--batch 16` on a 100,000-character text; `--batch 4` works and gives the CPU numbers (chapter 6.21).
 - `bench.json` in the working tree is a local `nn_bench --json` run; it is not tracked and not compared with anything yet.
 
 ## Plan

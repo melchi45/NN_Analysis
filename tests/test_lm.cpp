@@ -946,6 +946,20 @@ static void TestEvaluate() {
         CHECK(g.tokens == tokens.size() - 1);
         CHECK(g.nats > 0);
     }
+    // The memory budget only lowers the windows per pass; the sum is the
+    // same, bit for bit (every window is computed on its own). A small model
+    // keeps the requested batch under the default budget.
+    {
+        EvalOptions wide, tight;
+        wide.batch = tight.batch = 8;
+        wide.max_gib = 0;        // no limit
+        tight.max_gib = 1e-9;    // one window per pass
+        const EvalResult a = evaluate_tokens(gpt, tok, tokens, wide);
+        const EvalResult b = evaluate_tokens(gpt, tok, tokens, tight);
+        CHECK(a.batch == 8 && b.batch == 1);
+        CHECK(a.nats == b.nats && a.tokens == b.tokens);
+        CHECK(evaluate_tokens(gpt, tok, tokens).batch == 16);
+    }
     // Shorter than the context: one window, the same as stride 1.
     const std::vector<int> few(tokens.begin(), tokens.begin() + 6);
     EvalOptions o2;
