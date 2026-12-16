@@ -36,6 +36,11 @@ public:
     Tensor forward_cached_batch(const Tensor& x, const std::vector<std::vector<real>*>& k_caches,
                                 const std::vector<std::vector<real>*>& v_caches,
                                 const std::vector<long long>& positions);
+    // Several sequences with any number of new tokens each, packed row after
+    // row (see CausalSelfAttention::forward_cached_packed).
+    Tensor forward_cached_packed(const Tensor& x, const std::vector<std::vector<real>*>& k_caches,
+                                 const std::vector<std::vector<real>*>& v_caches,
+                                 const std::vector<long long>& positions, const std::vector<int>& counts);
 
     LayerNorm ln1;
     CausalSelfAttention attn;

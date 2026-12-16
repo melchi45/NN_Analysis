@@ -56,6 +56,17 @@ public:
                                 const std::vector<std::vector<real>*>& v_caches,
                                 const std::vector<long long>& positions);
 
+    // General form of the two above: several sequences, each with its own
+    // cache and any number of new tokens. x holds the new rows of all
+    // sequences one after another (rows() == sum of counts); sequence s owns
+    // counts[s] rows starting at absolute position positions[s]. The qkv and
+    // output projections run once over all rows; each sequence attends only to
+    // its own cache. Every output row equals forward_cached() on that
+    // sequence alone, bit for bit (the projections compute rows independently).
+    Tensor forward_cached_packed(const Tensor& x, const std::vector<std::vector<real>*>& k_caches,
+                                 const std::vector<std::vector<real>*>& v_caches,
+                                 const std::vector<long long>& positions, const std::vector<int>& counts);
+
     // Rotate (or inverse-rotate) one head vector of size hs for position pos.
     static void rope_rotate(real* v, int hs, long long pos, real theta, bool inverse);
 

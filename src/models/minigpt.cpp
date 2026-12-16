@@ -136,31 +136,73 @@ void MiniGPT::reset(KVCache& c) const {
 }
 
 Tensor MiniGPT::forward_incremental(KVCache& c, const std::vector<int>& new_ids) {
-    const int Tn = static_cast<int>(new_ids.size());
-    if (c.len + Tn > cfg_.block_size) throw std::logic_error("MiniGPT: KV cache would exceed block_size");
-    std::vector<int> pos(static_cast<size_t>(Tn));
-    for (int t = 0; t < Tn; ++t) pos[static_cast<size_t>(t)] = c.len + t;  // learned positions: row index
-    Tensor x = embed(new_ids, pos, 1, Tn);
-    for (size_t l = 0; l < blocks_.size(); ++l)
-        x = blocks_[l]->forward_cached(x, c.k[l], c.v[l], c.next_pos);  // rope: absolute position
-    Tensor logits = head_forward(ln_f_.forward(x));
-    c.len += Tn;
-    c.next_pos += Tn;
-    c.tokens.insert(c.tokens.end(), new_ids.begin(), new_ids.end());
-    Tensor last({cfg_.vocab_size});
-    const real* src = logits.data() + static_cast<size_t>(Tn - 1) * cfg_.vocab_size;
-    std::copy(src, src + cfg_.vocab_size, last.data());
-    return last;
+    return forward_packed({&c}, {new_ids}).at(0);
 }
 
-Tensor MiniGPT::prefill(KVCache& c, const std::vector<int>& prompt) {
-    reset(c);
+std::vector<Tensor> MiniGPT::forward_packed(const std::vector<KVCache*>& caches,
+                                            const std::vector<std::vector<int>>& new_ids) {
+    const size_t S = caches.size();
+    std::vector<int> ids, pos, counts;
+    std::vector<long long> abs_pos;
+    for (size_t s = 0; s < S; ++s) {
+        const KVCache& c = *caches[s];
+        const int Tn = static_cast<int>(new_ids[s].size());
+        if (Tn < 1) throw std::logic_error("MiniGPT: a sequence needs at least one new token");
+        if (c.len + Tn > cfg_.block_size) throw std::logic_error("MiniGPT: KV cache would exceed block_size");
+        ids.insert(ids.end(), new_ids[s].begin(), new_ids[s].end());
+        for (int t = 0; t < Tn; ++t) pos.push_back(c.len + t);  // learned positions: row index
+        counts.push_back(Tn);
+        abs_pos.push_back(c.next_pos);                           // rope: absolute position
+    }
+    const int N = static_cast<int>(ids.size());
+    Tensor x = embed(ids, pos, 1, N);  // [1, N, C]: the new rows of all sequences
+    for (size_t l = 0; l < blocks_.size(); ++l) {
+        std::vector<std::vector<real>*> kc, vc;
+        for (KVCache* c : caches) {
+            kc.push_back(&c->k[l]);
+            vc.push_back(&c->v[l]);
+        }
+        x = blocks_[l]->forward_cached_packed(x, kc, vc, abs_pos, counts);
+    }
+    // Only the last new row of each sequence is needed for the next token:
+    // the final LayerNorm and the head work row by row, so running them on
+    // those rows alone gives the same numbers for a fraction of the cost.
+    const size_t C = static_cast<size_t>(cfg_.n_embd);
+    Tensor last({static_cast<int>(S), cfg_.n_embd});
+    const real* xs = x.data();
+    size_t end = 0;
+    for (size_t s = 0; s < S; ++s) {
+        end += static_cast<size_t>(counts[s]);
+        std::copy(xs + (end - 1) * C, xs + end * C, last.data() + s * C);
+    }
+    Tensor logits = head_forward(ln_f_.forward(last));  // [S, V]
+    std::vector<Tensor> out;
+    const real* lg = logits.data();
+    for (size_t s = 0; s < S; ++s) {
+        KVCache& c = *caches[s];
+        c.len += counts[s];
+        c.next_pos += counts[s];
+        c.tokens.insert(c.tokens.end(), new_ids[s].begin(), new_ids[s].end());
+        Tensor row({cfg_.vocab_size});
+        std::copy(lg + s * static_cast<size_t>(cfg_.vocab_size), lg + (s + 1) * static_cast<size_t>(cfg_.vocab_size),
+                  row.data());
+        out.push_back(row);
+    }
+    return out;
+}
+
+std::vector<int> MiniGPT::cropped(const std::vector<int>& prompt) const {
     std::vector<int> ctx = prompt;
     if (ctx.empty()) ctx.push_back(0);
     if (static_cast<int>(ctx.size()) > cfg_.block_size) {
         ctx.erase(ctx.begin(), ctx.end() - cfg_.block_size);
     }
-    return forward_incremental(c, ctx);  // all prompt positions at once
+    return ctx;
+}
+
+Tensor MiniGPT::prefill(KVCache& c, const std::vector<int>& prompt) {
+    reset(c);
+    return forward_incremental(c, cropped(prompt));  // all prompt positions at once
 }
 
 bool MiniGPT::make_room(KVCache& c, int token, Tensor& logits) {
@@ -197,11 +239,19 @@ Tensor MiniGPT::continue_generation(int token) {
 }
 
 std::vector<Tensor> MiniGPT::begin_generation_batch(const std::vector<std::vector<int>>& prompts) {
-    // Prompts may differ in length, so each one is prefilled on its own.
+    // All prompts in one pass, whatever their lengths: their rows are packed
+    // one after another, so the projections and MLPs see one matrix and each
+    // prompt attends only to its own cache.
     batch_caches_.assign(prompts.size(), KVCache());
-    std::vector<Tensor> out;
-    for (size_t i = 0; i < prompts.size(); ++i) out.push_back(prefill(batch_caches_[i], prompts[i]));
-    return out;
+    if (prompts.empty()) return {};
+    std::vector<KVCache*> caches;
+    std::vector<std::vector<int>> ids;
+    for (size_t i = 0; i < prompts.size(); ++i) {
+        reset(batch_caches_[i]);
+        caches.push_back(&batch_caches_[i]);
+        ids.push_back(cropped(prompts[i]));
+    }
+    return forward_packed(caches, ids);
 }
 
 std::vector<Tensor> MiniGPT::continue_generation_batch(const std::vector<int>& tokens) {
@@ -212,36 +262,15 @@ std::vector<Tensor> MiniGPT::continue_generation_batch(const std::vector<int>& t
         if (!make_room(batch_caches_[i], tokens[i], out[i])) active.push_back(i);
     }
     if (active.empty()) return out;
-    // One step for all remaining sequences: embeddings, LayerNorms, projections,
-    // MLPs and the head run as [Bn, C] matrices; attention per sequence.
-    const int Bn = static_cast<int>(active.size());
-    std::vector<int> ids, pos;
-    std::vector<long long> abs_pos;
+    // One step for all remaining sequences: one new token each.
+    std::vector<KVCache*> caches;
+    std::vector<std::vector<int>> ids;
     for (size_t i : active) {
-        ids.push_back(tokens[i]);
-        pos.push_back(batch_caches_[i].len);
-        abs_pos.push_back(batch_caches_[i].next_pos);
+        caches.push_back(&batch_caches_[i]);
+        ids.push_back({tokens[i]});
     }
-    Tensor x = embed(ids, pos, Bn, 1);
-    for (size_t l = 0; l < blocks_.size(); ++l) {
-        std::vector<std::vector<real>*> kc, vc;
-        for (size_t i : active) {
-            kc.push_back(&batch_caches_[i].k[l]);
-            vc.push_back(&batch_caches_[i].v[l]);
-        }
-        x = blocks_[l]->forward_cached_batch(x, kc, vc, abs_pos);
-    }
-    Tensor logits = head_forward(ln_f_.forward(x));  // [Bn, 1, V]
-    for (int b = 0; b < Bn; ++b) {
-        KVCache& c = batch_caches_[active[static_cast<size_t>(b)]];
-        c.len += 1;
-        c.next_pos += 1;
-        c.tokens.push_back(tokens[active[static_cast<size_t>(b)]]);
-        Tensor row({cfg_.vocab_size});
-        const real* src = logits.data() + static_cast<size_t>(b) * cfg_.vocab_size;
-        std::copy(src, src + cfg_.vocab_size, row.data());
-        out[active[static_cast<size_t>(b)]] = row;
-    }
+    std::vector<Tensor> step = forward_packed(caches, ids);
+    for (size_t b = 0; b < active.size(); ++b) out[active[b]] = step[b];
     return out;
 }
 

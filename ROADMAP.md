@@ -2,7 +2,7 @@
 
 Status and plan of NN_Analysis. The README keeps the short checklist; this file says where the work stands, what comes next in which order, and how each step is accepted.
 
-Last updated: 2026-12-15.
+Last updated: 2026-12-16.
 
 ## Where it stands
 
@@ -20,7 +20,8 @@ Last updated: 2026-12-15.
 | `lm_eval`: exact held-out loss, perplexity, bits per character | merged (PR #15) | sections 5.4, 6.16 |
 | Byte-level BPE (`--tokenizer bytebpe`) | merged (PR #16) | sections 3.3, 6.17 |
 | GPT-2 small import (`gpt2_import`, GPT-2 vocabulary) | merged (PR #17) | sections 3.3, 5.4, 6.18 |
-| Top-p (nucleus) sampling | this PR | sections 3.7, 6.19, 8.9 |
+| Top-p (nucleus) sampling | merged (PR #18) | sections 3.7, 6.19, 8.9 |
+| Batched prefill | this PR | sections 4.10, 4.17, 6.20, 8.19 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
 **In progress (uncommitted in the working tree, 2026-12-14):** CPU loops in `loss.cpp`, `optim.cpp`, the layers and `minigpt.cpp` read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called only after the cheap checks because its first call initializes CUDA. Since step 2, every `operator[]` checks where the tensor's current copy lives, so this change targets the CPU-path overhead that step 2 introduced.
@@ -69,7 +70,7 @@ Larger runs depend on M1–M3; the rest can start any time.
 
 - **Done (2026-12-15).** `lm_eval`: exact loss, perplexity and bits per character of a checkpoint on a held-out file (chapter 5.4); the training estimate differs from it by up to 0.06 nats (chapter 6.16)
 - **Done (2026-12-16).** Nucleus (top-p) sampling: `--top-p` in `lm_generate`, `lm_chat` and `gpt_train` (section 3.7, chapter 6.19)
-- Batched prefill (prompts of a batch are still prefilled one by one)
+- **Done (2026-12-16).** Batched prefill: the prompts of a batch go through the model in one packed pass, and the head runs only on the last prompt row; bit-identical logits, 1.9× faster prefill (sections 4.17, 6.20)
 - **Done (2026-12-15).** GPT-2-style byte-level BPE with pre-splitting and incremental training (`--tokenizer bytebpe`, section 3.3, chapter 6.17). GPT-2's own `vocab.json` / `merges.txt` load since the GPT-2 import (M6 step 3, chapter 6.18).
 - Larger tiny-shakespeare models and longer runs (the 2000-step runs in 6.9 are still improving)
 

@@ -972,9 +972,10 @@ sequenceDiagram
     participant B as TransformerBlock x L
 
     G->>M: begin_generation_batch(prompts)
-    loop every prompt i (different lengths)
-        M->>C: prefill cache i with prompt i
-    end
+    M->>M: pack all prompt positions as one matrix (sum of prompt lengths x C)
+    M->>B: forward_cached_packed: projections for all rows at once, row t of prompt i attends to cache i up to t
+    B->>C: fill cache i with the keys and values of prompt i
+    M->>M: ln_f and head on the last row of each prompt only
     M-->>G: logits for every sequence
     G->>G: sample next token of sequence 0, 1, ..., N-1
     loop every further step
@@ -982,7 +983,7 @@ sequenceDiagram
         M->>C: full cache? RoPE: drop oldest row. Learned positions: rebuild
         M->>M: embed N new tokens as one N x C matrix
         loop every block
-            M->>B: forward_cached_batch(x: N x 1 x C)
+            M->>B: forward_cached_packed(x: N x C, one row per sequence)
             B->>B: LayerNorm, qkv projection for all N rows at once
             B->>C: append k, v of row i to cache i
             B->>B: attention of row i against cache i (per sequence)
@@ -994,10 +995,10 @@ sequenceDiagram
     end
 ```
 
-**How to read it.** Compare this with 8.16, which shows the same steps for one sequence. The difference is in messages 9–15: every matrix operation that works position by position now processes one row per sequence **in a single call**. Only the attention (message 13) is done sequence by sequence, because each sequence attends to its own cache.
+**How to read it.** Compare this with 8.16, which shows the same steps for one sequence. The difference is in messages 10–17: every matrix operation that works position by position now processes one row per sequence **in a single call**. Only the attention (message 14) is done sequence by sequence, because each sequence attends to its own cache.
 
 - **Why it is faster.** For one sequence, each projection is a matrix-vector product, which is limited by reading the weight matrix from memory. For N sequences, the same weight matrix is read once and used N times (a matrix-matrix product), so the cost per token drops (chapter 6.9).
-- **Different prompt lengths** are handled by prefilling each prompt on its own (messages 2–3). Batching starts with the first generated token.
+- **Different prompt lengths** need no padding (messages 2–5): the positions of all prompts are packed one after another, and each row attends only to the rows of its own prompt. Only the last row of each prompt goes through `ln_f` and the head. The steps use the same packed call with one row per sequence.
 - **Same result as one by one.** Each row goes through exactly the same arithmetic as in single-sequence generation, and the tokens are sampled in a fixed order from one RNG. With greedy decoding the output equals separate `generate()` calls (`TestBatchGeneration`).
 
 ---

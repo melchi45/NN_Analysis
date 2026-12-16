@@ -113,7 +113,7 @@ Done:
 - [x] Rotary position embeddings (`gpt_train --rope`) instead of the learned position table
 - [x] KV cache slides past the window with RoPE (drops the oldest row instead of rebuilding from the last half)
 - [x] `--grad-accum` and `--state` / `--resume` / `--stop-after` for `charlm_train` and `mlp_train` too
-- [x] Batched generation with per-sequence KV caches (`generate_batch`, `lm_generate --prompts "a|b|c"`)
+- [x] Batched generation with per-sequence KV caches (`generate_batch`, `lm_generate --prompts "a|b|c"`), prompts prefilled in one packed pass ([chapter 6.20](docs/06_results.md))
 - [x] Ported the classic adaptive-steepness network (`Steepness.h` / `GenSteepness.h`, `classic_train --algo steepness`): each node learns the gain β of its sigmoid; reaches 95% on iris in 163 epochs vs. 296 for plain epoch BP ([chapter 1.9](docs/01_mlp_backprop.md))
 - [x] Attention-map export and visualization (`lm_generate --attention-out a.json`, `tools/plot_attention.py`), example in [chapter 6.10](docs/06_results.md)
 - [x] Sanitizer build (`-DNN_SANITIZE=ON`, ASan + UBSan) running every ctest in CI
@@ -126,7 +126,6 @@ Done:
 - [x] GPT-2 small (124 M) in the engine (`gpt2_import`): GPT-2's vocabulary and weights load into `MiniGPT`; token ids, loss and greedy text equal Hugging Face transformers; 1.87 bits per character zero-shot on tiny-shakespeare ([section 5.4](docs/05_usage.md), [chapter 6.18](docs/06_results.md))
 
 Next (models and training):
-- [ ] Batched *prefill*: prompts of a batch are still prefilled one by one; only the per-token steps are batched
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)
 
 Next (performance):

@@ -93,6 +93,13 @@ private:
     // Runs new tokens through the model using and extending cache c;
     // returns the logits of the last new position [V].
     Tensor forward_incremental(KVCache& c, const std::vector<int>& new_ids);
+    // The same for several caches at once: sequence s gets new_ids[s] (any
+    // length >= 1). All new rows go through the position-wise layers as one
+    // matrix; the final LayerNorm and the head run only on the last new row of
+    // each sequence. Returns the logits [V] of that row for every sequence.
+    std::vector<Tensor> forward_packed(const std::vector<KVCache*>& caches,
+                                       const std::vector<std::vector<int>>& new_ids);
+    std::vector<int> cropped(const std::vector<int>& prompt) const;
     // Makes room in a full cache. Returns true if the token was consumed by a
     // rebuild (learned positions), in which case `logits` is set.
     bool make_room(KVCache& c, int token, Tensor& logits);

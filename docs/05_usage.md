@@ -105,7 +105,7 @@ Every program prints its options with `--help`. They assume they are run from th
 | `gpt2_import` | M6 | convert OpenAI's GPT-2 weights and vocabulary into a GPT checkpoint |
 | `chat_tasks` | M6 | write synthetic instruction tasks as JSON Lines conversations |
 | `lm_chat` | M6 | chat with a fine-tuned checkpoint, or score it by exact match |
-| `nn_bench` | 5 | measure matrix-product GFLOP/s and GPT training speed, write JSON |
+| `nn_bench` | 5 | measure matrix-product GFLOP/s, GPT training speed, generation and prefill throughput, write JSON |
 
 ### classic_train
 ```bash

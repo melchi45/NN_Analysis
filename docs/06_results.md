@@ -602,6 +602,33 @@ Observations:
 
 One prompt and 8 samples per setting are a small test; the numbers show the direction, not a benchmark. Human text here is this repository's sample text, not the same topic.
 
+
+## 6.20 Batched prefill
+
+Packing all prompts of a batch into one pass, and running the head only on the last row of each prompt, prefills 8 GPT-2 prompts (1,508 tokens) in 4.7 s instead of 8.9 s, with the same output.
+
+Setup: Windows 11, MSVC 19.44, CPU build with OpenMP (20 threads), no GPU.
+
+**Small GPT (`nn_bench`, L4 C128 T64, 818k parameters).** 8 prompts of 16 to 32 tokens (189 tokens), each time the cache is filled from scratch:
+
+| Prefill of 8 prompts | Tokens/s |
+|---|---|
+| one by one (`begin_generation` per prompt) | 9,250 |
+| packed (`begin_generation_batch`) | 17,652 (1.9×) |
+
+Both rows already run the head on the last row only, so this ratio is the effect of packing alone: one matrix product over 189 rows instead of 8 products over 16–32 rows each.
+
+**GPT-2 small (124 M, 6.18).** `lm_generate --prompts` with 8 tiny-shakespeare passages of 93 to 286 GPT-2 tokens (1,508 tokens together), `--tokens 1 --top-k 1`. Wall-clock time of the whole program, mean of the 2nd and 3rd runs (the 1st run of each binary was much slower, 108–138 s, while Windows read the 498 MB checkpoint and the new executable for the first time):
+
+| Build | Whole run | Loading only (`--prompts a`) | Prefill (difference) |
+|---|---|---|---|
+| before (master, one prompt at a time, head on every row) | 17.9 s | 9.0 s | 8.9 s (170 tokens/s) |
+| after (packed, head on the last rows) | 13.5 s | 8.8 s | 4.7 s (320 tokens/s) |
+
+The 20 generated tokens of every prompt are identical before and after (`--tokens 20`, byte-for-byte equal output). Here both changes act together. The head alone used to cost $2 \cdot 1{,}508 \cdot 768 \cdot 50{,}257 \approx 116$ GFLOP, about a third of the whole prefill next to the 12 blocks ($2 \cdot 1{,}508 \cdot 85$ M ≈ 256 GFLOP); now it runs on 8 rows instead of 1,508.
+
+Reproduce: `nn_bench` (lines `prefill 8 prompts`) and the `lm_generate` command above with the GPT-2 checkpoint of 6.18.
+
 ---
 
 ### Sources

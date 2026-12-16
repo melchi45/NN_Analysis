@@ -61,6 +61,18 @@ Tensor TransformerBlock::forward_cached_batch(const Tensor& x,
     return m;
 }
 
+Tensor TransformerBlock::forward_cached_packed(const Tensor& x,
+                                              const std::vector<std::vector<real>*>& k_caches,
+                                              const std::vector<std::vector<real>*>& v_caches,
+                                              const std::vector<long long>& positions,
+                                              const std::vector<int>& counts) {
+    Tensor h = attn.forward_cached_packed(ln1.forward(x), k_caches, v_caches, positions, counts);
+    h.add_(x);
+    Tensor m = fc_proj.forward(gelu.forward(fc.forward(ln2.forward(h))));
+    m.add_(h);
+    return m;
+}
+
 Tensor TransformerBlock::backward(const Tensor& dy) {
     // residual 2: the gradient flows both through the MLP and straight through
     Tensor dh = ln2.backward(fc.backward(gelu.backward(fc_proj.backward(drop_mlp.backward(dy)))));
