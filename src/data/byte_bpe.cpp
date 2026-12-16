@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <unordered_set>
 
+#include "nn/data/json.h"
 #include "nn/serialize.h"
 
 namespace nn {
@@ -260,18 +261,23 @@ void ByteBpeTokenizer::build_index() {
     pieces_.clear();
     rank_.clear();
     cache_.clear();
-    for (int i = 0; i < kBase; ++i) pieces_.push_back(std::string(1, static_cast<char>(i)));
+    pieces_.assign(kBase, std::string());
+    for (int i = 0; i < kBase; ++i)
+        pieces_[static_cast<size_t>(byte_id(static_cast<unsigned char>(i)))] = std::string(1, static_cast<char>(i));
     for (size_t k = 0; k < merges_.size(); ++k) {
         const auto& m = merges_[k];
         pieces_.push_back(pieces_[static_cast<size_t>(m.first)] + pieces_[static_cast<size_t>(m.second)]);
         rank_[Key(m.first, m.second)] = static_cast<int>(k);
     }
+    for (const std::string& sp : specials_) pieces_.push_back(sp);
 }
 
 std::vector<int> ByteBpeTokenizer::encode_chunk(const std::string& chunk) const {
     auto hit = cache_.find(chunk);
     if (hit != cache_.end()) return hit->second;
     std::vector<int> s = Bytes(chunk);
+    if (!byte_ids_.empty())
+        for (int& x : s) x = byte_ids_[static_cast<size_t>(x)];
     // Merge the pair learned first, until no adjacent pair has a merge.
     while (s.size() > 1) {
         int best = -1;
@@ -304,20 +310,28 @@ std::string ByteBpeTokenizer::decode(const std::vector<int>& ids) const {
     return s;
 }
 
-// Format: u32 version (1), u32 pre-split pattern (1 = GPT-2), u32 merges,
-// then (i32 a, i32 b) per merge.
+// Format 1: u32 version (1), u32 pre-split pattern (1 = GPT-2), u32 merges,
+// then (i32 a, i32 b) per merge. Format 2 (GPT-2's vocabulary) adds
+// u32 has_byte_map, 256 x i32 byte ids if 1, u32 specials, specials x string.
 void ByteBpeTokenizer::save(std::ostream& out) const {
-    io::write_u32(out, 1);
+    const bool v2 = !byte_ids_.empty() || !specials_.empty();
+    io::write_u32(out, v2 ? 2 : 1);
     io::write_u32(out, 1);
     io::write_u32(out, static_cast<uint32_t>(merges_.size()));
     for (const auto& m : merges_) {
         io::write_i32(out, m.first);
         io::write_i32(out, m.second);
     }
+    if (!v2) return;
+    io::write_u32(out, byte_ids_.empty() ? 0 : 1);
+    for (int id : byte_ids_) io::write_i32(out, id);
+    io::write_u32(out, static_cast<uint32_t>(specials_.size()));
+    for (const std::string& sp : specials_) io::write_string(out, sp);
 }
 
 ByteBpeTokenizer ByteBpeTokenizer::load(std::istream& in) {
-    if (io::read_u32(in) != 1) throw std::runtime_error("bytebpe: unknown format version");
+    const uint32_t version = io::read_u32(in);
+    if (version != 1 && version != 2) throw std::runtime_error("bytebpe: unknown format version");
     if (io::read_u32(in) != 1) throw std::runtime_error("bytebpe: unknown pre-split pattern");
     const uint32_t n = io::read_u32(in);
     if (n > static_cast<uint32_t>(kMaxVocab - kBase)) throw std::runtime_error("bytebpe: too many merges");
@@ -328,6 +342,101 @@ ByteBpeTokenizer ByteBpeTokenizer::load(std::istream& in) {
         if (a < 0 || b < 0 || a >= limit || b >= limit) throw std::runtime_error("bytebpe: corrupt merge table");
         t.merges_.emplace_back(a, b);
     }
+    if (version == 2) {
+        if (io::read_u32(in) == 1) {
+            std::vector<bool> seen(kBase, false);
+            for (int i = 0; i < kBase; ++i) {
+                const int id = io::read_i32(in);
+                if (id < 0 || id >= kBase || seen[static_cast<size_t>(id)])
+                    throw std::runtime_error("bytebpe: corrupt byte map");
+                seen[static_cast<size_t>(id)] = true;
+                t.byte_ids_.push_back(id);
+            }
+        }
+        const uint32_t ns = io::read_u32(in);
+        if (ns > static_cast<uint32_t>(kMaxVocab - kBase) - n) throw std::runtime_error("bytebpe: too many special tokens");
+        for (uint32_t i = 0; i < ns; ++i) t.specials_.push_back(io::read_string(in));
+    }
+    t.build_index();
+    return t;
+}
+
+namespace {
+
+// GPT-2 stores every token as printable characters: byte b is the character
+// b itself for the printable bytes '!'..'~', 0xA1..0xAC, 0xAE..0xFF, and
+// U+0100 + n for the n-th other byte (bytes_to_unicode() in GPT-2's
+// encoder.py). So a space is "Ġ" ("Ġ").
+std::string Gpt2TextToBytes(const std::string& s, const std::unordered_map<uint32_t, int>& byte_of) {
+    std::string out;
+    for (uint32_t cp : utf8_decode(s)) {
+        auto it = byte_of.find(cp);
+        if (it == byte_of.end()) throw std::runtime_error("gpt2 vocabulary: character outside GPT-2's byte table");
+        out += static_cast<char>(it->second);
+    }
+    return out;
+}
+
+}  // namespace
+
+ByteBpeTokenizer ByteBpeTokenizer::from_gpt2(const std::string& vocab_json, const std::string& merges_txt) {
+    std::unordered_map<uint32_t, int> byte_of;
+    int extra = 0;
+    for (int b = 0; b < kBase; ++b) {
+        const bool printable = (b >= '!' && b <= '~') || (b >= 0xA1 && b <= 0xAC) || (b >= 0xAE && b <= 0xFF);
+        byte_of[printable ? static_cast<uint32_t>(b) : static_cast<uint32_t>(256 + extra++)] = b;
+    }
+
+    // vocab.json: {"token": id, ...}; ids must be 0 .. size-1, each once.
+    const json::Value v = json::parse(vocab_json);
+    if (!v.is_object()) throw std::runtime_error("gpt2 vocab.json: not an object");
+    const size_t n_tokens = v.members.size();
+    if (n_tokens < static_cast<size_t>(kBase) || n_tokens > static_cast<size_t>(kMaxVocab))
+        throw std::runtime_error("gpt2 vocab.json: vocabulary size out of range");
+    std::vector<std::string> piece(n_tokens);
+    std::vector<bool> seen(n_tokens, false);
+    std::map<std::string, int> id_of;
+    for (const auto& kv : v.members) {
+        if (kv.second.type != json::Value::kNumber) throw std::runtime_error("gpt2 vocab.json: id is not a number");
+        const long id = std::stol(kv.second.text);
+        if (id < 0 || static_cast<size_t>(id) >= n_tokens || seen[static_cast<size_t>(id)])
+            throw std::runtime_error("gpt2 vocab.json: ids are not 0 .. size-1");
+        seen[static_cast<size_t>(id)] = true;
+        piece[static_cast<size_t>(id)] = Gpt2TextToBytes(kv.first, byte_of);
+        id_of[piece[static_cast<size_t>(id)]] = static_cast<int>(id);
+    }
+
+    ByteBpeTokenizer t;
+    t.byte_ids_.resize(kBase);
+    for (int b = 0; b < kBase; ++b) {
+        auto it = id_of.find(std::string(1, static_cast<char>(b)));
+        if (it == id_of.end() || it->second >= kBase) throw std::runtime_error("gpt2 vocab.json: a byte is not among ids 0-255");
+        t.byte_ids_[static_cast<size_t>(b)] = it->second;
+    }
+
+    // merges.txt: "#version" line, then one "left right" pair per line.
+    size_t pos = 0;
+    while (pos < merges_txt.size()) {
+        size_t end = merges_txt.find('\n', pos);
+        if (end == std::string::npos) end = merges_txt.size();
+        std::string line = merges_txt.substr(pos, end - pos);
+        pos = end + 1;
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.empty() || line.compare(0, 8, "#version") == 0) continue;
+        const size_t sp = line.find(' ');
+        if (sp == std::string::npos || line.find(' ', sp + 1) != std::string::npos)
+            throw std::runtime_error("gpt2 merges.txt: malformed line: " + line);
+        const std::string a = Gpt2TextToBytes(line.substr(0, sp), byte_of);
+        const std::string b = Gpt2TextToBytes(line.substr(sp + 1), byte_of);
+        auto ia = id_of.find(a), ib = id_of.find(b), iab = id_of.find(a + b);
+        const int expect = kBase + static_cast<int>(t.merges_.size());
+        if (ia == id_of.end() || ib == id_of.end() || iab == id_of.end() || iab->second != expect ||
+            ia->second >= expect || ib->second >= expect)
+            throw std::runtime_error("gpt2 merges.txt: merge " + std::to_string(t.merges_.size()) +
+                                     " does not create token " + std::to_string(expect));
+        t.merges_.emplace_back(ia->second, ib->second);
+    }
+    for (size_t id = kBase + t.merges_.size(); id < n_tokens; ++id) t.specials_.push_back(piece[id]);
     t.build_index();
     return t;
 }

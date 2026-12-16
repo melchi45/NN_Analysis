@@ -96,6 +96,7 @@ set(NN_SOURCES
   src/models/minigpt.cpp
   src/models/attention_export.cpp
   src/models/evaluate.cpp
+  src/models/gpt2_import.cpp
 )
 
 function(nn_add_library target)

@@ -30,7 +30,7 @@ Knowledge that changes or is large (documents, manuals, code bases) is better su
 | Fine-tuning: load weights from a checkpoint, train on other data | missing; `--resume` only continues the same run | 1 |
 | Interactive chat with history | missing | 1 |
 | Fast GPU training, longer context | CUDA step 2 merged; step 3 open (M2); `block_size` 64–256 in practice | 3 |
-| Byte-level BPE (any UTF-8 text, Korean included; GPT-2 vocabulary) | `bytebpe`: trained on the text, GPT-2 pre-splitting (chapter 6.17); GPT-2's own vocabulary not loadable yet | 3, 4 |
+| Byte-level BPE (any UTF-8 text, Korean included; GPT-2 vocabulary) | `bytebpe`: trained on the text or GPT-2's own vocabulary (chapters 6.17, 6.18) | 3, 4 |
 | Perplexity / exact-match evaluation | `lm_eval` (perplexity, bits per character; chapter 6.16) and `lm_chat --eval` (exact match) | 1 |
 
 ## Phases
@@ -73,9 +73,9 @@ Exit: base model and SFT model with measured validation loss, an evaluation on a
 
 Training a model that already knows English costs far more than this PC offers, but GPT-2 small (124 M parameters, MIT licence) has the same architecture as `MiniGPT`: pre-LayerNorm blocks, learned positions, GELU with the tanh approximation, biases, tied output weights.
 
-- `tools/convert_gpt2.py`: reads the published weights and writes an NN_Analysis checkpoint (transposes and the split of the fused QKV matrix are part of the converter, with a test).
-- GPT-2 byte-level BPE (50,257 tokens) as a tokenizer kind that loads `vocab.json` and `merges.txt`.
-- Check: logits of the C++ model equal the reference implementation's on fixed prompts, within a stated tolerance.
+- **Done (2026-12-16, chapter 6.18).** `gpt2_import` (C++) reads `model.safetensors` and writes an NN_Analysis checkpoint, transposing GPT-2's Conv1D matrices (test in `test_lm`).
+- **Done.** GPT-2's `vocab.json` and `merges.txt` load into `ByteBpeTokenizer` (50,257 tokens).
+- **Done.** Check against Hugging Face transformers (`tools/gpt2_reference.py`): identical token ids on 338,025 tokens, loss equal to 4 decimals, identical greedy text.
 - Then SFT (phase 1) and DPO (phase 2) on GPT-2 in the engine. Memory for full fine-tuning in fp32: weights, gradients and two AdamW moments ≈ 16 bytes × 124 M ≈ 2 GB plus activations, which fits 16 GB.
 
 Exit: an SFT GPT-2 in `lm_chat` answering the domain test set better than the phase 3 model (same scoring), both numbers in chapter 6.

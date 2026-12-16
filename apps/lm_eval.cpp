@@ -1,5 +1,5 @@
-// Evaluate a saved language model checkpoint (char_mlp or gpt, char or bpe
-// tokenizer) on a text: average loss per token, perplexity and bits per
+// Evaluate a saved language model checkpoint (char_mlp or gpt; char, bpe or
+// bytebpe tokenizer, GPT-2's included) on a text: average loss per token, perplexity and bits per
 // character, over every token of the text (not a random sample).
 //
 //   lm_eval --ckpt gpt.ckpt --text data/heldout.txt
@@ -10,6 +10,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
 
 #include "nn/args.h"
@@ -27,7 +28,8 @@ int main(int argc, char** argv) {
             "  --max-tokens N    score at most the first N tokens (after the split)     [0 = all]\n"
             "  --stride S        GPT: move the context window by S tokens; smaller = longer\n"
             "                    context per token, slower                [0 = context length]\n"
-            "  --batch N         windows per forward pass                                [16]\n";
+            "  --batch N         windows per forward pass                                [16]\n"
+            "  --dump-tokens F   write the token ids of the whole text to F, one per line\n";
         return args.has("help") ? 0 : 2;
     }
     try {
@@ -47,6 +49,12 @@ int main(int argc, char** argv) {
         if (chars_kept < chars_in)
             std::fprintf(stderr, "warning: %zu of %zu characters are not in the vocabulary and were skipped\n",
                          chars_in - chars_kept, chars_in);
+
+        if (args.has("dump-tokens")) {
+            std::ofstream dump(args.str("dump-tokens", ""));
+            if (!dump) throw std::runtime_error("cannot write " + args.str("dump-tokens", ""));
+            for (int id : tokens) dump << id << "\n";
+        }
 
         const double vf = args.d("val-fraction", 0.0);
         if (vf < 0.0 || vf > 1.0) throw std::runtime_error("--val-fraction must be in [0, 1]");

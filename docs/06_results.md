@@ -543,6 +543,38 @@ Observations:
 3. **The 256 byte ids cost vocabulary.** Tiny-shakespeare uses 65 distinct characters, so 191 of the 256 base ids never occur, and run D has 256 merges against 447 for run C. That is why its tokens are shorter at the same vocabulary size; on text with many scripts (Korean, for example) the byte base is what makes every character encodable at all.
 4. **Training cost no longer grows with the vocabulary.** The character BPE recounts a dense V × V table for every merge, so 2,048 tokens take 13× longer than 512. The incremental byte-level trainer spends most of its time splitting the text and stays below 0.2 s up to 8,192 tokens.
 
+
+## 6.18 GPT-2 small in the engine (M6 step 3, import)
+
+OpenAI's GPT-2 small (124,439,808 parameters) runs in `MiniGPT` unchanged: `gpt2_import` converts the published files (section 5.4), and the C++ model gives the same tokens, the same loss and the same greedy text as Hugging Face transformers.
+
+Setup: Windows 11, MSVC 19.44; CPU build with OpenMP (20 threads) and CUDA build (RTX 2000 Ada). Files from `openai-community/gpt2` (model.safetensors 548 MB, vocab.json, merges.txt); reference: transformers 4.57.6 with PyTorch 2.6.0 (`tools/gpt2_reference.py`, same files, no download). Conversion takes about 3 minutes and writes a 498 MB checkpoint.
+
+**Agreement with the reference:**
+
+| Check | Text | NN_Analysis | transformers |
+|---|---|---|---|
+| Token ids (`lm_eval --dump-tokens`) | tiny-shakespeare, 1,115,394 characters | 338,025 tokens | identical |
+| Token ids | Korean, emoji, accents, tabs, CRLF, NBSP (2,200 tokens) | | identical |
+| Loss, every token after the first | `data/sample.txt` (2,009 tokens, one window) | 3.0742 nats/token, CPU and CUDA | 3.0742 |
+| Loss | Korean/emoji text, first 300 tokens | 2.5657 | 2.5657 |
+| Greedy text, 30 tokens | "The capital of France is" | "… the capital of the French Republic, and the capital of the French Republic is …" | the same text |
+
+**Zero-shot on tiny-shakespeare** (the last 100,000 characters, as in 6.17; GPT-2 never trained on this split, but Shakespeare was surely in its web data):
+
+| Model | Parameters | Characters per token | **`lm_eval` bits per char** |
+|---|---|---|---|
+| GPT-2 small, windows of 1,024 without overlap | 124 M | 3.094 | **1.870** |
+| GPT-2 small, `--stride 512` | 124 M | 3.094 | **1.819** |
+| Run D of 6.17 (byte-level BPE 512, trained on Shakespeare), `--stride 64` | 0.92 M | 1.897 | 2.281 |
+
+Observations:
+
+1. **The import is exact.** Token ids and losses agree to the last printed digit on both builds, so the byte table, the merge order, the pre-splitting, the transposed Conv1D matrices and the q | k | v layout are all right. Nothing in `MiniGPT` had to change: learned positions, tied weights, biases, GELU (tanh) and LayerNorm eps 1e-5 were already GPT-2's.
+2. **A pre-trained model is far ahead of the small trained ones.** Without seeing a single step of this training text, GPT-2 is 0.41 bits per character better than the best model trained here on it. That gap is why ROADMAP M6 step 3 fine-tunes GPT-2 rather than training an assistant from scratch on this PC.
+3. **Its tokens are long.** GPT-2's 50,257 tokens cover 3.09 characters each on Shakespeare's English, against 1.90 for the 512-token byte-level vocabulary, so 1,024 tokens of context see about 3,200 characters.
+4. **Speed.** Scoring 32,323 tokens took 299 s on the CPU (108 tokens/s in windows of 1,024). Generation with the KV cache runs at interactive speed on both builds; a per-token measurement belongs to M1/M2.
+
 ---
 
 ### Sources

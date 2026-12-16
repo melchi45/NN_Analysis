@@ -110,7 +110,8 @@ On tiny-shakespeare, a 512-token vocabulary encodes 2.217 characters per token (
 
 Training counts each distinct chunk once with its frequency. The pair counts are updated incrementally: a merge recounts only the chunks that contain the merged pair, and a heap gives the most frequent pair (ties: smallest a, then smallest b). A test checks that this gives exactly the merges of recounting every pair at every step. Encoding merges, inside each chunk, the adjacent pair that was learned first, until no pair has a merge, as GPT-2 does.
 
-On tiny-shakespeare, training takes 0.14 s for 512 tokens and 0.18 s for 8,192, against 7.7 s for 2,048 with `BpeTokenizer` (chapter 6.17). Loading GPT-2's own `vocab.json` and `merges.txt` is not done yet (ROADMAP M6 step 3); it also needs GPT-2's mapping of bytes to printable characters.
+On tiny-shakespeare, training takes 0.14 s for 512 tokens and 0.18 s for 8,192, against 7.7 s for 2,048 with `BpeTokenizer` (chapter 6.17). 
+**GPT-2's own vocabulary.** `ByteBpeTokenizer::from_gpt2` loads GPT-2's `vocab.json` and `merges.txt` (`gpt2_import` does this, chapter 6.18). GPT-2 writes every token as printable characters: the printable bytes `!`–`~`, 0xA1–0xAC and 0xAE–0xFF stand for themselves, and the n-th remaining byte is the character U+0100 + n, so a space is `Ġ` (U+0120) and `"Ġthe"` is the token " the". Its 256 byte tokens are numbered in that order (`!` is 0, a space is 220), not by byte value, so the tokenizer keeps a byte → id table; merge k still creates id 256 + k (checked while loading), and id 50256, `<|endoftext|>`, follows as a special token that decodes to its text. On tiny-shakespeare (338,025 tokens) and on mixed Korean, emoji and white-space text the ids equal those of Hugging Face's GPT-2 tokenizer exactly (`tools/gpt2_reference.py`).
 
 ---
 
@@ -205,6 +206,7 @@ string  tokenizer_kind        ("char" | "bpe" | "bytebpe" | "chat")   # version 
 u32 V,  V × u32 codepoint                # character vocabulary (char, bpe)
 [bpe:  u32 M, M × (i32 a, i32 b)]        # merge table
 [bytebpe: u32 1, u32 1, u32 M, M × (i32 a, i32 b)]   # format, pre-split (GPT-2), merges; no character table
+[bytebpe: u32 2, ... as format 1, u32 has_map, 256 × i32 byte id, u32 S, S × string]   # GPT-2's vocabulary
 [chat: u32 3]                            # number of special tokens (section 4.19)
 u32 P,  P × (string name, u32 ndim, ndim × i32, float32[])   # parameters
 ```
