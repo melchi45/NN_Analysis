@@ -575,6 +575,33 @@ Observations:
 3. **Its tokens are long.** GPT-2's 50,257 tokens cover 3.09 characters each on Shakespeare's English, against 1.90 for the 512-token byte-level vocabulary, so 1,024 tokens of context see about 3,200 characters.
 4. **Speed.** Scoring 32,323 tokens took 299 s on the CPU (108 tokens/s in windows of 1,024). Generation with the KV cache runs at interactive speed on both builds; a per-token measurement belongs to M1/M2.
 
+
+## 6.19 Top-p (nucleus) sampling on GPT-2
+
+Nucleus sampling with p = 0.9 writes text whose perplexity under GPT-2 (21.5) is close to that of human text (21.6 on `data/sample.txt`, 6.18), without the loops of greedy decoding and with fewer odd tokens than plain sampling. This is the finding of Holtzman et al.[^holtzman], reproduced in this engine.
+
+Setup: GPT-2 small imported with `gpt2_import` (6.18), CPU build. Prompt `In a shocking finding, scientists discovered a herd of unicorns living in a remote valley.` (from the GPT-2 report), 200 new tokens, seeds 1–8 per setting (`lm_generate --tokens 200 --seed N`). Measured on the 8 continuations together: the share of word 4-grams that already occurred earlier in the same continuation (loops), the share of distinct word bigrams (variety), and the perplexity GPT-2 itself gives the generated text (`lm_eval` on the 8 texts with their prompt).
+
+| Setting | Repeated 4-grams | Distinct bigrams | Perplexity of the text |
+|---|---|---|---|
+| greedy (`--top-k 1`) | 61.7 % | 4.1 % (8 identical texts) | 1.24 |
+| `--temperature 0.7 --top-p 0.9` | 3.4 % | 66.4 % | 6.27 |
+| `--temperature 1 --top-k 40` | 0.6 % | 79.0 % | 10.96 |
+| **`--temperature 1 --top-p 0.9`** | 0.4 % | 88.6 % | **21.48** |
+| `--temperature 1 --top-p 0.95` | 1.5 % | 88.7 % | 23.61 |
+| `--temperature 1` (plain sampling) | 0.0 % | 93.2 % | 35.69 |
+| reference: human text (`data/sample.txt`) | | | 21.63 |
+
+Observations:
+
+1. **Greedy decoding loops.** Its first continuation repeats one sentence ("The researchers found that the animals were able to survive in a climate that was warmer than the average for the region.") again and again; 62 % of its 4-grams are repeats. Every seed gives the same text, because nothing is random.
+2. **Plain sampling is too surprising.** With the whole vocabulary allowed, the long tail of unlikely tokens is drawn often enough to derail sentences ("take off waded and wind their tails through a rocky rock scare style"); its perplexity is 35.7, far above human text.
+3. **Top-p lands between them, close to human text.** p = 0.9 cuts the tail where the model is confident and keeps many candidates where it is not. Its perplexity (21.5) is next to that of real text (21.6), with almost no repetition.
+4. **Top-k with a fixed k is less adaptive.** k = 40 also avoids loops, but its texts are more predictable (perplexity 11.0, fewer distinct bigrams): 40 candidates are too many after some tokens and too few after others.
+5. **Lower temperature and top-p combine.** τ = 0.7 with p = 0.9 is safer and plainer (perplexity 6.3) and starts to repeat (3.4 %).
+
+One prompt and 8 samples per setting are a small test; the numbers show the direction, not a benchmark. Human text here is this repository's sample text, not the same topic.
+
 ---
 
 ### Sources
@@ -588,3 +615,4 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^elhage]: N. Elhage et al., "A mathematical framework for transformer circuits," *Transformer Circuits Thread*, 2021, https://transformer-circuits.pub/2021/framework/index.html (attention heads as information-moving lookups).
 [^kaplan]: J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020 (training compute ≈ 6 × parameters × tokens).
 [^chinchilla]: J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022.
+[^holtzman]: A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751 (nucleus sampling).

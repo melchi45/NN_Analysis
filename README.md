@@ -98,7 +98,7 @@ Done:
 - [x] Tensor library with explicit forward/backward and gradient checks
 - [x] Softmax cross-entropy, AdamW, gradient clipping, cosine learning-rate schedule
 - [x] Character tokenizer, embeddings, character MLP language model
-- [x] Causal self-attention, transformer blocks, mini GPT, sampling with temperature/top-k
+- [x] Causal self-attention, transformer blocks, mini GPT, sampling with temperature/top-k/top-p (nucleus; [chapter 6.19](docs/06_results.md))
 - [x] Portable checkpoints, early stopping on validation loss
 - [x] OpenMP kernels, benchmark program
 - [x] GitHub Actions (build matrix, training, benchmark) and Coverity Scan workflow
@@ -127,7 +127,6 @@ Done:
 
 Next (models and training):
 - [ ] Batched *prefill*: prompts of a batch are still prefilled one by one; only the per-token steps are batched
-- [ ] Nucleus (top-p) sampling
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)
 
 Next (performance):

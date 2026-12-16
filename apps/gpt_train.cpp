@@ -73,6 +73,7 @@ void PrintUsage() {
         "  --sample-tokens N    characters to generate          [400]\n"
         "  --temperature X      sampling temperature            [0.8]\n"
         "  --top-k N            top-k sampling (0 = off)        [0]\n"
+        "  --top-p P            nucleus sampling (1 = off)      [1]\n"
         "  --target-val-loss X  exit code 1 if best val loss is above X\n"
         "  --state FILE         save the full training state at every evaluation\n"
         "  --resume             continue from --state FILE (bit-identical to an uninterrupted run)\n"
@@ -345,6 +346,7 @@ int main(int argc, char** argv) {
     SamplingOptions so;
     so.temperature = static_cast<real>(args.d("temperature", 0.8));
     so.top_k = args.i("top-k", 0);
+    so.top_p = static_cast<real>(args.d("top-p", 1.0));
     if (chat) {
         // Score the best checkpoint: greedy answers to the validation requests.
         const ChatTokenizer& bt = static_cast<const ChatTokenizer&>(*best_tok);

@@ -493,7 +493,10 @@ flowchart TD
     TOPK -- yes --> MASKK["set logits outside the k best to -1e9"]
     TOPK -- no --> TEMP
     MASKK --> TEMP["p = softmax_row(logits / temperature)"]
-    TEMP --> DRAW["r = rng.uniform01<br/>pick first token whose cumulative p exceeds r"]
+    TEMP --> TOPP{"top_p below 1?"}
+    TOPP -- yes --> NUC["keep the most likely tokens until their p adds up to top_p<br/>set the rest to 0"]
+    TOPP -- no --> DRAW
+    NUC --> DRAW["r = rng.uniform01 x (sum of kept p)<br/>pick first token whose cumulative p exceeds r"]
     DRAW --> APP["append token to context"]
     APP --> MORE
 ```
@@ -502,7 +505,7 @@ flowchart TD
 
 - **Autoregression.** The model only ever predicts *one* next token. Writing longer text means feeding each sampled token back as input, so the loop runs once per generated character.
 - **Context cropping.** A `MiniGPT` has `block_size` position embeddings, so only the last `block_size` tokens can be used. A `CharMLP` uses exactly its last `n` tokens (padding on the left if the prompt is shorter).
-- **Top-k, then temperature.** Top-k removes unlikely tokens; temperature then sharpens (below 1) or flattens (above 1) the remaining distribution. Chapter 6 shows the effect on real samples.
+- **Top-k, then temperature, then top-p.** Top-k removes unlikely tokens; temperature then sharpens (below 1) or flattens (above 1) the remaining distribution; top-p (nucleus) keeps the most likely tokens until their probabilities add up to `top_p`, so the number of candidates adapts to the model's confidence. Chapter 6 shows the effect on real samples (6.19 for top-p on GPT-2).
 - **Sampling** draws one token in proportion to its probability with inverse-CDF sampling. With the same seed and weights the output is reproducible on every platform, which `test_lm` checks.
 - **Cost.** Each iteration runs a full forward pass over the context (no KV cache), so generating with a GPT is O(T²) per token (section 4.10).
 
