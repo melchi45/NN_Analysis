@@ -312,6 +312,8 @@ One conversation per line; roles alternate, starting with `user`. `task` is opti
 ```
 Strings may use the JSON escapes (`\n`, `\"`, `\uXXXX`, surrogate pairs); text is UTF-8. A new tokenizer is built from all message contents; with `--init-from`, characters the checkpoint does not know are skipped.
 
+Other fields (such as `id`) are ignored. `tools/dolly_to_chat.py` writes such files from databricks-dolly-15k or a translation with the same fields: `python tools/dolly_to_chat.py databricks-dolly-15k.jsonl dolly --max-chars 900` makes `dolly_train/val/test.jsonl` with the Dolly category as `task` (chapter 6.23). `--ids-from dolly` splits a translation into the same records.
+
 ---
 
 ### Sources

@@ -126,6 +126,7 @@ Done:
 - [x] GPT-2 small (124 M) in the engine (`gpt2_import`): GPT-2's vocabulary and weights load into `MiniGPT`; token ids, loss and greedy text equal Hugging Face transformers; 1.87 bits per character zero-shot on tiny-shakespeare ([section 5.4](docs/05_usage.md), [chapter 6.18](docs/06_results.md))
 - [x] Fine-tuning GPT-2 small (`gpt_train --init-from`, `--block` as the training window): 618 tokens/s on the GPU, 1.870 → 1.538 bits per character on tiny-shakespeare after 300 steps ([chapter 6.21](docs/06_results.md))
 - [x] Chat fine-tuning (SFT) of GPT-2 small on the synthetic tasks: 79.5 % exact match; letter-level tasks are hard for its tokens ([chapter 6.22](docs/06_results.md))
+- [x] SFT of GPT-2 small on human-written instructions (databricks-dolly-15k): answer format learned in one epoch, facts still weak ([chapter 6.23](docs/06_results.md))
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)

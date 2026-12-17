@@ -104,6 +104,7 @@ This chapter collects the sources behind the methods used in this repository. Th
 | `data/iris.dat` | R. A. Fisher, "The use of multiple measurements in taxonomic problems," *Annals of Eugenics*, 7(2), 179–188, 1936. Distributed by the UCI Machine Learning Repository as Fisher, R. (1936). *Iris* [Dataset]. https://doi.org/10.24432/C56C76, under **CC BY 4.0**. | Attribution is given here. The file was part of the original repository, re-formatted as `id inputs one-hot-outputs`. |
 | `data/twoclass.dat`, `data/cross.dat` | Part of the original NN_Analysis repository. | Origin not documented in the original repository. *TODO: confirm provenance with the original author.* |
 | `data/sample.txt` | Original text written for this project ("The Little Book of Learning Machines"). | Covered by the repository license. |
+| databricks-dolly-15k (optional, not bundled) | Databricks, https://huggingface.co/datasets/databricks/databricks-dolly-15k, **CC BY-SA 3.0** (some answers draw on Wikipedia, also CC BY-SA 3.0). | Downloaded (13,085,339 bytes) for the SFT experiment of chapter 6.23 and converted by `tools/dolly_to_chat.py`; not committed. Results derived from it are attributed in 6.23. |
 | tiny-shakespeare (optional, not bundled) | Works of William Shakespeare (public domain); file distributed with [char-rnn] under the MIT License. | Downloaded (1,115,394 bytes) for the experiments in chapter 6.9; not committed to the repository. |
 
 ---

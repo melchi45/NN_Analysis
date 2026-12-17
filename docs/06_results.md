@@ -710,6 +710,54 @@ For the assistant plan this means: GPT-2 SFT needs natural-language requests and
 
 Reproduce: the commands above, then `lm_chat --ckpt gpt.ckpt --eval tasks_test.jsonl` (CUDA build, about 1 minute for the 1,200 test requests).
 
+
+## 6.23 Chat fine-tuning (SFT) of GPT-2 small on human-written instructions
+
+After 1,250 steps on 10,000 human-written instructions, GPT-2 small answers in the expected form: it stops after the answer, lists when asked for a list and labels each item when asked to classify. Before, it only repeated the question. The facts in the answers are often wrong, because SFT shapes the answer but adds little knowledge to a 124 M model. This is the result 6.22 pointed to: natural-language data works with what pre-training knows.
+
+**Data.** databricks-dolly-15k[^dolly] has 15,011 instructions with answers written by people, in eight categories: open and closed QA, classification, brainstorming, information extraction, summarization and creative writing. `tools/dolly_to_chat.py` turns each record into one conversation. The user message is the instruction, followed by the context passage when there is one, and the assistant message is the answer. It keeps the 10,999 records with at most 900 characters, so that they fit a 256-token window; only 8 training rows are cut. A seeded shuffle splits them into 9,999 training, 500 validation and 500 test conversations. On average a conversation has 357 characters, and GPT-2's tokens cover 4.3 characters each. The data is CC BY-SA 3.0 and is not in this repository.
+
+**Run.** On the CUDA build, `gpt_train --init-from gpt2.ckpt --chat dolly_train.jsonl --chat-val dolly_val.jsonl --block 256 --batch 8 --steps 2000 --lr 1e-4 --warmup 100 --eval-every 250 --eval-batches 16`. A step is 8 conversations of up to 257 tokens, so 2,000 steps are 1.6 epochs. Training ran at 855 tokens/s (padding included) and took 86 minutes. It used about 4 GB of GPU memory.
+
+| Step | 0 | 250 | 500 | 750 | 1,000 | **1,250** | 1,500 | 1,750 | 2,000 |
+|---|---|---|---|---|---|---|---|---|---|
+| Train loss (nats per answer token) | 24.87 | 2.675 | 2.411 | 2.335 | 2.225 | 2.094 | 2.016 | 1.972 | 1.938 |
+| Validation loss (128 conversations) | 24.99 | 2.648 | 2.579 | 2.558 | 2.546 | **2.538** | 2.548 | 2.548 | 2.550 |
+
+The best validation loss comes after 1,250 steps, which is one epoch, and the checkpoint is saved there. On all 500 test conversations it scores **2.654 nats per answer token**, a perplexity of 14.2. GPT-2 before SFT scores 24.98, but that number is not a fair baseline: the new chat tokens start as random vectors (observation 3 of 6.22). Exact match is 1.0 % (5 / 500). It means little for free-form answers, but it shows the template: the five exact answers are short classifications and one-sentence facts.
+
+**Before and after.** GPT-2 before SFT gets the prompt `Question: … \nAnswer:` and greedy decoding. The SFT model gets the chat request through `lm_chat --ask` and greedy decoding.
+
+| Request | GPT-2 before SFT | After SFT |
+|---|---|---|
+| What is the capital of France? | The capital of France is the capital of France. (repeated) | The capital of France is Paris. |
+| Give me three tips for staying focused while studying. | 1. Don't be afraid to ask questions. (the same line five times) | 1. Get a good sleep. 2. Get a good workout. 3. Get a good workout plan. |
+| Why is the sky blue? | Because the sky is blue. (repeated) | The sky is blue because of the way the sun's energy is being directed. … (wrong, and the sentence loops) |
+| Classify each as a fruit or a vegetable: apple, carrot, banana, broccoli. | The fruit or vegetable is a fruit or vegetable. (repeated) | Peel the carrot, banana, broccoli. |
+| Write a short poem about the ocean. | It repeats the request. | The ocean is a beautiful place. It is a place where you can swim, … (prose, repeats) |
+
+**Test answers** (request | reference | SFT model):
+
+| | Request | Reference | SFT model |
+|---|---|---|---|
+| right | Which is a bird or fish: Yellow-legged gull, Yellowfin tuna | Yellowfin tuna is a fish, Yellow-legged gull is a bird | Yellow-legged gull is a bird, Yellowfin tuna is a fish |
+| right | Identify which instrument is string or percussion: Kisanji, Tonkori | Tonkori is string, Kisanji is percussion. | Tonkori is string, Kisanji is percussion |
+| right form, wrong fact | What is the largest state by land size in the United States of America? | … is Alaska. | … is California |
+| right form, wrong fact | Who wrote The History of Mr Polly | H. G. Wells | William Shakespeare |
+| right form, wrong fact | Which characters belong to DC or Marvel Universe? Harvey Dent, Wilson Fisk | Harvey Dent is DC, Wilson Fisk is Marvel | Harvey Dent is Marvel, Wilson Fisk is DC |
+| answer in the context | Was Michael Flavin wealthy at the time …? (with a passage) | No, he was deep in debt at the time. | No, Michael Flavin was not wealthy at the time he wrote it. |
+
+Observations:
+
+1. **SFT teaches the form.** The model writes the kind of answer the instruction asks for and stops with `<|end|>`. It labels every item of a classification and answers a context question from the passage. Role tokens, which leaked into answers on the synthetic tasks (6.22), appear in only 4 of the 500 test answers (`The best drum kit is the<|assistant|>…`).
+2. **It does not teach facts.** Most wrong test answers have the right shape and a wrong name, date or number (California for Alaska, Shakespeare for H. G. Wells). The model knows what kind of answer is expected but not the fact. That knowledge has to come from pre-training, and 124 M parameters hold little of it.
+3. **One epoch is enough.** Validation loss stops falling after one pass over the data (step 1,250) while training loss keeps falling, from 2.09 to 1.94. The second epoch only memorizes. More data, not more steps, would help.
+4. **Greedy decoding still loops.** Longer answers repeat a sentence ("It is a place where you can feel the waves."), as in 6.18. Top-p sampling (6.19) or a repetition penalty would be the next things to try for answers longer than one sentence.
+
+Next: the same records in Korean, translated by machine, to measure what GPT-2's English tokenizer and pre-training cost in another language (`docs/assistant_plan.md`).
+
+Reproduce: `python tools/dolly_to_chat.py databricks-dolly-15k.jsonl dolly`, then the run above (CUDA build, 86 minutes), then `lm_chat --ckpt gpt.ckpt --ask "..."` or `lm_chat --ckpt gpt.ckpt --eval dolly_test.jsonl --max-tokens 100 --show 500`. For the test loss, run `gpt_train --init-from gpt.ckpt` with `--chat-val dolly_test.jsonl`, `--steps 0`, `--batch 4` and `--eval-batches 125`.
+
 ---
 
 ### Sources
@@ -724,3 +772,4 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^kaplan]: J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020 (training compute ≈ 6 × parameters × tokens).
 [^chinchilla]: J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022.
 [^holtzman]: A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751 (nucleus sampling).
+[^dolly]: M. Conover et al., *Free Dolly: Introducing the world's first truly open instruction-tuned LLM*, Databricks, 2023. Data set: databricks/databricks-dolly-15k, https://huggingface.co/datasets/databricks/databricks-dolly-15k (CC BY-SA 3.0; file `databricks-dolly-15k.jsonl`, 13,085,339 bytes, read December 2026).
