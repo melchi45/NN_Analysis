@@ -78,6 +78,7 @@ Training a model that already knows English costs far more than this PC offers, 
 - **Done.** Check against Hugging Face transformers (`tools/gpt2_reference.py`): identical token ids on 338,025 tokens, loss equal to 4 decimals, identical greedy text.
 - **Checked (2026-12-16, chapter 6.21).** Full fine-tuning runs: 618 tokens/s on the GPU with windows of 256 (3.6 GB host, 2.8 GB GPU); 300 steps on tiny-shakespeare lower held-out 1.870 → 1.538 bits per character. Windows of 1,024 run at 191 tokens/s until attention moves to the GPU (M2).
 - **Tried (2026-12-17, chapter 6.22).** SFT on the synthetic tasks of phase 1: 79.5 % exact match (0.81 M character model: 99.9 %). Letter-level tasks (reverse, sort) stay near 50 % because GPT-2's tokens hide the letters; the answers do not carry over to real words. GPT-2 needs natural-language SFT data.
+- **Tried (2026-12-17, chapter 6.23).** SFT on databricks-dolly-15k (English, human-written): the answer format is learned in one epoch, facts stay unreliable at 124 M. Owner decision: English first, then the same records in Korean (machine-translated) as a measurement.
 - Then SFT (phase 1) and DPO (phase 2) on GPT-2 in the engine, with natural-language data. Memory for full fine-tuning in fp32: weights, gradients and two AdamW moments ≈ 16 bytes × 124 M ≈ 2 GB plus activations, which fits 16 GB.
 
 Exit: an SFT GPT-2 in `lm_chat` answering the domain test set better than the phase 3 model (same scoring), both numbers in chapter 6.
