@@ -4,6 +4,7 @@
 #include <fstream>
 #include <istream>
 #include <ostream>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 
@@ -266,11 +267,26 @@ std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std
     return answer_text(tok, generate(model, std::move(prompt), max_new_tokens, so, rng), n);
 }
 
+bool has_repeated_ngram(const std::vector<int>& ids, size_t from, int n) {
+    if (n <= 0 || from >= ids.size() || ids.size() - from < 2 * static_cast<size_t>(n) - 1) return false;
+    std::set<std::vector<int>> seen;
+    for (size_t i = from; i + static_cast<size_t>(n) <= ids.size(); ++i)
+        if (!seen.insert(std::vector<int>(ids.begin() + static_cast<std::ptrdiff_t>(i),
+                                          ids.begin() + static_cast<std::ptrdiff_t>(i) + n))
+                 .second)
+            return true;
+    return false;
+}
+
 ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
-                                const std::vector<Conversation>& convs, int max_new_tokens, int limit, int batch) {
+                                const std::vector<Conversation>& convs, int max_new_tokens, int limit, int batch,
+                                const SamplingOptions& controls) {
     ExactMatch r;
     SamplingOptions so;
     so.top_k = 1;  // greedy: the most likely answer, no randomness
+    so.repetition_penalty = controls.repetition_penalty;
+    so.no_repeat_ngram = controls.no_repeat_ngram;
+    so.penalize_prompt = controls.penalize_prompt;
     so.stop_tokens = {tok.special_id(ChatTokenizer::kEnd)};
     Rng rng(1);  // unused by greedy decoding, required by the interface
     size_t n = convs.size();
@@ -298,6 +314,11 @@ ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
             const auto& m = convs[i].messages;
             if (std::none_of(m.begin(), m.end(), [](const ChatMessage& x) { return x.role == "assistant"; }))
                 continue;
+            const int end_id = tok.special_id(ChatTokenizer::kEnd);
+            const bool ended = outs[k].size() > plen[k] && outs[k].back() == end_id;
+            r.unfinished += ended ? 0 : 1;
+            r.repeated += has_repeated_ngram(outs[k], plen[k], 4) ? 1 : 0;
+            r.answer_tokens += static_cast<long long>(outs[k].size() - plen[k]);
             std::string answer = answer_text(tok, outs[k], plen[k]);
             const bool ok = answer == refs[k];
             ++k;

@@ -168,6 +168,7 @@ It also accepts `--tokenizer bpe --vocab N`, `--grad-accum N` and `--state FILE`
 | `--save` | gpt.ckpt | weights with the **lowest validation loss** |
 | `--log` | gpt_log.csv | step,lr,train_loss,val_loss,tokens_per_s,elapsed_s (wall-clock seconds since the start of this process; `charlm_train` and `mlp_train` log `elapsed_s` as their last column too) |
 | `--top-k` / `--top-p` / `--temperature` | 0 / 1 / 0.8 | sampling settings for the final sample (top-p 1 = off) |
+| `--repetition-penalty` / `--no-repeat-ngram` / `--penalize-prompt` | 1 / 0 / off | repetition controls (section 3.7) for the final sample and, with `--chat`, the exact-match score (1 and 0 = off) |
 | `--target-val-loss` | (none) | exit code 1 if the best validation loss is above this value |
 | `--tie-weights` | off | share `wte` with the output head (section 4.12) |
 | `--grad-accum` | 1 | micro-batches per optimizer step; effective batch = `batch × grad-accum` (section 4.13) |
@@ -223,7 +224,7 @@ Use the same model and training options in both sessions. The state file stores 
 ./build/bin/lm_generate --ckpt gpt.ckpt --tokens 400 --no-kv-cache    # full recomputation per token
 ./build/bin/lm_generate --ckpt gpt.ckpt --prompts "ROMEO:|JULIET:|KING:" --tokens 200   # one batch
 ```
-`--top-p P` samples from the smallest set of most likely tokens whose probabilities add up to P (nucleus sampling, section 3.7); it combines with `--top-k` and `--temperature`. Characters in `--prompt` that are not in the vocabulary are skipped (a byte-level BPE checkpoint knows every character). The tokenizer (char, BPE or byte-level BPE) is read from the checkpoint. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window; after that the cache is rebuilt (learned positions) or slides (RoPE), and the output may differ. `--prompts` separates several prompts with `|` and generates them as one batch (section 4.17). Older checkpoints load unchanged: options added later default to off, and version-1 files are read as character checkpoints.
+`--top-p P` samples from the smallest set of most likely tokens whose probabilities add up to P (nucleus sampling, section 3.7); it combines with `--top-k` and `--temperature`. `--repetition-penalty`, `--no-repeat-ngram` and `--penalize-prompt` are the repetition controls of section 3.7, as in `lm_chat`. Characters in `--prompt` that are not in the vocabulary are skipped (a byte-level BPE checkpoint knows every character). The tokenizer (char, BPE or byte-level BPE) is read from the checkpoint. GPT checkpoints use the KV cache by default (section 4.10). The output is identical to `--no-kv-cache` within the first context window; after that the cache is rebuilt (learned positions) or slides (RoPE), and the output may differ. `--prompts` separates several prompts with `|` and generates them as one batch (section 4.17). Older checkpoints load unchanged: options added later default to off, and version-1 files are read as character checkpoints.
 
 #### Attention maps
 ```bash
@@ -272,7 +273,11 @@ The script loads the PyTorch file with `weights_only=True` (no pickled code runs
 ./build/bin/lm_chat --ckpt chat.ckpt                         # interactive; /reset, /quit
 ./build/bin/lm_chat --ckpt chat.ckpt --ask "reverse: hello"  # one answer
 ./build/bin/lm_chat --ckpt chat.ckpt --eval tasks_test.jsonl --show 10   # exact match per task
+./build/bin/lm_chat --ckpt ko.ckpt --eval ko_test.jsonl --max-tokens 128 --no-repeat-ngram 4 --answers-out ans.jsonl
+python tools/answer_quality.py ans.jsonl   # chrF against the references, repeated phrases
 ```
+`--repetition-penalty X` (X > 1) and `--no-repeat-ngram N` work against loops in the answer (section 3.7); they look at the answer's own tokens, and `--penalize-prompt` makes them count the request too. They apply in every mode, `--eval` included (which stays greedy). `--eval` also prints how many answers ran to `--max-tokens` without the end token and how many contain a repeated 4-gram of tokens, and `--answers-out F` writes `{"request", "reference", "answer"}` per line for `tools/answer_quality.py` (chapter 6.26).
+
 Needs a checkpoint written by `gpt_train --chat` (a chat tokenizer). Answers are greedy (`--top-k 1`) unless `--top-k` / `--top-p` / `--temperature` say otherwise, and end at `<|end|>` or after `--max-tokens`. In interactive mode the history is kept and the oldest exchanges are dropped when the prompt and the longest answer would not fit into the context; `--no-history` answers every line on its own. `--eval` prints the wrong answers as `request | expected | generated`. On Windows the apps declare UTF-8 as their code page (`apps/utf8.manifest`, Windows 10 1903 or later), so Korean text in `--ask` and in file names arrives as UTF-8; before chapter 6.25 it arrived in the system code page (CP949 on Korean Windows) and was garbled.
 
 ### chat_tasks

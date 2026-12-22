@@ -489,7 +489,10 @@ flowchart TD
     DEC --> OUT(["text"])
     MORE -- yes --> CROP["crop context to the last<br/>context_size tokens"]
     CROP --> NTL["logits = next_token_logits(context)<br/>forward with B = 1, keep last row"]
-    NTL --> TOPK{"top_k set?"}
+    NTL --> REP{"repetition_penalty or<br/>no_repeat_ngram set?"}
+    REP -- yes --> PEN["apply_repetition_controls: generated tokens<br/>z/θ or z·θ; banned n-gram ends -1e9<br/>(stop tokens exempt)"]
+    REP -- no --> TOPK
+    PEN --> TOPK{"top_k set?"}
     TOPK -- yes --> MASKK["set logits outside the k best to -1e9"]
     TOPK -- no --> TEMP
     MASKK --> TEMP["p = softmax_row(logits / temperature)"]
@@ -505,6 +508,7 @@ flowchart TD
 
 - **Autoregression.** The model only ever predicts *one* next token. Writing longer text means feeding each sampled token back as input, so the loop runs once per generated character.
 - **Context cropping.** A `MiniGPT` has `block_size` position embeddings, so only the last `block_size` tokens can be used. A `CharMLP` uses exactly its last `n` tokens (padding on the left if the prompt is shorter).
+- **Repetition controls first.** With `repetition_penalty` above 1, every token the generation has already produced gets a smaller logit (divided by θ if positive, multiplied if negative); with `no_repeat_ngram` n, a token that would complete an n-gram seen before gets -1e9. They look at the generated tokens only (the prompt too with `penalize_prompt`), never touch the stop tokens, and are off by default (section 3.7, chapter 6.26).
 - **Top-k, then temperature, then top-p.** Top-k removes unlikely tokens; temperature then sharpens (below 1) or flattens (above 1) the remaining distribution; top-p (nucleus) keeps the most likely tokens until their probabilities add up to `top_p`, so the number of candidates adapts to the model's confidence. Chapter 6 shows the effect on real samples (6.19 for top-p on GPT-2).
 - **Sampling** draws one token in proportion to its probability with inverse-CDF sampling. With the same seed and weights the output is reproducible on every platform, which `test_lm` checks.
 - **Cost.** Each iteration runs a full forward pass over the context (no KV cache), so generating with a GPT is O(T²) per token (section 4.10).

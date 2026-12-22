@@ -130,15 +130,24 @@ struct ExactMatch {
     std::map<std::string, std::pair<int, int>> per_task;  // task -> (correct, total)
     std::vector<size_t> index;         // conversation scored, in order
     std::vector<std::string> answers;  // the generated answer for each
+    // Repetition: answers that hit max_new_tokens without the end token, and
+    // answers in which some 4-gram of tokens occurs twice; generated tokens in all.
+    int unfinished = 0, repeated = 0;
+    long long answer_tokens = 0;
     double rate() const { return total ? static_cast<double>(correct) / total : 0.0; }
 };
+
+// True if some n-gram of ids[from..] occurs at least twice.
+bool has_repeated_ngram(const std::vector<int>& ids, size_t from, int n);
 
 // For each conversation, the history up to its last assistant message is the
 // prompt and that message is the reference. Answers are generated greedily
 // in batches of `batch`; an answer counts when it equals the reference exactly.
-// limit > 0 evaluates only the first `limit` conversations.
+// limit > 0 evaluates only the first `limit` conversations. Decoding stays
+// greedy; only the repetition controls of `controls` (repetition_penalty,
+// no_repeat_ngram, penalize_prompt) are used.
 ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
                                 const std::vector<Conversation>& convs, int max_new_tokens, int limit = 0,
-                                int batch = 64);
+                                int batch = 64, const SamplingOptions& controls = SamplingOptions());
 
 }  // namespace nn

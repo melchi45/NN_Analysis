@@ -11,6 +11,40 @@
 
 namespace nn {
 
+void apply_repetition_controls(Tensor& logits, const std::vector<int>& seq, size_t from,
+                               const SamplingOptions& opt) {
+    const int V = static_cast<int>(logits.size());
+    if (from > seq.size()) from = seq.size();
+    auto is_stop = [&opt](int t) {
+        return std::find(opt.stop_tokens.begin(), opt.stop_tokens.end(), t) != opt.stop_tokens.end();
+    };
+    if (opt.repetition_penalty != real(1) && opt.repetition_penalty > real(0)) {
+        std::vector<char> seen(static_cast<size_t>(V), 0);
+        for (size_t i = from; i < seq.size(); ++i) {
+            const int t = seq[i];
+            if (t < 0 || t >= V || seen[static_cast<size_t>(t)] || is_stop(t)) continue;
+            seen[static_cast<size_t>(t)] = 1;
+            real& l = logits[static_cast<size_t>(t)];
+            l = l > real(0) ? l / opt.repetition_penalty : l * opt.repetition_penalty;
+        }
+    }
+    const size_t n = opt.no_repeat_ngram > 0 ? static_cast<size_t>(opt.no_repeat_ngram) : 0;
+    const size_t len = seq.size() - from;
+    if (n > 0 && len >= n) {
+        // The last n-1 tokens are the prefix; every earlier place where the
+        // same prefix occurs bans the token that followed it.
+        const size_t p = seq.size() - (n - 1);
+        for (size_t i = from; i + n <= seq.size(); ++i) {
+            if (!std::equal(seq.begin() + static_cast<std::ptrdiff_t>(i),
+                            seq.begin() + static_cast<std::ptrdiff_t>(i + n - 1),
+                            seq.begin() + static_cast<std::ptrdiff_t>(p)))
+                continue;
+            const int t = seq[i + n - 1];
+            if (t >= 0 && t < V && !is_stop(t)) logits[static_cast<size_t>(t)] = real(-1e9);
+        }
+    }
+}
+
 int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng) {
     const int V = static_cast<int>(logits.size());
     if (opt.top_k > 0 && opt.top_k < V) {
@@ -62,6 +96,8 @@ int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng) {
 
 std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max_new_tokens,
                           const SamplingOptions& opt, Rng& rng) {
+    const bool controls = opt.repetition_penalty != real(1) || opt.no_repeat_ngram > 0;
+    const size_t from = opt.penalize_prompt ? 0 : prompt.size();
     for (int step = 0; step < max_new_tokens; ++step) {
         Tensor logits;
         if (!opt.use_cache) {
@@ -71,6 +107,7 @@ std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max
         } else {
             logits = model.continue_generation(prompt.back());  // one new token
         }
+        if (controls) apply_repetition_controls(logits, prompt, from, opt);
         const int tok = sample_token(logits, opt, rng);
         prompt.push_back(tok);
         if (std::find(opt.stop_tokens.begin(), opt.stop_tokens.end(), tok) != opt.stop_tokens.end()) break;
@@ -84,6 +121,10 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
     // prompt) but its output no longer grows; `fed` is what its cache saw last.
     std::vector<char> done(prompts.size(), 0);
     std::vector<int> fed(prompts.size(), 0);
+    const bool controls = opt.repetition_penalty != real(1) || opt.no_repeat_ngram > 0;
+    std::vector<size_t> from(prompts.size(), 0);
+    if (!opt.penalize_prompt)
+        for (size_t i = 0; i < prompts.size(); ++i) from[i] = prompts[i].size();
     size_t running = prompts.size();
     for (int step = 0; step < max_new_tokens && running > 0; ++step) {
         std::vector<Tensor> logits;
@@ -98,6 +139,7 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
         }
         for (size_t i = 0; i < prompts.size(); ++i) {
             if (done[i]) continue;
+            if (controls) apply_repetition_controls(logits[i], prompts[i], from[i], opt);
             const int tok = sample_token(logits[i], opt, rng);
             prompts[i].push_back(tok);
             fed[i] = tok;

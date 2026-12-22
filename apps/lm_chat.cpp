@@ -5,17 +5,21 @@
 //   lm_chat --ckpt chat.ckpt --eval tasks_test.jsonl  exact match per task
 //
 // The checkpoint must have a chat tokenizer (gpt_train --chat). Answers are
-// greedy by default; --top-k / --temperature sample instead.
+// greedy by default; --top-k / --temperature sample instead, and
+// --repetition-penalty / --no-repeat-ngram work against loops.
 
 #include <algorithm>
 #include <cstdio>
+#include <fstream>
 #include <iostream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "nn/args.h"
 #include "nn/data/chat.h"
+#include "nn/data/json.h"
 #include "nn/models/language_model.h"
 
 #ifdef _WIN32
@@ -47,10 +51,14 @@ int main(int argc, char** argv) {
                      "  --eval FILE       exact match on JSON Lines conversations, per task\n"
                      "  --limit N         --eval: only the first N conversations [all]\n"
                      "  --show N          --eval: print up to N wrong answers   [10]\n"
+                     "  --answers-out F   --eval: write request, reference and answer as JSON Lines\n"
                      "  --max-tokens N    longest answer                        [64]\n"
                      "  --top-k N         sample among the k best (1 = greedy)  [1]\n"
                      "  --top-p P         nucleus sampling                      [1 = off]\n"
                      "  --temperature X   sampling temperature                  [1.0]\n"
+                     "  --repetition-penalty X  >1: used tokens less likely     [1 = off]\n"
+                     "  --no-repeat-ngram N     never repeat an N-gram of tokens [0 = off]\n"
+                     "  --penalize-prompt       the two above also count the prompt\n"
                      "  --no-history      interactive: every request on its own\n"
                      "  --seed N          random seed                           [1]\n"
                      "interactive commands: /reset clears the history, /quit exits\n";
@@ -72,14 +80,34 @@ int main(int argc, char** argv) {
                      model->type().c_str(), model->num_parameters(), tok->inner().kind().c_str(),
                      model->vocab_size(), model->context_size());
         const int max_tokens = args.i("max-tokens", 64);
+        SamplingOptions so;
+        so.top_k = args.i("top-k", 1);
+        so.top_p = static_cast<real>(args.d("top-p", 1.0));
+        so.temperature = static_cast<real>(args.d("temperature", 1.0));
+        so.repetition_penalty = static_cast<real>(args.d("repetition-penalty", 1.0));
+        so.no_repeat_ngram = args.i("no-repeat-ngram", 0);
+        so.penalize_prompt = args.has("penalize-prompt");
 
         if (args.has("eval")) {
             const std::vector<Conversation> convs = read_chat_jsonl(args.str("eval", ""));
-            const ExactMatch em = evaluate_exact_match(*model, *tok, convs, max_tokens, args.i("limit", 0));
+            const ExactMatch em = evaluate_exact_match(*model, *tok, convs, max_tokens, args.i("limit", 0), 64, so);
             for (const auto& t : em.per_task)
                 std::printf("%-10s %5d / %5d = %.3f\n", t.first.c_str(), t.second.first, t.second.second,
                             t.second.second ? static_cast<double>(t.second.first) / t.second.second : 0.0);
             std::printf("exact match %d / %d = %.4f\n", em.correct, em.total, em.rate());
+            std::printf("unfinished (no end token in %d) %d, repeated 4-gram %d, %.1f tokens per answer\n",
+                        max_tokens, em.unfinished, em.repeated,
+                        em.total ? static_cast<double>(em.answer_tokens) / em.total : 0.0);
+            if (args.has("answers-out")) {
+                std::ofstream out(args.str("answers-out", ""), std::ios::binary);
+                if (!out) throw std::runtime_error("cannot write " + args.str("answers-out", ""));
+                for (size_t k = 0; k < em.answers.size(); ++k) {
+                    const Conversation& c = convs[em.index[k]];
+                    out << "{\"request\": \"" << json::escape(c.messages[c.messages.size() - 2].content)
+                        << "\", \"reference\": \"" << json::escape(c.messages.back().content)
+                        << "\", \"answer\": \"" << json::escape(em.answers[k]) << "\"}\n";
+                }
+            }
             int shown = 0;
             const int show = args.i("show", 10);
             for (size_t k = 0; k < em.answers.size() && shown < show; ++k) {
@@ -93,10 +121,6 @@ int main(int argc, char** argv) {
             return 0;
         }
 
-        SamplingOptions so;
-        so.top_k = args.i("top-k", 1);
-        so.top_p = static_cast<real>(args.d("top-p", 1.0));
-        so.temperature = static_cast<real>(args.d("temperature", 1.0));
         Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
 
         if (args.has("ask")) {

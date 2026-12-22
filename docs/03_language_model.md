@@ -182,6 +182,7 @@ How a trained model writes text (`generate()`, `src/models/language_model.cpp`):
 prompt = encode("The ")
 repeat:
     logits = model.next_token_logits(prompt)     # V scores for the last position
+    (repetition controls change the logits of tokens already generated)
     p = softmax(logits / temperature)
     (with top-k, every token outside the k best gets probability 0)
     (with top-p, only the most likely tokens whose p adds up to top_p stay; renormalize)
@@ -198,6 +199,11 @@ S = \{v_1, \dots, v_m\},\ m = \min\{m : \textstyle\sum_{i\le m} p_{v_i} \ge p\},
 $$
 
   Unlike top-k, the number of candidates follows the model's confidence: after `"The United"` a handful of tokens can hold 90 % of the probability, while after a full stop hundreds may share it. Ties are broken by the smaller id, so the set is deterministic; `top_p = 1` turns it off and gives exactly the draws of plain sampling, and a tiny `top_p` keeps only the most likely token (greedy). Order in `sample_token`: top-k on the logits, softmax with the temperature, then top-p. Chapter 6.19 compares the settings on GPT-2.
+- **Repetition controls** (`apply_repetition_controls`, applied to the logits before top-k). Greedy decoding of a small model tends to fall into loops: once a sentence has been written, writing it again becomes the most likely continuation[^holtzman]. Two remedies change the logits $z$ of the next token, using the tokens $H$ generated so far (the prompt counts only with `penalize_prompt`):
+  - *Repetition penalty* $\theta$[^keskar]: for every distinct token $v \in H$, $z_v \leftarrow z_v/\theta$ if $z_v > 0$, else $z_v \leftarrow z_v\,\theta$. With $\theta > 1$ the token always becomes less likely, however often it occurred; $\theta = 1$ is off.
+  - *No-repeat n-gram* $n$[^paulus]: if the last $n-1$ tokens occurred before, followed by a token $t$, then $z_t \leftarrow -10^9$: no n-gram of tokens occurs twice. $n = 0$ is off.
+
+  Stop tokens are exempt from both, so an answer can always end. Both keep greedy decoding deterministic, and `generate_batch` gives the same tokens as `generate` per prompt (`test_lm`). Chapter 6.26 measures them on the Korean assistant of 6.25.
 
 ---
 
@@ -262,4 +268,6 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^temperature]: G. Hinton, O. Vinyals and J. Dean, "Distilling the knowledge in a neural network," arXiv:1503.02531, 2015 (softmax temperature).
 [^topk]: A. Fan, M. Lewis and Y. Dauphin, "Hierarchical neural story generation," *ACL*, 2018. arXiv:1805.04833 (top-k sampling).
 [^holtzman]: A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751.
+[^keskar]: N. S. Keskar, B. McCann, L. R. Varshney, C. Xiong and R. Socher, "CTRL: A conditional transformer language model for controllable generation," arXiv:1909.05858, 2019 (section 4.1: penalized sampling).
+[^paulus]: R. Paulus, C. Xiong and R. Socher, "A deep reinforced model for abstractive summarization," *ICLR*, 2018. arXiv:1705.04304 (no repeated trigram at test time).
 [^dropout]: N. Srivastava et al., "Dropout: A simple way to prevent neural networks from overfitting," *JMLR* 15, 1929–1958, 2014. Dropout is also covered by US 9,406,017 B2 (patent P2 in chapter 9.5).
