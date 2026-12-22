@@ -29,6 +29,19 @@ ChatTokenizer::ChatTokenizer(std::unique_ptr<Tokenizer> inner) : inner_(std::mov
     if (!inner_) throw std::invalid_argument("ChatTokenizer: no inner tokenizer");
     if (inner_->kind() == "chat") throw std::invalid_argument("ChatTokenizer: already a chat tokenizer");
     base_ = inner_->vocab_size();
+    for (int k = 0; k < kNumSpecial; ++k) ids_[k] = base_ + k;
+}
+
+ChatTokenizer::ChatTokenizer(std::unique_ptr<Tokenizer> inner, int user_id, int assistant_id, int end_id)
+    : ChatTokenizer(std::move(inner)) {
+    const int ids[kNumSpecial] = {user_id, assistant_id, end_id};
+    for (int k = 0; k < kNumSpecial; ++k) {
+        if (ids[k] < 0 || ids[k] >= base_) throw std::invalid_argument("ChatTokenizer: special id outside the vocabulary");
+        for (int j = 0; j < k; ++j)
+            if (ids[j] == ids[k]) throw std::invalid_argument("ChatTokenizer: special ids must differ");
+        ids_[k] = ids[k];
+    }
+    mapped_ = true;
 }
 
 std::vector<int> ChatTokenizer::encode(const std::string& text, bool skip_unknown) const {
@@ -39,10 +52,11 @@ std::string ChatTokenizer::decode(const std::vector<int>& ids) const {
     std::string out;
     std::vector<int> run;
     for (int id : ids) {
-        if (is_special(id)) {
+        const int k = special_index(id);
+        if (k >= 0) {
             out += inner_->decode(run);
             run.clear();
-            out += special_text(id - base_);
+            out += special_text(k);
         } else {
             run.push_back(id);
         }
@@ -50,20 +64,40 @@ std::string ChatTokenizer::decode(const std::vector<int>& ids) const {
     return out + inner_->decode(run);
 }
 
-// Format: string inner kind, inner tokenizer, u32 number of special tokens.
+std::string ChatTokenizer::token_text(int id) const {
+    const int k = special_index(id);
+    return k >= 0 ? std::string(special_text(k)) : inner_->token_text(id);
+}
+
+// Format: string inner kind, inner tokenizer, u32 number of special tokens
+// (3: appended after the inner vocabulary), or kMappedTag | 3 followed by
+// the three inner ids they use.
+namespace {
+constexpr uint32_t kMappedTag = 0x100;
+}
+
 void ChatTokenizer::save(std::ostream& out) const {
     io::write_string(out, inner_->kind());
     inner_->save(out);
-    io::write_u32(out, static_cast<uint32_t>(kNumSpecial));
+    if (!mapped_) {
+        io::write_u32(out, static_cast<uint32_t>(kNumSpecial));
+        return;
+    }
+    io::write_u32(out, kMappedTag | static_cast<uint32_t>(kNumSpecial));
+    for (int k = 0; k < kNumSpecial; ++k) io::write_u32(out, static_cast<uint32_t>(ids_[k]));
 }
 
 ChatTokenizer ChatTokenizer::load(std::istream& in) {
     const std::string kind = io::read_string(in);
     if (kind == "chat") throw std::runtime_error("chat tokenizer: nested chat tokenizer");
-    ChatTokenizer t(load_tokenizer(kind, in));
-    if (io::read_u32(in) != static_cast<uint32_t>(kNumSpecial))
+    std::unique_ptr<Tokenizer> inner = load_tokenizer(kind, in);
+    const uint32_t n = io::read_u32(in);
+    if (n == static_cast<uint32_t>(kNumSpecial)) return ChatTokenizer(std::move(inner));
+    if (n != (kMappedTag | static_cast<uint32_t>(kNumSpecial)))
         throw std::runtime_error("chat tokenizer: unexpected number of special tokens");
-    return t;
+    int ids[kNumSpecial];
+    for (int k = 0; k < kNumSpecial; ++k) ids[k] = static_cast<int>(io::read_u32(in));
+    return ChatTokenizer(std::move(inner), ids[0], ids[1], ids[2]);
 }
 
 // ---------------------------------------------------------------------------

@@ -3,6 +3,7 @@ function(nn_add_app name)
   target_link_libraries(${name} PRIVATE nn)
   if(MSVC)
     target_compile_options(${name} PRIVATE /W4 /utf-8)
+    target_sources(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/utf8.manifest)  # Windows 10 1903+: argv and file names in UTF-8
   else()
     target_compile_options(${name} PRIVATE -Wall -Wextra)
   endif()

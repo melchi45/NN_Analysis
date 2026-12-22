@@ -7,6 +7,7 @@
 
 #include "nn/data/byte_bpe.h"
 #include "nn/data/chat.h"
+#include "nn/data/sp_bpe.h"
 #include "nn/serialize.h"
 
 namespace nn {
@@ -103,6 +104,7 @@ std::unique_ptr<Tokenizer> load_tokenizer(const std::string& kind, std::istream&
     if (kind == "char") return std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::load(in)));
     if (kind == "bpe") return std::unique_ptr<Tokenizer>(new BpeTokenizer(BpeTokenizer::load(in)));
     if (kind == "bytebpe") return std::unique_ptr<Tokenizer>(new ByteBpeTokenizer(ByteBpeTokenizer::load(in)));
+    if (kind == "spbpe") return std::unique_ptr<Tokenizer>(new SpBpeTokenizer(SpBpeTokenizer::load(in)));
     if (kind == "chat") return std::unique_ptr<Tokenizer>(new ChatTokenizer(ChatTokenizer::load(in)));
     throw std::runtime_error("unknown tokenizer kind: " + kind);
 }

@@ -30,24 +30,37 @@ public:
     enum Special { kUser = 0, kAssistant = 1, kEnd = 2, kNumSpecial = 3 };
     static const char* special_text(int s);  // "<|user|>", "<|assistant|>", "<|end|>"
 
+    // The three special tokens get new ids after the inner vocabulary.
     explicit ChatTokenizer(std::unique_ptr<Tokenizer> inner);
+    // The special tokens are ids the inner vocabulary already has (KoGPT2:
+    // <usr>, <sys>, </s>); the vocabulary does not grow.
+    ChatTokenizer(std::unique_ptr<Tokenizer> inner, int user_id, int assistant_id, int end_id);
 
     std::string kind() const override { return "chat"; }
-    int vocab_size() const override { return base_ + kNumSpecial; }
+    int vocab_size() const override { return mapped_ ? base_ : base_ + kNumSpecial; }
     // Ordinary text only: special-token text is encoded as plain characters.
     std::vector<int> encode(const std::string& text, bool skip_unknown = false) const override;
     // Special tokens are written as their text form.
     std::string decode(const std::vector<int>& ids) const override;
+    std::string token_text(int id) const override;
     void save(std::ostream& out) const override;
     static ChatTokenizer load(std::istream& in);
 
-    int special_id(Special s) const { return base_ + static_cast<int>(s); }
-    bool is_special(int id) const { return id >= base_ && id < base_ + kNumSpecial; }
+    int special_id(Special s) const { return ids_[static_cast<int>(s)]; }
+    bool is_special(int id) const { return special_index(id) >= 0; }
+    int special_index(int id) const {  // kUser, kAssistant, kEnd or -1
+        for (int k = 0; k < kNumSpecial; ++k)
+            if (ids_[k] == id) return k;
+        return -1;
+    }
+    bool mapped() const { return mapped_; }
     const Tokenizer& inner() const { return *inner_; }
 
 private:
     std::unique_ptr<Tokenizer> inner_;
     int base_;
+    int ids_[kNumSpecial];
+    bool mapped_ = false;
 };
 
 struct ChatMessage {

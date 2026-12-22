@@ -23,6 +23,7 @@
 #include "nn/args.h"
 #include "nn/data/bpe_tokenizer.h"
 #include "nn/data/chat.h"
+#include "nn/data/sp_bpe.h"
 #include "nn/data/text_dataset.h"
 #include "nn/data/tokenizer.h"
 #include "nn/loss.h"
@@ -167,7 +168,14 @@ int main(int argc, char** argv) {
             model_ptr.reset(gpt);
             std::printf("initialized from %s (%s tokenizer, vocabulary %d); architecture options are ignored\n",
                         from.c_str(), tok->kind().c_str(), tok->vocab_size());
-            if (chat && tok->kind() != "chat") {
+            const SpBpeTokenizer* sp = dynamic_cast<const SpBpeTokenizer*>(tok.get());
+            if (chat && sp && sp->id_of("<usr>") >= 0 && sp->id_of("<sys>") >= 0 && sp->id_of("</s>") >= 0) {
+                // KoGPT2 has role and end tokens of its own: use them instead of new rows.
+                const int u = sp->id_of("<usr>"), a = sp->id_of("<sys>"), e = sp->id_of("</s>");
+                tok.reset(new ChatTokenizer(std::move(tok), u, a, e));
+                std::printf("chat special tokens are the vocabulary's own <usr> (%d), <sys> (%d) and </s> (%d)\n", u, a,
+                            e);
+            } else if (chat && tok->kind() != "chat") {
                 tok.reset(new ChatTokenizer(std::move(tok)));
                 model_ptr = extend_vocab(*model_ptr, tok->vocab_size(), rng);
                 std::printf("added %d chat special tokens: vocabulary %d\n", ChatTokenizer::kNumSpecial,

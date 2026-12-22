@@ -5,15 +5,20 @@
 //
 // --dir holds model.safetensors, vocab.json and merges.txt from
 // https://huggingface.co/openai-community/gpt2 (or gpt2-medium, -large, -xl).
+// A directory with tokenizer.json instead of vocab.json is a GPT-2 model with
+// a "▁" character BPE vocabulary, such as KoGPT2 (skt/kogpt2-base-v2); its
+// model.safetensors is written by tools/kogpt2_to_safetensors.py.
 
 #include <cstdio>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <stdexcept>
 
 #include "nn/args.h"
 #include "nn/data/byte_bpe.h"
+#include "nn/data/sp_bpe.h"
 #include "nn/models/gpt2_import.h"
 #include "nn/serialize.h"
 
@@ -32,7 +37,8 @@ int main(int argc, char** argv) {
     if (args.has("help") || !args.has("dir") || !args.has("out")) {
         std::cout <<
             "usage: gpt2_import --dir DIR --out FILE [options]\n"
-            "  --dir DIR     model.safetensors, vocab.json, merges.txt of a GPT-2 model\n"
+            "  --dir DIR     model.safetensors and vocab.json + merges.txt (GPT-2)\n"
+            "                or tokenizer.json (KoGPT2) of a GPT-2 model\n"
             "  --out FILE    MiniGPT checkpoint to write\n"
             "  --block N     context length to keep (first N learned positions) [1024]\n"
             "  --heads N     attention heads                          [n_embd / 64]\n";
@@ -40,15 +46,25 @@ int main(int argc, char** argv) {
     }
     try {
         const std::string dir = args.str("dir", "");
-        const ByteBpeTokenizer tok =
-            ByteBpeTokenizer::from_gpt2(ReadBinary(dir + "/vocab.json"), ReadBinary(dir + "/merges.txt"));
-        std::printf("tokenizer: %d merges, %d special tokens, vocabulary %d\n", tok.num_merges(),
-                    tok.num_specials(), tok.vocab_size());
+        std::unique_ptr<Tokenizer> tok_ptr;
+        if (std::ifstream(dir + "/vocab.json")) {
+            ByteBpeTokenizer* t = new ByteBpeTokenizer(
+                ByteBpeTokenizer::from_gpt2(ReadBinary(dir + "/vocab.json"), ReadBinary(dir + "/merges.txt")));
+            tok_ptr.reset(t);
+            std::printf("tokenizer: byte-level BPE, %d merges, %d special tokens, vocabulary %d\n", t->num_merges(),
+                        t->num_specials(), t->vocab_size());
+        } else {
+            SpBpeTokenizer* t = new SpBpeTokenizer(SpBpeTokenizer::from_hf_json(ReadBinary(dir + "/tokenizer.json")));
+            tok_ptr.reset(t);
+            std::printf("tokenizer: character BPE with word markers, %d merges, %d added tokens, vocabulary %d\n",
+                        t->num_merges(), t->num_added(), t->vocab_size());
+        }
+        const Tokenizer& tok = *tok_ptr;
 
         const auto tensors = read_safetensors(dir + "/model.safetensors");
         const GPTConfig cfg = gpt2_config(tensors, static_cast<int>(args.i("heads", 0)),
                                           static_cast<int>(args.i("block", 0)));
-        if (cfg.vocab_size != tok.vocab_size()) throw std::runtime_error("vocab.json and the weights disagree on the vocabulary size");
+        if (cfg.vocab_size != tok.vocab_size()) throw std::runtime_error("the tokenizer and the weights disagree on the vocabulary size");
         Rng rng(0);
         MiniGPT model(cfg, rng);
         load_gpt2_weights(model, tensors);

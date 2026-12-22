@@ -128,6 +128,7 @@ Done:
 - [x] Chat fine-tuning (SFT) of GPT-2 small on the synthetic tasks: 79.5 % exact match; letter-level tasks are hard for its tokens ([chapter 6.22](docs/06_results.md))
 - [x] SFT of GPT-2 small on human-written instructions (databricks-dolly-15k): answer format learned in one epoch, facts still weak ([chapter 6.23](docs/06_results.md))
 - [x] The same SFT in Korean: 1.8× the loss per answer and broken answers; a Korean assistant needs Korean pre-training ([chapter 6.24](docs/06_results.md))
+- [x] KoGPT2 import (Korean GPT-2 with its own tokenizer) and the same Korean SFT: fluent Korean answers in 77 minutes ([chapter 6.25](docs/06_results.md))
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)
