@@ -154,6 +154,18 @@ std::vector<Tensor> MiniGPT::forward_packed(const std::vector<KVCache*>& caches,
         abs_pos.push_back(c.next_pos);                           // rope: absolute position
     }
     const int N = static_cast<int>(ids.size());
+#ifdef NN_USE_CUDA
+    // Decoding adds one row per sequence. Then the largest product of a block
+    // (N x C x 4C) is below the GPU threshold and the cached attention runs on
+    // the CPU, so the rows should stay on the host. A table trained on the GPU
+    // lives only there and would be read there, putting x on the GPU and making
+    // it bounce between host and GPU in every layer. A const read downloads the
+    // tables once and keeps both copies valid until the next update.
+    if (static_cast<long long>(N) * cfg_.n_embd * 4 * cfg_.n_embd < ops::cuda_min_work()) {
+        static_cast<const Tensor&>(wte_.weight.value).data();
+        if (wpe_) static_cast<const Tensor&>(wpe_->weight.value).data();
+    }
+#endif
     Tensor x = embed(ids, pos, 1, N);  // [1, N, C]: the new rows of all sequences
     for (size_t l = 0; l < blocks_.size(); ++l) {
         std::vector<std::vector<real>*> kc, vc;
