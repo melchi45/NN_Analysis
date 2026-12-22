@@ -35,7 +35,7 @@ std::vector<size_t> CharsPerId(const Tokenizer& tok, int V) {
     std::vector<size_t> n(static_cast<size_t>(V));
     // Counting the bytes that start a character also works for byte-level
     // tokens that end inside a character (ByteBpeTokenizer).
-    for (int id = 0; id < V; ++id) n[static_cast<size_t>(id)] = utf8_char_starts(tok.decode({id}));
+    for (int id = 0; id < V; ++id) n[static_cast<size_t>(id)] = utf8_char_starts(tok.token_text(id));
     return n;
 }
 

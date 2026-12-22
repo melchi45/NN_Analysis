@@ -29,6 +29,9 @@ public:
     // Unknown characters are skipped (with skip_unknown) or throw.
     virtual std::vector<int> encode(const std::string& text, bool skip_unknown = false) const = 0;
     virtual std::string decode(const std::vector<int>& ids) const = 0;
+    // The text one token stands for inside a longer text. decode({id}) may
+    // differ at the start of a text (SpBpeTokenizer drops a leading space).
+    virtual std::string token_text(int id) const { return decode({id}); }
     virtual void save(std::ostream& out) const = 0;
 };
 

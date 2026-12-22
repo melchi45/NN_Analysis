@@ -797,23 +797,80 @@ The Korean model is about 1.8 times as uncertain about the same answer. Its vali
 
 | Request | Korean model |
 |---|---|
-| 프랑스의 수도는 어디인가요? | 아서 아서 아서 아서 … |
-| 공부할 때 집중력을 유지하는 팁 세 가지를 알려 주세요. | 자전석 세 가지 이상의 일부입니다. 이상은 일부입니다. … |
-| 하늘은 왜 파란가요? | 아서 프로스타에서 이상 이상 프로스타에서 … |
-| 다음을 과일과 채소로 분류하세요: 사과, 당근, 바나나, 브로콜리. | Broken characters (invalid UTF-8 byte sequences) |
+| 프랑스의 수도는 어디인가요? | 프랑스의 수도는 일반적으로 프랑스에서 일반적으로 프랑스를 이용하여 일반적으로 프랑스를 � (ends in a broken character) |
+| 공부할 때 집중력을 유지하는 팁 세 가지를 알려 주세요. | 아르프리카, 아르프리카, 아르프리카, … |
+| 하늘은 왜 파란가요? | 하늘은 왜 파란가요? (repeats the request) |
+| 다음을 과일과 채소로 분류하세요: 사과, 당근, 바나나, 브로콜리. | 사과는 분류하세요: 채소로 분류하세요. 브로콜리는 채소로 분류하세요. … |
+
+*Corrected (chapter 6.25):* the first version of this table had answers to garbled requests. Windows passed the Korean `--ask` text in the system code page (CP949), not UTF-8, so GPT-2's byte tokenizer saw other bytes. The apps now declare UTF-8 as their code page. The answers above are from the same checkpoint with the request passed correctly; the two test rows and the losses were not affected.
 | 호주의 수도는 어디인가요? (test) | 호주의 수도는 일반적으로 호주의 수도로 호주의 수도로 … |
 | Context about the city of Korla (test) | 쿠를라는 쿠얼레라고도 하며, 신장에서 두 번째로 큰 도시입니다. (close to the reference) |
 
 Observations:
 
-1. **SFT cannot supply a language.** In English, SFT only had to teach the form, because GPT-2 already knew the language (6.23). In Korean it would have to teach the language from 2 M answer tokens. Most answers loop on one phrase such as `일반적으로 인해` ("generally due to").
+1. **SFT cannot supply a language.** In English, SFT only had to teach the form, because GPT-2 already knew the language (6.23). In Korean it would have to teach the language from 2 M answer tokens. Most answers loop on one phrase such as `일반적으로` ("generally"), or repeat the request.
 2. **Copying works, writing does not.** The model gets questions with a context passage right when it can copy a sentence from the passage (the Korla example). The attention patterns that copy are not tied to a language; producing new Korean text is.
 3. **Byte tokens can break a character.** A Hangul syllable is three tokens of one byte each, or two after a merge. A greedy answer that picks a wrong second byte is no longer valid UTF-8 and shows broken characters. Character models (one syllable, one token, 3.3) cannot produce this.
 4. **Per-token losses do not compare across languages or tokenizers.** Per token, Korean looks 2.4 times better; per answer, it is 1.8 times worse. Bits per character (3.1) or loss per answer is the measure.
 
-For the assistant plan, a Korean assistant needs a model pre-trained on Korean text, with a tokenizer that has Korean merges. Two options are a Korean GPT-2 of the same size with its own tokenizer, or pre-training here on a Korean corpus (M5). SFT on an English model does not reach that point. The owner's choice is recorded in `docs/assistant_plan.md`.
+For the assistant plan, a Korean assistant needs a model pre-trained on Korean text, with a tokenizer that has Korean merges. Two options are a Korean GPT-2 of the same size with its own tokenizer, or pre-training here on a Korean corpus (M5). SFT on an English model does not reach that point. The owner chose KoGPT2 (chapter 6.25).
 
 Reproduce: `python tools/dolly_to_chat.py databricks-dolly-15k-ko.jsonl ko --max-chars 1000000 --ids-from dolly` after the English split of 6.23. Then run the command above (CUDA build, 10.9 hours), and finally `lm_chat --ckpt ko.ckpt --ask "..."`. The test loss is measured as in 6.23, with `--block 768`.
+
+## 6.25 The same Korean SFT on KoGPT2
+
+KoGPT2 (`skt/kogpt2-base-v2`)[^kogpt2] is GPT-2 small, with the same 12 layers, 768 channels and 125 M parameters, pre-trained by SK Telecom on Korean text with a Korean vocabulary of 51,200 tokens. After its import (sections 3.3 and 5.4) and the same 2,000 SFT steps on the same Korean Dolly conversations as 6.24, it answers `프랑스의 수도는 어디인가요?` with `프랑스의 수도는 파리입니다.`. It needs a third less loss per answer than GPT-2 needed (164 against 247 nats), and the run took 77 minutes instead of 10.9 hours. Its facts are still often wrong, and longer answers repeat a sentence: the same limits as the English model of 6.23.
+
+**Import check.** The tokenizer gives the ids of Hugging Face tokenizers on all 826,233 tokens of the Korean Dolly texts, on `data/sample.txt` and on text with emoticons (section 3.3). On the 500 test conversations joined as plain text, `lm_eval` gives 4.1106 nats per token (perplexity 60.98), the value of transformers to four digits (`tools/kogpt2_reference.py`). A token covers 2.38 characters of this text. The 0.49 of GPT-2 (6.24) means KoGPT2 needs about a fifth of the tokens.
+
+**Chat tokens.** KoGPT2's vocabulary already has `<usr>`, `<sys>` and `</s>` (ids 2, 4, 1). `gpt_train --init-from kogpt2.ckpt --chat` uses them as user, assistant and end tokens instead of adding three rows to the embedding (section 3.9), so every row starts pre-trained.
+
+**Run.** Settings of 6.23: `--block 256 --batch 8 --lr 1e-4 --warmup 100 --steps 2000 --eval-every 250 --eval-batches 16`. At 256 tokens only 16 of 9,999 training conversations are cut and no validation or test conversation is. Training ran at 948 tokens/s and took 77 minutes (6.24: 330 tokens/s with 768-token windows, 10.9 hours).
+
+| Step | 0 | 250 | 500 | 1,000 | 1,500 | 2,000 |
+|---|---|---|---|---|---|---|
+| Training loss (nats per answer token) | 4.04 | 3.52 | 3.34 | 2.85 | 2.41 | 2.14 |
+| Validation loss | 3.898 | 3.607 | 3.581 | 3.497 | 3.433 | **3.393** |
+
+The validation loss still falls at step 2,000, but the training loss falls faster: the gap is the start of overfitting in the second epoch (2,000 steps are 1.6 epochs).
+
+**Test loss** (500 test conversations, loss on the answer tokens; `gpt_train --steps 0`):
+
+| Same Korean test answers | GPT-2 + SFT (6.24) | KoGPT2, no SFT | KoGPT2 + SFT |
+|---|---|---|---|
+| Loss per answer token | 1.097 nats | 4.143 nats | 3.628 nats |
+| Answer tokens per conversation | 225 | 45.3 | 45.3 |
+| **Loss per answer** | **≈ 247 nats** | ≈ 188 nats | **≈ 164 nats** |
+| Loss per answer character (108.8 per answer) | 2.27 nats | 1.72 nats | 1.51 nats |
+
+KoGPT2 is better before any SFT than GPT-2 after it. Per token its numbers look three times worse, because its tokens are words and parts of words, not bytes (6.24, observation 4). For reference, the English model of 6.23 needs about 137 nats per answer for the same records in English.
+
+**Answers** (greedy, `lm_chat --ask`; the GPT-2 answers are those of the corrected 6.24 table):
+
+| Request | GPT-2 + SFT (6.24) | KoGPT2 + SFT |
+|---|---|---|
+| 프랑스의 수도는 어디인가요? | 프랑스의 수도는 일반적으로 프랑스에서 … | 프랑스의 수도는 파리입니다. |
+| 공부할 때 집중력을 유지하는 팁 세 가지를 알려 주세요. | 아르프리카, 아르프리카, … | 집중력을 유지하는 가장 좋은 방법은 공부하는 것입니다. (three times) |
+| 신경망이 무엇인지 두 문장으로 설명해 주세요. | 신경망은 신경망이 무엇인지 두 문장으로 설명해 주세요. | 신경망에는 두 개의 단어가 있습니다. - 신경망 - 신경망 … |
+| 다음을 과일과 채소로 분류하세요: 사과, 당근, 바나나, 브로콜리. | 사과는 분류하세요: 채소로 분류하세요. … | 바나나와 당근은 과일입니다. 브로콜리는 과일입니다. |
+| 하늘은 왜 파란가요? | 하늘은 왜 파란가요? | 파란 하늘은 파란색, 노란색 또는 주황색입니다. |
+| 호주의 수도는 어디인가요? (test) | 호주의 수도는 일반적으로 호주의 수도로 … | 호주의 수도는 시드니, 멜버른, 브리즈번, 콴즈, 콴즈, … |
+| Context about the city of Korla (test) | 쿠를라는 쿠얼레라고도 하며, 신장에서 두 번째로 큰 도시입니다. | Korla는 중국어로 쿠를라, 만다린 중국어로 쿠얼레 또는 타림 유전의 생산 곳이기도 합니다. |
+
+On 40 test conversations (`lm_chat --eval --show 40`), every answer is fluent Korean in the style of the references, for example `TV를 시청하는 이유는 여러 가지가 있습니다. 첫째, …`. Short factual answers are often wrong ("Tesla bought the Fremont factory in 1979"; the reference says May 2010), and long answers tend to repeat their last sentence.
+
+Observations:
+
+1. **Pre-training decides the language; SFT decides the form.** The architecture, size, data and settings are those of 6.24, and only the pre-training and the vocabulary changed. The model now writes correct Korean sentences and stops with `</s>`.
+2. **Facts need a larger model.** Like English GPT-2 in 6.23, a 125 M model answers in the right form but often with wrong facts (Australia's capital, Tesla, the classification). Knowledge grows with parameters and pre-training data[^kaplan]; SFT on 10,000 examples does not add it.
+3. **Repetition is a decoding problem as well.** Greedy decoding repeats the most likely sentence. Sampling with `--temperature` and `--top-p` (3.7) or a repetition penalty would reduce it; preference training (DPO, M7) is the step after SFT that teaches the model to avoid it.
+4. **A word vocabulary is faster.** With 2.4 characters per token, a conversation fits a 256-token window, and training is 2.9 times as fast per token (948 against 330 tokens/s) and needs a fifth of the tokens.
+
+**Licence.** KoGPT2 is CC BY-NC-SA 4.0. It may be used only non-commercially, and a model fine-tuned from it is under the same licence. The weights and the fine-tuned checkpoint are not part of this repository (chapter 9.3).
+
+Setup: Windows 11, MSVC 19.44, CUDA build on the NVIDIA RTX 2000 Ada of 6.21, CPU with 20 threads.
+
+Reproduce: download `config.json`, `tokenizer.json` and `pytorch_model.bin` of skt/kogpt2-base-v2 into `external/kogpt2`, then `python tools/kogpt2_to_safetensors.py external/kogpt2` and `gpt2_import --dir external/kogpt2 --out kogpt2.ckpt`. Train with `gpt_train --init-from kogpt2.ckpt --chat ko_train.jsonl --chat-val ko_val.jsonl` and the settings above (77 minutes), then run `lm_chat --ckpt gpt.ckpt --ask "..."`. Measure the test loss as in 6.23.
 
 ---
 
@@ -827,6 +884,7 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^shannon]: C. E. Shannon, "Prediction and entropy of printed English," *Bell System Technical Journal* 30(1), 50–64, 1951.
 [^elhage]: N. Elhage et al., "A mathematical framework for transformer circuits," *Transformer Circuits Thread*, 2021, https://transformer-circuits.pub/2021/framework/index.html (attention heads as information-moving lookups).
 [^kaplan]: J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020 (training compute ≈ 6 × parameters × tokens).
+[^kogpt2]: SK Telecom, *KoGPT2* (skt/kogpt2-base-v2), https://github.com/SKT-AI/KoGPT2, https://huggingface.co/skt/kogpt2-base-v2 (CC BY-NC-SA 4.0; files read December 2026).
 [^chinchilla]: J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022.
 [^holtzman]: A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751 (nucleus sampling).
 [^dolly]: M. Conover et al., *Free Dolly: Introducing the world's first truly open instruction-tuned LLM*, Databricks, 2023. Data set: databricks/databricks-dolly-15k, https://huggingface.co/datasets/databricks/databricks-dolly-15k (CC BY-SA 3.0; file `databricks-dolly-15k.jsonl`, 13,085,339 bytes, read December 2026).

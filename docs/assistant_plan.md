@@ -31,6 +31,7 @@ Knowledge that changes or is large (documents, manuals, code bases) is better su
 | Interactive chat with history | missing | 1 |
 | Fast GPU training, longer context | CUDA step 2 merged; step 3 open (M2); `block_size` 64–256 in practice | 3 |
 | Byte-level BPE (any UTF-8 text, Korean included; GPT-2 vocabulary) | `bytebpe`: trained on the text or GPT-2's own vocabulary (chapters 6.17, 6.18) | 3, 4 |
+| Korean vocabulary of a pre-trained model (KoGPT2's `tokenizer.json`) | `spbpe`: character BPE with `▁`, NFKC (chapters 3.3, 6.25) | 4 |
 | Perplexity / exact-match evaluation | `lm_eval` (perplexity, bits per character; chapter 6.16) and `lm_chat --eval` (exact match) | 1 |
 
 ## Phases
@@ -79,7 +80,8 @@ Training a model that already knows English costs far more than this PC offers, 
 - **Checked (2026-12-16, chapter 6.21).** Full fine-tuning runs: 618 tokens/s on the GPU with windows of 256 (3.6 GB host, 2.8 GB GPU); 300 steps on tiny-shakespeare lower held-out 1.870 → 1.538 bits per character. Windows of 1,024 run at 191 tokens/s until attention moves to the GPU (M2).
 - **Tried (2026-12-17, chapter 6.22).** SFT on the synthetic tasks of phase 1: 79.5 % exact match (0.81 M character model: 99.9 %). Letter-level tasks (reverse, sort) stay near 50 % because GPT-2's tokens hide the letters; the answers do not carry over to real words. GPT-2 needs natural-language SFT data.
 - **Tried (2026-12-17, chapter 6.23).** SFT on databricks-dolly-15k (English, human-written): the answer format is learned in one epoch, facts stay unreliable at 124 M. Owner decision: English first, then the same records in Korean (machine-translated) as a measurement.
-- **Tried (2026-12-22, chapter 6.24).** The same SFT in Korean (DeepL translation of Dolly): about 1.8× the loss per answer, 4.4× the tokens and 7.7× the training time, and the answers loop on one phrase or break characters. SFT does not supply a language GPT-2 barely saw. Open owner decision: for Korean, a base model pre-trained on Korean (for example a Korean GPT-2 of the same size with its own tokenizer, license to check) or pre-training here (M5).
+- **Tried (2026-12-22, chapter 6.24).** The same SFT in Korean (DeepL translation of Dolly): about 1.8× the loss per answer, 4.4× the tokens and 7.7× the training time, and the answers loop on one phrase or break characters. SFT does not supply a language GPT-2 barely saw. Owner decision: a base model pre-trained on Korean.
+- **Tried (2026-12-22, chapter 6.25).** KoGPT2 (skt/kogpt2-base-v2, GPT-2 small pre-trained on Korean, CC BY-NC-SA 4.0: non-commercial only) imported with its own tokenizer and the same SFT: fluent Korean answers, 164 nats per answer against 247 for GPT-2, 77 minutes against 10.9 hours. Facts stay unreliable at 125 M and long answers repeat. A commercial assistant would need a base model with a permissive licence.
 - Then SFT (phase 1) and DPO (phase 2) on GPT-2 in the engine, with natural-language data. Memory for full fine-tuning in fp32: weights, gradients and two AdamW moments ≈ 16 bytes × 124 M ≈ 2 GB plus activations, which fits 16 GB.
 
 Exit: an SFT GPT-2 in `lm_chat` answering the domain test set better than the phase 3 model (same scoring), both numbers in chapter 6.

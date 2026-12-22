@@ -257,13 +257,23 @@ python tools/gpt2_reference.py external/gpt2 data/sample.txt   # the same number
 ```
 `gpt2_import` reads GPT-2's `vocab.json` and `merges.txt` into a byte-level BPE tokenizer (section 3.3) and `model.safetensors` (float32) into a `MiniGPT` with learned positions and tied weights, and writes an ordinary checkpoint (498 MB for GPT-2 small) that `lm_generate` and `lm_eval` read. `gpt_train --init-from gpt2.ckpt` fine-tunes it; `--block 256` shortens the training window to save memory (chapter 6.21). GPT-2's Conv1D matrices are stored as [in, out] and are transposed; the names are listed in `include/nn/models/gpt2_import.h`. The larger GPT-2 models (`gpt2-medium`, `-large`, `-xl`) have the same layout; the number of heads is taken as n_embd / 64 unless `--heads` is given, and `--block N` keeps only the first N positions. The weights are released by OpenAI under a modified MIT licence; they are not part of this repository.
 
+KoGPT2 (`skt/kogpt2-base-v2`, GPT-2 small trained on Korean) has the same architecture but a `tokenizer.json` instead of `vocab.json` and only `pytorch_model.bin`:
+```bash
+# from https://huggingface.co/skt/kogpt2-base-v2: config.json, tokenizer.json, pytorch_model.bin (513 MB)
+python tools/kogpt2_to_safetensors.py external/kogpt2           # writes external/kogpt2/model.safetensors (needs torch)
+./build/bin/gpt2_import --dir external/kogpt2 --out kogpt2.ckpt  # spbpe tokenizer, vocabulary 51,200
+./build/bin/lm_eval --ckpt kogpt2.ckpt --text ko_test.txt
+python tools/kogpt2_reference.py external/kogpt2 ko_test.txt     # the same loss from transformers
+```
+The script loads the PyTorch file with `weights_only=True` (no pickled code runs), drops the attention masks and the copy of the tied head, and writes float32 safetensors. When `--dir` has a `tokenizer.json` and no `vocab.json`, `gpt2_import` reads the character BPE with word markers of section 3.3. `lm_eval --dump-tokens ids.txt` with `kogpt2_reference.py --ids ids.txt` compares the token ids. `gpt_train --init-from kogpt2.ckpt --chat ...` uses KoGPT2's own `<usr>`, `<sys>` and `</s>` as the chat tokens (chapter 6.25). KoGPT2 is licensed CC BY-NC-SA 4.0: non-commercial use, and fine-tuned models keep that licence. It is not part of this repository.
+
 ### lm_chat
 ```bash
 ./build/bin/lm_chat --ckpt chat.ckpt                         # interactive; /reset, /quit
 ./build/bin/lm_chat --ckpt chat.ckpt --ask "reverse: hello"  # one answer
 ./build/bin/lm_chat --ckpt chat.ckpt --eval tasks_test.jsonl --show 10   # exact match per task
 ```
-Needs a checkpoint written by `gpt_train --chat` (a chat tokenizer). Answers are greedy (`--top-k 1`) unless `--top-k` / `--top-p` / `--temperature` say otherwise, and end at `<|end|>` or after `--max-tokens`. In interactive mode the history is kept and the oldest exchanges are dropped when the prompt and the longest answer would not fit into the context; `--no-history` answers every line on its own. `--eval` prints the wrong answers as `request | expected | generated`.
+Needs a checkpoint written by `gpt_train --chat` (a chat tokenizer). Answers are greedy (`--top-k 1`) unless `--top-k` / `--top-p` / `--temperature` say otherwise, and end at `<|end|>` or after `--max-tokens`. In interactive mode the history is kept and the oldest exchanges are dropped when the prompt and the longest answer would not fit into the context; `--no-history` answers every line on its own. `--eval` prints the wrong answers as `request | expected | generated`. On Windows the apps declare UTF-8 as their code page (`apps/utf8.manifest`, Windows 10 1903 or later), so Korean text in `--ask` and in file names arrives as UTF-8; before chapter 6.25 it arrived in the system code page (CP949 on Korean Windows) and was garbled.
 
 ### chat_tasks
 ```bash

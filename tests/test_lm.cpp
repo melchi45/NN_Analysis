@@ -8,6 +8,7 @@
 #include <map>
 #include <cstdio>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@
 #include "nn/data/byte_bpe.h"
 #include "nn/data/chat.h"
 #include "nn/data/json.h"
+#include "nn/data/sp_bpe.h"
 #include "nn/data/text_dataset.h"
 #include "nn/data/tokenizer.h"
 #include "nn/loss.h"
@@ -771,6 +773,62 @@ static void TestJson() {
     }
 }
 
+// A tiny tokenizer.json in the layout of KoGPT2's (BPE model, NFKC,
+// Metaspace): ids 0-5 control tokens, ":)" an added token matched in text.
+static const char* kSpJson = R"J({"added_tokens":[{"id":0,"content":"<s>"},{"id":1,"content":"</s>"},
+{"id":2,"content":"<usr>"},{"id":3,"content":"<pad>"},{"id":4,"content":"<sys>"},{"id":5,"content":"<unk>"},
+{"id":6,"content":":)"}],
+"normalizer":{"type":"Sequence","normalizers":[{"type":"NFKC"},{"type":"BertNormalizer","clean_text":false,
+"handle_chinese_chars":false,"strip_accents":false,"lowercase":false}]},
+"pre_tokenizer":{"type":"Sequence","pretokenizers":[{"type":"Metaspace","replacement":"\u2581","add_prefix_space":true}]},
+"decoder":{"type":"Metaspace","replacement":"\u2581","add_prefix_space":true},
+"model":{"unk_token":"<unk>","vocab":{"<s>":0,"</s>":1,"<usr>":2,"<pad>":3,"<sys>":4,"<unk>":5,":)":6,
+"\u2581":7,"a":8,"b":9,"c":10,"\uac00":11,"\n":12,"\u2581a":13,"ab":14,"\u2581ab":15,"A":16,"1":17,"\u00e9":18},
+"merges":["a b","\u2581 ab","\u2581 a"]}})J";
+
+static void TestSpBpe() {
+    std::printf("[character bpe with word markers (KoGPT2)]\n");
+    // NFKC: compatibility forms, Hangul jamo composed, a combining accent composed.
+    CHECK(nfkc("\xEF\xBC\xA1\xEF\xBC\xA2") == "AB");          // full-width "ＡＢ"
+    CHECK(nfkc("\xE2\x91\xA0") == "1");                        // "①"
+    CHECK(nfkc("\xE3\x84\xB1\xE3\x85\x8F") == "\xEA\xB0\x80");  // compatibility jamo "ㄱㅏ" -> "가"
+    CHECK(nfkc("e\xCC\x81") == "\xC3\xA9");                    // e + U+0301 -> "é"
+    CHECK(nfkc("plain \xEA\xB0\x80") == "plain \xEA\xB0\x80");
+
+    const SpBpeTokenizer t = SpBpeTokenizer::from_hf_json(kSpJson);
+    CHECK(t.vocab_size() == 19 && t.num_merges() == 3 && t.num_added() == 1 && t.unk_id() == 5);
+    CHECK(t.encode("ab") == std::vector<int>({15}));            // "▁ab": a+b, then ▁+ab
+    CHECK(t.encode("ab a") == std::vector<int>({15, 13}));
+    CHECK(t.encode("  a") == std::vector<int>({7, 13}));        // "▁", "▁a"
+    CHECK(t.decode(t.encode("  a")) == " a");                   // the space put in front is dropped
+    CHECK(t.encode("ab a\nc") == std::vector<int>({15, 13, 12, 10}));
+    CHECK(t.decode(t.encode("ab a\nc")) == "ab a\nc");
+    CHECK(t.encode("ab:)c") == std::vector<int>({15, 6, 7, 10}));  // the piece after ":)" gets its own "▁"
+    CHECK(t.encode("\xEF\xBC\xA1") == std::vector<int>({7, 16})); // full-width A -> A
+    const std::vector<int> ctl = t.encode("<usr>");             // control tokens are never matched
+    CHECK(ctl.size() == 6 && ctl[0] == 7);
+    for (size_t i = 1; i < ctl.size(); ++i) CHECK(ctl[i] == 5);
+    CHECK(t.encode("x", true) == std::vector<int>({7, 5}));     // <unk> exists: nothing is skipped
+    CHECK(t.token_text(13) == " a" && t.decode({13}) == "a");
+
+    std::stringstream ss;
+    t.save(ss);
+    const SpBpeTokenizer u = SpBpeTokenizer::load(ss);
+    CHECK(u.encode("ab a\nc:)\xEF\xBC\xA1") == t.encode("ab a\nc:)\xEF\xBC\xA1"));
+
+    // Chat tokens mapped onto the vocabulary's own <usr>, <sys>, </s>.
+    ChatTokenizer c(std::unique_ptr<Tokenizer>(new SpBpeTokenizer(t)), 2, 4, 1);
+    CHECK(c.mapped() && c.vocab_size() == t.vocab_size());
+    CHECK(c.special_id(ChatTokenizer::kUser) == 2 && c.special_id(ChatTokenizer::kAssistant) == 4 &&
+          c.special_id(ChatTokenizer::kEnd) == 1);
+    CHECK(c.decode({2, 15, 4, 13, 1}) == "<|user|>ab<|assistant|>a<|end|>");
+    std::stringstream cs;
+    c.save(cs);
+    const ChatTokenizer c2 = ChatTokenizer::load(cs);
+    CHECK(c2.mapped() && c2.special_id(ChatTokenizer::kAssistant) == 4 && c2.vocab_size() == 19);
+    CHECK(c2.encode("ab a") == c.encode("ab a"));
+}
+
 static void TestChatTokenizer(const std::string& dir) {
     std::printf("[chat tokenizer]\n");
     ChatTokenizer tok(std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::build("ab<|>endusr"))));
@@ -989,6 +1047,7 @@ int main(int argc, char** argv) {
     TestEvaluate();
     TestJson();
     TestChatTokenizer(dir);
+    TestSpBpe();
     TestChatData(dir);
     TestStopAndVocab();
     TestAttentionExport(dir);
