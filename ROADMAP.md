@@ -27,7 +27,7 @@ Last updated: 2026-12-22.
 | GPT-2 SFT on the synthetic chat tasks | merged (PR #22) | section 6.22 |
 | GPT-2 SFT on human-written instructions (Dolly 15k) | merged (PR #23) | section 6.23 |
 | GPT-2 SFT in Korean (Dolly 15k translated) | merged (PR #24) | section 6.24 |
-| KoGPT2 import (`spbpe` tokenizer, NFKC) and Korean SFT; UTF-8 command lines on Windows | PR #25 | sections 3.3, 3.9, 5.4, 6.25 |
+| KoGPT2 import (`spbpe` tokenizer, NFKC) and Korean SFT; UTF-8 command lines on Windows | merged (PR #25) | sections 3.3, 3.9, 5.4, 6.25 |
 | Repetition controls (`--repetition-penalty`, `--no-repeat-ngram`) and answer-quality measurement | this PR | sections 3.7, 5.4, 6.26, 8.9 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
