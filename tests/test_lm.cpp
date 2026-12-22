@@ -469,6 +469,70 @@ static void TestTopP() {
     std::printf("  p=0.9: %d / %d / %d / %d\n", c[0], c[1], c[2], c[3]);
 }
 
+// Repetition penalty and no-repeat n-gram: the logit rules, the history they
+// look at, stop tokens exempt, and greedy generation that obeys them (batched
+// equal to separate).
+static void TestRepetitionControls() {
+    std::printf("[repetition controls]\n");
+    auto logits4 = [] {
+        Tensor t({4});
+        t[0] = real(2);
+        t[1] = real(-1);
+        t[2] = real(0.5);
+        t[3] = real(3);
+        return t;
+    };
+    SamplingOptions so;
+    so.repetition_penalty = real(2);
+    Tensor l = logits4();
+    apply_repetition_controls(l, {0, 1, 0}, 0, so);  // tokens 0 and 1 used (0 twice: once)
+    CHECK(l[0] == real(1) && l[1] == real(-2) && l[2] == real(0.5) && l[3] == real(3));
+    l = logits4();
+    apply_repetition_controls(l, {0, 1, 0}, 2, so);  // history = {0}
+    CHECK(l[0] == real(1) && l[1] == real(-1));
+    so.stop_tokens = {1};
+    l = logits4();
+    apply_repetition_controls(l, {0, 1, 0}, 0, so);  // stop token 1 exempt
+    CHECK(l[0] == real(1) && l[1] == real(-1));
+
+    SamplingOptions ng;
+    ng.no_repeat_ngram = 3;
+    l = logits4();
+    apply_repetition_controls(l, {1, 2, 3, 1, 2}, 0, ng);  // "1 2" was followed by 3
+    CHECK(l[3] == real(-1e9) && l[0] == real(2) && l[1] == real(-1) && l[2] == real(0.5));
+    l = logits4();
+    apply_repetition_controls(l, {1, 2, 3, 1, 2}, 3, ng);  // history {1, 2}: nothing to repeat
+    CHECK(l[3] == real(3));
+    ng.no_repeat_ngram = 1;  // every used token banned
+    l = logits4();
+    apply_repetition_controls(l, {0, 2}, 0, ng);
+    CHECK(l[0] == real(-1e9) && l[2] == real(-1e9) && l[1] == real(-1) && l[3] == real(3));
+
+    CHECK(has_repeated_ngram({5, 1, 2, 1, 2}, 0, 2));
+    CHECK(!has_repeated_ngram({5, 1, 2, 1, 2}, 2, 2));  // from 2: {2, 1, 2}
+    CHECK(!has_repeated_ngram({1, 2, 3, 4}, 0, 1));
+
+    Rng rng(43);
+    MiniGPT model(SmallGPT(13, 32, 0, 0), rng);
+    model.set_training(false);
+    std::vector<std::vector<int>> prompts = {{1, 2, 1, 2}, {3}, {4, 5, 6}};
+    SamplingOptions g;
+    g.top_k = 1;
+    g.no_repeat_ngram = 2;
+    g.repetition_penalty = real(1.3);
+    Rng rb(1);
+    std::vector<std::vector<int>> batch = generate_batch(model, prompts, 20, g, rb);
+    bool same = true, clean = true;
+    for (size_t i = 0; i < prompts.size(); ++i) {
+        Rng r(1);
+        same = same && generate(model, prompts[i], 20, g, r) == batch[i];
+        clean = clean && !has_repeated_ngram(batch[i], prompts[i].size(), 2);
+    }
+    CHECK(same);
+    CHECK(clean);  // the prompt repeats "1 2"; only the generated part is checked
+    std::printf("  batch == separate %s, no repeated 2-gram %s\n", same ? "yes" : "NO", clean ? "yes" : "NO");
+}
+
 static void TestByteBpe(const std::string& dir) {
     std::printf("[byte-level bpe]\n");
     // GPT-2 pre-splitting.
@@ -1064,6 +1128,7 @@ int main(int argc, char** argv) {
     TestBatchedPrefill();
     TestBpe(dir);
     TestTopP();
+    TestRepetitionControls();
     TestByteBpe(dir);
     TestGpt2Import(dir);
     TestCheckpointV1(dir);

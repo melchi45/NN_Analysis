@@ -38,6 +38,9 @@ This chapter collects the sources behind the methods used in this repository. Th
 | [Hinton et al. 2015] | G. Hinton, O. Vinyals and J. Dean, "Distilling the knowledge in a neural network," arXiv:1503.02531, 2015. | softmax temperature |
 | [Fan et al. 2018] | A. Fan, M. Lewis and Y. Dauphin, "Hierarchical neural story generation," *ACL*, 2018. arXiv:1805.04833. | top-k sampling |
 | [Holtzman et al. 2020] | A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751. | effect of sampling strategies on generated text; nucleus (top-p) sampling |
+| [Keskar et al. 2019] | N. S. Keskar, B. McCann, L. R. Varshney, C. Xiong and R. Socher, "CTRL: A conditional transformer language model for controllable generation," arXiv:1909.05858, 2019. | repetition penalty (`repetition_penalty`, section 3.7) |
+| [Paulus et al. 2018] | R. Paulus, C. Xiong and R. Socher, "A deep reinforced model for abstractive summarization," *ICLR*, 2018. arXiv:1705.04304. | no repeated n-gram at decoding time (`no_repeat_ngram`, section 3.7) |
+| [Popović 2015] | M. Popović, "chrF: character n-gram F-score for automatic MT evaluation," *Proc. 10th Workshop on Statistical Machine Translation (WMT)*, 2015. | chrF of the answers in chapter 6.26 (`tools/answer_quality.py`) |
 | [Srivastava et al. 2014] | N. Srivastava, G. Hinton, A. Krizhevsky, I. Sutskever and R. Salakhutdinov, "Dropout: A simple way to prevent neural networks from overfitting," *JMLR*, 15, 1929–1958, 2014. | dropout (`--dropout`, off by default; see patent P2) |
 
 ### Transformers and GPT (chapter 4)

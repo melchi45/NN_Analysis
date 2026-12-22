@@ -819,7 +819,7 @@ Reproduce: `python tools/dolly_to_chat.py databricks-dolly-15k-ko.jsonl ko --max
 
 ## 6.25 The same Korean SFT on KoGPT2
 
-KoGPT2 (`skt/kogpt2-base-v2`)[^kogpt2] is GPT-2 small, with the same 12 layers, 768 channels and 125 M parameters, pre-trained by SK Telecom on Korean text with a Korean vocabulary of 51,200 tokens. After its import (sections 3.3 and 5.4) and the same 2,000 SFT steps on the same Korean Dolly conversations as 6.24, it answers `프랑스의 수도는 어디인가요?` with `프랑스의 수도는 파리입니다.`. It needs a third less loss per answer than GPT-2 needed (164 against 247 nats), and the run took 77 minutes instead of 10.9 hours. Its facts are still often wrong, and longer answers repeat a sentence: the same limits as the English model of 6.23.
+KoGPT2 (`skt/kogpt2-base-v2`)[^kogpt2] is GPT-2 small, with the same 12 layers, 768 channels and 125 M parameters, pre-trained by SK Telecom on Korean text with a Korean vocabulary of 51,200 tokens. After its import (sections 3.3 and 5.4) and the same 2,000 SFT steps on the same Korean Dolly conversations as 6.24, it answers `프랑스의 수도는 어디인가요?` with `프랑스의 수도는 파리입니다.`. It needs a third less loss per answer than GPT-2 needed (164 against 247 nats), and the run took 77 minutes instead of 10.9 hours. Its facts are still often wrong, and longer answers repeat a sentence: the same limits as the English model of 6.23. Chapter 6.26 removes the repetition at decoding time.
 
 **Import check.** The tokenizer gives the ids of Hugging Face tokenizers on all 826,233 tokens of the Korean Dolly texts, on `data/sample.txt` and on text with emoticons (section 3.3). On the 500 test conversations joined as plain text, `lm_eval` gives 4.1106 nats per token (perplexity 60.98), the value of transformers to four digits (`tools/kogpt2_reference.py`). A token covers 2.38 characters of this text. The 0.49 of GPT-2 (6.24) means KoGPT2 needs about a fifth of the tokens.
 
@@ -874,6 +874,54 @@ Reproduce: download `config.json`, `tokenizer.json` and `pytorch_model.bin` of s
 
 ---
 
+## 6.26 Repetition controls on the Korean assistant
+
+The KoGPT2 assistant of 6.25 often answers greedily with a loop: a list item, a sentence or `<unk>` repeated until the answer limit. The repetition controls of section 3.7 change only decoding, not the weights. This section measures them on the same checkpoint and the same 500 Korean test conversations.
+
+**Setup.** `lm_chat --ckpt ko_sft.ckpt --eval ko_test.jsonl --max-tokens 128 --answers-out F` with greedy decoding and one setting per row. *Unfinished* counts answers that reached 128 tokens without the end token. *Repeated 4-gram* counts answers in which a 4-gram of tokens occurs twice. Both are printed by `lm_chat`. The other columns come from `tools/answer_quality.py`:
+
+- *chrF*[^popovic] is the character n-gram F-score against the reference answer (n = 1–6, β = 2, spaces removed, 0–100).
+- *Repeated phrase* is the share of answers in which some 10-character string occurs twice. This count does not depend on the tokenizer, so it also applies to the references.
+- *Distinct-4* is the number of distinct character 4-grams divided by all of them, pooled over the answers.
+
+| Setting | Unfinished | Repeated 4-gram (tokens) | Tokens / answer | chrF | Repeated phrase | Distinct-4 | Characters | Time |
+|---|---|---|---|---|---|---|---|---|
+| greedy, no controls | 70 | 250 | 43.1 | 14.16 | 48.4 % | 0.298 | 96.2 | 132 s |
+| `--repetition-penalty 1.2` | 4 | 52 | 24.9 | 15.06 | 9.2 % | 0.631 | 56.6 | 99 s |
+| `--repetition-penalty 1.5` | 0 | 0 | 23.1 | 14.67 | 0.2 % | 0.685 | 53.8 | 81 s |
+| `--no-repeat-ngram 3` | 3 | 0 | 29.7 | **15.38** | 10.6 % | 0.615 | 67.4 | 107 s |
+| `--no-repeat-ngram 4` | 5 | 0 | 31.7 | 15.32 | 25.2 % | 0.558 | 72.2 | 109 s |
+| `--repetition-penalty 1.2 --no-repeat-ngram 4` | 0 | 0 | 24.3 | 15.20 | 5.0 % | 0.663 | 55.5 | 85 s |
+| `--repetition-penalty 1.2 --penalize-prompt` | 7 | 65 | 25.4 | 11.65 | 11.2 % | 0.605 | 57.1 | 112 s |
+| references | — | — | 45.3 | — | 13.4 % | 0.703 | 108.8 | — |
+
+**Results.**
+
+- Without controls, 70 of the 500 answers (14 %) never end. Almost half contain a repeated 10-character phrase, against 13 % of the human references.
+- Every control removes most of the loops. chrF rises from 14.2 to 15.0–15.4, because a loop adds characters that do not match the reference. The rise is small: the controls remove the repetition, not the factual errors.
+- The n-gram ban needs no extra parameter, keeps answers longest (67–72 characters) and scores the highest chrF. Its bans work on tokens, so the same phrase can come back in other tokens: 10.6 % (n = 3) and 25.2 % (n = 4) of the answers still repeat a phrase.
+- The repetition penalty cuts repeated phrases further (9.2 % at 1.2, 0.2 % at 1.5), but answers get shorter. The end token is exempt while every used token loses probability, so ending becomes relatively likely. The penalty also lowers frequent function tokens such as particles and `다.`, which the references use a lot. That costs chrF at θ = 1.5.
+- Counting the request's tokens too (`--penalize-prompt`, the default of Hugging Face transformers) is clearly worse: chrF 11.65. A good answer reuses the words of the question, as in `야구는 …` for `야구란 무엇인가요?`. With the penalty on those words, the model rephrases or drifts.
+- Fewer generated tokens also make the evaluation faster (81–112 s instead of 132 s).
+
+**Answers** (first 120 characters; facts as the model gives them):
+
+| Request | Greedy | `--no-repeat-ngram 3` | `--repetition-penalty 1.2` |
+|---|---|---|---|
+| 호주의 수도는 어디인가요? (reference: 캔버라) | 시드니, 멜버른, 브리즈번, 콴즈, 콴즈, 콴즈, … (to the limit) | 시드니, 멜버른, 브리즈번, 콴즈, 콴즈의 수도입니다. | 시드니, 멜버른, 브리즈번, 콴즈, 퍼스, 브리티시컬럼비아 주로 구성되어 있습니다. |
+| 야구란 무엇인가요? | 야구 경기는 매년 4월 한 달 동안 진행됩니다. … 각 팀은 한 경기씩 총 10경기를 치릅니다. (repeated) | … 이 경기는 90개 팀으로 구성된 두 팀으로 구성됩니다. | … 이 기간 동안 경기장 주변에서 다양한 이벤트가 열립니다. |
+| 동사란 무엇인가요? | 동사는 형용사를 설명하는 단어입니다. 동사에는 다음이 포함됩니다: `<unk><unk>…` | … `<unk><unk><unk>,<unk><unk>.` | … "S"와 같이 동사 또는 형용사가 있습니다. |
+
+The loops are gone, but the answers stay wrong: Canberra never appears, and "a verb describes an adjective" is unchanged. Decoding can only choose among continuations the model already rates highly. Facts must come from training: more and better SFT data from the target domain, or a larger model.
+
+**Choice.** For the Korean assistant, `--repetition-penalty 1.2 --no-repeat-ngram 4` is the default to try. It leaves no unfinished answers and no repeated token 4-gram, has the fewest repeated phrases after θ = 1.5, and keeps chrF within 0.2 of the best. `--no-repeat-ngram 3` alone is the choice when longer answers matter more. Neither changes the training or the test loss of 6.25. The controls are off by default, so earlier results are reproduced unchanged.
+
+Setup: Windows 11, MSVC 19.44, CUDA build on the NVIDIA RTX 2000 Ada of 6.21, CPU with 20 threads; checkpoint of 6.25 (best validation loss, step 2,000).
+
+Reproduce: for each setting, `lm_chat --ckpt ko_sft.ckpt --eval ko_test.jsonl --max-tokens 128 --show 0 --answers-out S.jsonl` plus the setting's options, then `python tools/answer_quality.py base.jsonl S1.jsonl …`.
+
+---
+
 ### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
@@ -889,3 +937,4 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^holtzman]: A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751 (nucleus sampling).
 [^dolly]: M. Conover et al., *Free Dolly: Introducing the world's first truly open instruction-tuned LLM*, Databricks, 2023. Data set: databricks/databricks-dolly-15k, https://huggingface.co/datasets/databricks/databricks-dolly-15k (CC BY-SA 3.0; file `databricks-dolly-15k.jsonl`, 13,085,339 bytes, read December 2026).
 [^dollyko]: nlpai-lab, *databricks-dolly-15k-ko*, https://huggingface.co/datasets/nlpai-lab/databricks-dolly-15k-ko (Korean translation of databricks-dolly-15k by the DeepL API; CC BY-SA 3.0; gated, access after accepting the dataset's conditions; file `databricks-dolly-15k-ko.jsonl`, 15,212,862 bytes, December 2026).
+[^popovic]: M. Popović, "chrF: character n-gram F-score for automatic MT evaluation," *Proc. 10th Workshop on Statistical Machine Translation (WMT)*, 2015, pp. 392–395.

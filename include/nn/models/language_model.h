@@ -67,7 +67,24 @@ struct SamplingOptions {
                                     // (after temperature) add up to p; 1 = off
     bool use_cache = true;          // use begin/continue_generation (KV cache for GPT)
     std::vector<int> stop_tokens;   // generation ends after one of these (it is kept in the output)
+    // Against repetition (applied to the logits before top-k; see
+    // apply_repetition_controls). Both look at the generated tokens only,
+    // unless penalize_prompt is set.
+    real repetition_penalty = real(1.0);  // >1: tokens already used become less likely; 1 = off
+    int no_repeat_ngram = 0;              // n > 0: never repeat an n-gram of tokens; 0 = off
+    bool penalize_prompt = false;         // also count the prompt's tokens
 };
+
+// The repetition controls of opt, applied to logits [V] for the next token
+// after seq; seq[from..] is the history they look at (from = the prompt length
+// unless opt.penalize_prompt). Stop tokens are never penalized or banned.
+//   repetition_penalty θ (Keskar et al., 2019): for each distinct token of the
+//     history, a positive logit is divided by θ and a negative one multiplied
+//     by θ, so the token always becomes less likely.
+//   no_repeat_ngram n: if the last n-1 tokens already occurred followed by t,
+//     token t gets logit -1e9 (the n-gram would repeat).
+void apply_repetition_controls(Tensor& logits, const std::vector<int>& seq, size_t from,
+                               const SamplingOptions& opt);
 
 // Draw one token from logits [V]: top-k on the logits, softmax with the
 // temperature, top-p on the probabilities, then a categorical sample from

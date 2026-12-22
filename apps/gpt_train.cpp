@@ -77,6 +77,8 @@ void PrintUsage() {
         "  --temperature X      sampling temperature            [0.8]\n"
         "  --top-k N            top-k sampling (0 = off)        [0]\n"
         "  --top-p P            nucleus sampling (1 = off)      [1]\n"
+        "  --repetition-penalty X / --no-repeat-ngram N / --penalize-prompt\n"
+        "                       against repetition in the sample and the --chat score\n"
         "  --target-val-loss X  exit code 1 if best val loss is above X\n"
         "  --state FILE         save the full training state at every evaluation\n"
         "  --resume             continue from --state FILE (bit-identical to an uninterrupted run)\n"
@@ -360,11 +362,14 @@ int main(int argc, char** argv) {
     so.temperature = static_cast<real>(args.d("temperature", 0.8));
     so.top_k = args.i("top-k", 0);
     so.top_p = static_cast<real>(args.d("top-p", 1.0));
+    so.repetition_penalty = static_cast<real>(args.d("repetition-penalty", 1.0));
+    so.no_repeat_ngram = args.i("no-repeat-ngram", 0);
+    so.penalize_prompt = args.has("penalize-prompt");
     if (chat) {
         // Score the best checkpoint: greedy answers to the validation requests.
         const ChatTokenizer& bt = static_cast<const ChatTokenizer&>(*best_tok);
         const ExactMatch em = evaluate_exact_match(*best, bt, chat_val, args.i("answer-tokens", 64),
-                                                   args.i("eval-answers", 500));
+                                                   args.i("eval-answers", 500), 64, so);
         for (const auto& t : em.per_task)
             std::printf("exact match %-10s %5d / %5d = %.3f\n", t.first.c_str(), t.second.first, t.second.second,
                         t.second.second ? static_cast<double>(t.second.first) / t.second.second : 0.0);

@@ -39,6 +39,9 @@ int main(int argc, char** argv) {
             "  --top-k N         sample among the k best  [0 = all]\n"
             "  --top-p P         sample among the most likely tokens whose probabilities\n"
             "                    add up to P (nucleus)   [1 = off]\n"
+            "  --repetition-penalty X  >1: tokens already generated become less likely [1 = off]\n"
+            "  --no-repeat-ngram N     never repeat an N-gram of tokens [0 = off]\n"
+            "  --penalize-prompt       the two above also count the prompt's tokens\n"
             "  --no-kv-cache     recompute the whole context for every token\n"
             "  --attention-out F write the attention weights of --prompt (GPT only) to JSON file F\n"
             "                    and exit; plot with tools/plot_attention.py\n"
@@ -71,6 +74,9 @@ int main(int argc, char** argv) {
         so.temperature = static_cast<real>(args.d("temperature", 0.8));
         so.top_k = args.i("top-k", 0);
         so.top_p = static_cast<real>(args.d("top-p", 1.0));
+        so.repetition_penalty = static_cast<real>(args.d("repetition-penalty", 1.0));
+        so.no_repeat_ngram = args.i("no-repeat-ngram", 0);
+        so.penalize_prompt = args.has("penalize-prompt");
         so.use_cache = !args.has("no-kv-cache");
         Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
         const int n = args.i("tokens", 400);
