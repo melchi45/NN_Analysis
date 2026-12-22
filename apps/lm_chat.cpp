@@ -52,6 +52,7 @@ int main(int argc, char** argv) {
                      "  --limit N         --eval: only the first N conversations [all]\n"
                      "  --show N          --eval: print up to N wrong answers   [10]\n"
                      "  --answers-out F   --eval: write request, reference and answer as JSON Lines\n"
+                     "  --pairs-out F     --eval: DPO pairs (chosen = reference, rejected = answer) where they differ\n"
                      "  --max-tokens N    longest answer                        [64]\n"
                      "  --top-k N         sample among the k best (1 = greedy)  [1]\n"
                      "  --top-p P         nucleus sampling                      [1 = off]\n"
@@ -107,6 +108,25 @@ int main(int argc, char** argv) {
                         << "\", \"reference\": \"" << json::escape(c.messages.back().content)
                         << "\", \"answer\": \"" << json::escape(em.answers[k]) << "\"}\n";
                 }
+            }
+            if (args.has("pairs-out")) {
+                // DPO data from the model's own mistakes: chosen = the reference,
+                // rejected = the generated answer, wherever the two differ.
+                std::ofstream out(args.str("pairs-out", ""), std::ios::binary);
+                if (!out) throw std::runtime_error("cannot write " + args.str("pairs-out", ""));
+                int pairs = 0;
+                for (size_t k = 0; k < em.answers.size(); ++k) {
+                    const Conversation& c = convs[em.index[k]];
+                    if (em.answers[k] == c.messages.back().content) continue;
+                    PreferencePair p;
+                    p.prompt.assign(c.messages.begin(), c.messages.end() - 1);
+                    p.chosen = c.messages.back().content;
+                    p.rejected = em.answers[k];
+                    p.task = c.task;
+                    out << preference_to_json(p) << "\n";
+                    ++pairs;
+                }
+                std::fprintf(stderr, "wrote %d preference pairs to %s\n", pairs, args.str("pairs-out", "").c_str());
             }
             int shown = 0;
             const int show = args.i("show", 10);

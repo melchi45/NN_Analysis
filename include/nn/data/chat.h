@@ -78,6 +78,19 @@ struct Conversation {
 std::vector<Conversation> read_chat_jsonl(const std::string& path);
 std::string chat_to_json(const Conversation& c);  // one line, no newline
 
+// Preference data for DPO, one JSON Lines object per pair: "messages" up to
+// and including the last user message, the better answer "chosen", the worse
+// "rejected", and an optional "task".
+struct PreferencePair {
+    std::vector<ChatMessage> prompt;
+    std::string chosen, rejected;
+    std::string task;
+};
+std::vector<PreferencePair> read_preference_jsonl(const std::string& path);
+std::string preference_to_json(const PreferencePair& p);  // one line, no newline
+// The conversations prompt + chosen (or prompt + rejected), in pair order.
+std::vector<Conversation> preference_side(const std::vector<PreferencePair>& pairs, bool chosen);
+
 // All message contents joined by newlines: the text a new tokenizer is built from.
 std::string chat_corpus_text(const std::vector<Conversation>& convs);
 
@@ -100,6 +113,8 @@ public:
 
     // B random conversations.
     void random_batch(int B, Rng& rng, std::vector<int>& x, std::vector<int>& y) const;
+    // The conversations idx[0], idx[1], ...: one row each.
+    void rows(const std::vector<size_t>& idx, std::vector<int>& x, std::vector<int>& y) const;
     // Conversations first, first+1, ... (wrapping around): fixed evaluation batches.
     void fixed_batch(size_t first, int B, std::vector<int>& x, std::vector<int>& y) const;
 

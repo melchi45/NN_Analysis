@@ -922,6 +922,73 @@ Reproduce: for each setting, `lm_chat --ckpt ko_sft.ckpt --eval ko_test.jsonl --
 
 ---
 
+## 6.27 Preference tuning with DPO: two experiments
+
+DPO (section 4.20) trains on pairs of a better and a worse answer. Here the worse answer is the model's own greedy answer and the better one is the reference (`lm_chat --pairs-out`). Two experiments test the exit of M6 phase 2: does DPO after SFT lower a chosen kind of error compared with SFT alone? Every run starts from the same SFT checkpoint. The checkpoint with the lowest validation DPO loss is scored on the held-out test set.
+
+### Synthetic tasks: exact answers
+
+**Setup.** `chat_tasks --out tasks --train 20000 --val 600 --test 1200` (seed 1), the model of 6.15 (814,848 parameters), SFT for only 2,000 steps (batch 64, lr 10⁻³), so that half the answers are still wrong: 48.7 % exact match on the test requests. On the 20,000 training requests it gives 9,038 wrong answers, which become the training pairs; the validation requests give 305 validation pairs. Every run then trains 500 steps of 64 rows from the SFT checkpoint (32 pairs per DPO step), lr warmup 20 steps and cosine decay. CUDA build, about 25 s per run.
+
+| Run | β | lr | `--sft-weight` | Val pair accuracy | Δ log p chosen / rejected | Test exact match |
+|---|---|---|---|---|---|---|
+| SFT checkpoint | | | | | | 0.487 |
+| SFT continued on all training data | | 10⁻⁴ | | | | **0.535** |
+| DPO | 0.1 | 10⁻⁴ | 0 | 0.859 | −15.2 / −23.4 | 0.059 |
+| DPO | 0.1 | 10⁻⁵ | 0 | 0.790 | −5.7 / −8.8 | 0.233 |
+| DPO | 0.5 | 10⁻⁵ | 0 | 0.816 | −2.8 / −5.1 | 0.333 |
+| DPO | 1 | 10⁻⁵ | 0 | 0.846 | −1.1 / −2.8 | 0.412 |
+| DPO + SFT | 0.1 | 10⁻⁴ | 1 | 0.836 | +0.3 / −1.7 | 0.418 |
+| DPO + SFT | 0.5 | 10⁻⁴ | 1 | 0.862 | +0.1 / −2.2 | 0.401 |
+| DPO + SFT | 0.5 | 3 × 10⁻⁵ | 1 | 0.836 | +0.1 / −1.6 | 0.453 |
+
+- **DPO learns its objective.** From the first evaluation on, the model orders 79–88 % of the unseen validation pairs correctly.
+- **The score falls anyway.** Every DPO run ends below the SFT checkpoint, and further below SFT continued for the same number of steps.
+- **Without the SFT term, both answers lose probability.** The rejected answer just loses more. The more freedom β and the learning rate give, the larger the fall (−15 nats per chosen answer at β = 0.1, lr 10⁻⁴), and the worse the score: 5.9 % exact match.
+- **Small edit distance.** Here a chosen and a rejected answer differ in one or two characters (`155` against `154`, `DALFGHUX` against `DALGHUHX`). Pal et al. describe exactly this case.[^dpop] The rows before the first difference cancel (4.20), so the whole gradient falls on a few positions. Lowering the wrong character there does not raise the right one; it spreads the probability over the other characters.
+- **With `--sft-weight 1`** the chosen answers keep their probability (+0.1 nats), and the best run reaches 45.3 %. That is still below SFT alone.
+- **Training on the chosen answers alone** (SFT on the 9,038 mistakes) raises the validation loss from the first evaluation. Its best checkpoint is the starting one, so it is not in the table.
+
+### Korean assistant: loops
+
+**Setup.** The KoGPT2 SFT model of 6.25. It answered 3,000 short training conversations (at most 550 characters, so prompt and answer fit 256 tokens) and the 500 validation conversations greedily, with up to 128 tokens. A pair was kept when the model's answer repeats a 10-character phrase and the reference does not: 1,146 training pairs and 193 validation pairs. DPO used β = 0.5, lr 10⁻⁵, 4 pairs (8 rows of 256 tokens) per step and 300 steps. It took 32 minutes, plus 6 minutes for the reference log-probabilities. Scoring used the 500 test requests of 6.26, greedy, 128 tokens.
+
+| Model | Decoding | Unfinished | Repeated 4-gram (tokens) | chrF | Repeated phrase | Characters |
+|---|---|---|---|---|---|---|
+| SFT (6.25) | greedy | 70 | 250 | 14.16 | 48.4 % | 96.2 |
+| DPO, best at step 300 | greedy | 66 | 328 | 10.98 | 66.0 % | 157.5 |
+| DPO + SFT (`--sft-weight 1`), best at step 100 | greedy | 54 | 284 | 13.20 | 51.6 % | 95.7 |
+| SFT (6.25) | `--repetition-penalty 1.2 --no-repeat-ngram 4` | 0 | 0 | **15.20** | 5.0 % | 55.5 |
+| DPO | same | 2 | 0 | 11.73 | 3.8 % | 114.9 |
+| DPO + SFT | same | 0 | 0 | 14.29 | 4.6 % | 68.4 |
+
+- **On the training objective, DPO is a success.** Validation pair accuracy is 0.98, and the rejected answers lose 116 nats each.
+- **On the test requests it is not.** DPO + SFT cuts the unfinished answers from 70 to 54. Repeated phrases stay as frequent as before (51.6 %), and pure DPO repeats even more (66 %) with longer answers.
+- **The loops move instead of disappearing.** Pairs push down the specific loops the model produced on the training requests. On new requests it finds other ones, for example `홈 베이스에서 홈 베이스까지 이어지는 …` or `있다,있다,있다,…` where the SFT model had `콴즈, 콴즈, …`.
+- **The answers change in other ways too.** Both DPO models now answer `호주의 수도는 어디인가요?` with `캔버라는 …`, but the next sentence is wrong again (`호주 북동부에 위치한`). On the test set, chrF falls.
+- **The decoding controls of 6.26 do more.** They remove the loops on every request, cost nothing to train, and keep chrF highest. DPO on top of them lowers chrF.
+
+**What this means.**
+
+- The engine has a working DPO: the loss and the gradient are checked against finite differences, and the objective is learned in both experiments. Its effect depends on the pairs.
+- Pairs made from the model's own mistakes against a reference are not what DPO is meant for. Those preferences exist only on the few tokens where the answers differ (synthetic tasks), or only on the specific loops the model produced (Korean).
+- DPO is meant for two answers that are both plausible, where one is preferred: more helpful, more polite, better formatted. That needs pairs judged by people or by a stronger model, and those come with the owner's choice of target domain (M6 step 3).
+- For loops, the decoding controls stay the method of choice. For wrong facts, SFT data from the domain is still the next step.
+
+Setup: Windows 11, MSVC 19.44, CUDA build on the NVIDIA RTX 2000 Ada of 6.21, CPU with 20 threads.
+
+Reproduce:
+
+- *Synthetic tasks:*
+  1. `chat_tasks --out tasks --train 20000 --val 600 --test 1200`
+  2. `gpt_train --chat tasks_train.jsonl --chat-val tasks_val.jsonl --block 32 --layers 4 --heads 4 --embd 128 --batch 64 --steps 2000 --lr 0.001 --warmup 100 --save sft.ckpt`
+  3. `lm_chat --ckpt sft.ckpt --eval tasks_train.jsonl --max-tokens 32 --pairs-out pairs_train.jsonl`, and the same for `tasks_val.jsonl`
+  4. `dpo_train --ckpt sft.ckpt --pairs pairs_train.jsonl --pairs-val pairs_val.jsonl --batch 32 --steps 500 --warmup 20` with the settings of the table
+  5. `lm_chat --eval tasks_test.jsonl`
+- *Korean:* `lm_chat --ckpt ko_sft.ckpt --eval FILE --max-tokens 128 --pairs-out P` on the training and validation conversations. Keep the pairs whose rejected answer repeats a 10-character phrase and whose chosen answer does not. Then run `dpo_train --block 256 --batch 4 --steps 300 --warmup 20 --beta 0.5 --lr 1e-5 [--sft-weight 1]`, and score as in 6.26.
+
+---
+
 ### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
@@ -938,3 +1005,4 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^dolly]: M. Conover et al., *Free Dolly: Introducing the world's first truly open instruction-tuned LLM*, Databricks, 2023. Data set: databricks/databricks-dolly-15k, https://huggingface.co/datasets/databricks/databricks-dolly-15k (CC BY-SA 3.0; file `databricks-dolly-15k.jsonl`, 13,085,339 bytes, read December 2026).
 [^dollyko]: nlpai-lab, *databricks-dolly-15k-ko*, https://huggingface.co/datasets/nlpai-lab/databricks-dolly-15k-ko (Korean translation of databricks-dolly-15k by the DeepL API; CC BY-SA 3.0; gated, access after accepting the dataset's conditions; file `databricks-dolly-15k-ko.jsonl`, 15,212,862 bytes, December 2026).
 [^popovic]: M. Popović, "chrF: character n-gram F-score for automatic MT evaluation," *Proc. 10th Workshop on Statistical Machine Translation (WMT)*, 2015, pp. 392–395.
+[^dpop]: A. Pal, D. Karkhanis, S. Dooley, M. Roberts, S. Naidu and C. White, "Smaug: Fixing failure modes of preference optimisation with DPO-Positive," arXiv:2402.13228, 2024.

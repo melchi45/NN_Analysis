@@ -30,6 +30,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.24 | CUDA call stacks | call stack | What is on the stack for a GPU product, a download and a kernel launch? |
 | 8.25 | One cell of Y is one neuron on one sample | flowchart | Why does one matrix product replace the neuron-by-neuron loops of chapter 1? |
 | 8.26 | Chat fine-tuning and answering | flowchart | Which tokens are trained in a conversation, and how does an answer end? |
+| 8.27 | DPO preference tuning | flowchart | Where do the pairs come from, what is frozen, and how does one DPO step get its gradient? |
 
 ---
 
@@ -1325,6 +1326,36 @@ flowchart TD
 - **Training (top).** One conversation is one row that starts at position 0, as at chat time. Every position still runs through the whole model, but only targets inside an answer (its text and the closing `<|end|>`) reach the loss; the request is context, not a target. Padding is ignored the same way.
 - **Answering (bottom).** The prompt ends with `<|assistant|>`, the token after which the model has only ever seen answers. Generation stops at the first `<|end|>`, which the model learned to write because it was a training target.
 - **Exact match.** `evaluate_exact_match` answers greedily and compares strings; `gpt_train --chat` runs it on the validation set, `lm_chat --eval` on any file.
+
+## 8.27 Flow: DPO preference tuning
+
+```mermaid
+flowchart TD
+    SFT["SFT checkpoint<br/>(gpt_train --chat)"] --> EV["lm_chat --eval FILE --pairs-out P<br/>greedy answer to every request"]
+    EV --> PR["pairs where answer differs from reference:<br/>chosen = reference, rejected = answer"]
+    PR --> DS["two ChatDatasets in pair order<br/>prompt + chosen / prompt + rejected"]
+    SFT --> REF["once, before step 1: model in eval mode<br/>s_ref = sequence_logprobs of every pair"]
+    DS --> REF
+    subgraph STEP["one dpo_train step (P pairs)"]
+        direction TB
+        B["batch: P chosen rows, then P rejected rows<br/>targets kIgnore outside the answers"] --> F["MiniGPT::forward(x, 2P, T)<br/>logits [2P·T, V]"]
+        F --> S["s_θ per sequence; z = β((s_c − r_c) − (s_r − r_r))<br/>L = mean log(1 + e^(−z))"]
+        S --> G["row gradient: ∓β·σ(−z)/P × (p − onehot)<br/>chosen rows −, rejected rows +"]
+        G --> W{"--sft-weight α > 0?"}
+        W -- yes --> C["+ α × cross-entropy gradient<br/>of the chosen rows"]
+        W -- no --> BW
+        C --> BW["MiniGPT::backward, clip, AdamW"]
+    end
+    DS --> B
+    REF --> S
+    BW --> VAL["every --eval-every steps: validation DPO loss,<br/>accuracy, margin, change of s_chosen and s_rejected;<br/>best checkpoint saved"]
+```
+
+**How to read it.** The SFT checkpoint plays two roles (section 4.20): it is the starting point of the trained weights and, frozen, the reference model. Only the reference's log-probabilities are needed, and they are computed once, so the step itself holds one model.
+
+- **Pairs (top).** The model answers requests whose reference answers are known. Each wrong answer becomes a rejected answer next to the reference. The pairs therefore show the model its own typical mistakes.
+- **The step.** Chosen and rejected rows go through the model as one batch. The DPO weight σ(−z) is large for pairs the model still orders wrongly and small for the rest. Rows in which the two answers agree get gradients that cancel.
+- **Diagnostics.** A rising margin means the objective is working. A falling `chosen` means the model makes both answers less likely; `--sft-weight` counters that (chapter 6.27).
 
 ---
 

@@ -130,6 +130,7 @@ Done:
 - [x] The same SFT in Korean: 1.8× the loss per answer and broken answers; a Korean assistant needs Korean pre-training ([chapter 6.24](docs/06_results.md))
 - [x] KoGPT2 import (Korean GPT-2 with its own tokenizer) and the same Korean SFT: fluent Korean answers in 77 minutes ([chapter 6.25](docs/06_results.md))
 - [x] Repetition controls in decoding (repetition penalty, no repeated n-gram): no more endless answers on the Korean assistant ([chapter 6.26](docs/06_results.md))
+- [x] DPO preference tuning in the engine (`dpo_train`); measured on pairs from the model's own mistakes, which do not beat SFT ([chapter 6.27](docs/06_results.md))
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)

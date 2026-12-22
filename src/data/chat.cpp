@@ -104,9 +104,35 @@ ChatTokenizer ChatTokenizer::load(std::istream& in) {
 // ---------------------------------------------------------------------------
 // JSON Lines
 // ---------------------------------------------------------------------------
-std::vector<Conversation> read_chat_jsonl(const std::string& path) {
+namespace {
+
+// One JSON Lines record's "messages" (and "task"); roles alternate from user.
+Conversation ParseConversation(const json::Value& v, const std::string& where) {
+    const json::Value* msgs = v.find("messages");
+    if (!msgs || !msgs->is_array() || msgs->items.empty())
+        throw std::runtime_error(where + "\"messages\" must be a non-empty array");
+    Conversation c;
+    if (const json::Value* task = v.find("task")) {
+        if (task->is_string()) c.task = task->text;
+    }
+    for (size_t k = 0; k < msgs->items.size(); ++k) {
+        const json::Value* role = msgs->items[k].find("role");
+        const json::Value* content = msgs->items[k].find("content");
+        if (!role || !role->is_string() || !content || !content->is_string())
+            throw std::runtime_error(where + "each message needs string \"role\" and \"content\"");
+        const char* expected = k % 2 == 0 ? "user" : "assistant";
+        if (role->text != expected)
+            throw std::runtime_error(where + "message " + std::to_string(k) + " must have role \"" + expected +
+                                     "\" (roles alternate, starting with user)");
+        c.messages.push_back({role->text, content->text});
+    }
+    return c;
+}
+
+// Calls f(value, where) for every non-blank line of a JSON Lines file.
+template <typename F>
+void ForEachJsonLine(const std::string& path, F f) {
     std::istringstream lines(read_text_file(path));  // CRLF and BOM removed
-    std::vector<Conversation> out;
     std::string line;
     int lineno = 0;
     while (std::getline(lines, line)) {
@@ -119,24 +145,47 @@ std::vector<Conversation> read_chat_jsonl(const std::string& path) {
         } catch (const std::exception& e) {
             throw std::runtime_error(where + e.what());
         }
-        const json::Value* msgs = v.find("messages");
-        if (!msgs || !msgs->is_array() || msgs->items.empty())
-            throw std::runtime_error(where + "\"messages\" must be a non-empty array");
-        Conversation c;
-        if (const json::Value* task = v.find("task")) {
-            if (task->is_string()) c.task = task->text;
-        }
-        for (size_t k = 0; k < msgs->items.size(); ++k) {
-            const json::Value* role = msgs->items[k].find("role");
-            const json::Value* content = msgs->items[k].find("content");
-            if (!role || !role->is_string() || !content || !content->is_string())
-                throw std::runtime_error(where + "each message needs string \"role\" and \"content\"");
-            const char* expected = k % 2 == 0 ? "user" : "assistant";
-            if (role->text != expected)
-                throw std::runtime_error(where + "message " + std::to_string(k) + " must have role \"" +
-                                         expected + "\" (roles alternate, starting with user)");
-            c.messages.push_back({role->text, content->text});
-        }
+        f(v, where);
+    }
+}
+
+}  // namespace
+
+std::vector<Conversation> read_chat_jsonl(const std::string& path) {
+    std::vector<Conversation> out;
+    ForEachJsonLine(path, [&out](const json::Value& v, const std::string& where) {
+        out.push_back(ParseConversation(v, where));
+    });
+    return out;
+}
+
+std::vector<PreferencePair> read_preference_jsonl(const std::string& path) {
+    std::vector<PreferencePair> out;
+    ForEachJsonLine(path, [&out](const json::Value& v, const std::string& where) {
+        Conversation c = ParseConversation(v, where);
+        if (c.messages.back().role != "user")
+            throw std::runtime_error(where + "the last message must be the user's (the answers follow it)");
+        const json::Value* chosen = v.find("chosen");
+        const json::Value* rejected = v.find("rejected");
+        if (!chosen || !chosen->is_string() || !rejected || !rejected->is_string())
+            throw std::runtime_error(where + "need string \"chosen\" and \"rejected\"");
+        out.push_back({std::move(c.messages), chosen->text, rejected->text, c.task});
+    });
+    return out;
+}
+
+std::string preference_to_json(const PreferencePair& p) {
+    std::string s = chat_to_json({p.prompt, p.task});
+    s.pop_back();  // the closing brace
+    return s + ",\"chosen\":\"" + json::escape(p.chosen) + "\",\"rejected\":\"" + json::escape(p.rejected) + "\"}";
+}
+
+std::vector<Conversation> preference_side(const std::vector<PreferencePair>& pairs, bool chosen) {
+    std::vector<Conversation> out;
+    out.reserve(pairs.size());
+    for (const PreferencePair& p : pairs) {
+        Conversation c{p.prompt, p.task};
+        c.messages.push_back({"assistant", chosen ? p.chosen : p.rejected});
         out.push_back(std::move(c));
     }
     return out;
@@ -233,6 +282,13 @@ void ChatDataset::random_batch(int B, Rng& rng, std::vector<int>& x, std::vector
         const size_t r = static_cast<size_t>(rng.randint(static_cast<int>(rows_.size())));
         row(r, x.data() + static_cast<size_t>(b) * T_, y.data() + static_cast<size_t>(b) * T_);
     }
+}
+
+void ChatDataset::rows(const std::vector<size_t>& idx, std::vector<int>& x, std::vector<int>& y) const {
+    x.resize(idx.size() * static_cast<size_t>(T_));
+    y.resize(x.size());
+    for (size_t b = 0; b < idx.size(); ++b)
+        row(idx[b] % rows_.size(), x.data() + b * static_cast<size_t>(T_), y.data() + b * static_cast<size_t>(T_));
 }
 
 void ChatDataset::fixed_batch(size_t first, int B, std::vector<int>& x, std::vector<int>& y) const {

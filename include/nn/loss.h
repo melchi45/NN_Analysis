@@ -44,4 +44,35 @@ private:
     int counted_ = 0;
 };
 
+// Sum of log p(target) over the rows of each sequence that are not kIgnore.
+// logits [S*T, V] hold S sequences of T rows each; the result has S entries.
+std::vector<double> sequence_logprobs(const Tensor& logits, const std::vector<int>& targets, int T);
+
+// Direct preference optimization (Rafailov et al., 2023). A batch holds P
+// pairs as 2P sequences of T rows: the chosen answer of pair i is sequence i,
+// the rejected one sequence P+i; targets are kIgnore outside the answers.
+// With s = sequence log-probability under the trained model and r the same
+// under the frozen reference model (ref, 2P values computed beforehand),
+//
+//   z_i = beta * ((s_c - r_c) - (s_r - r_r)),   L = mean_i log(1 + exp(-z_i))
+//
+// dL/ds_c = -beta * sigmoid(-z_i) / P and dL/ds_r = -dL/ds_c; per row,
+// d s / d logits = onehot(target) - softmax(logits).
+class DpoLoss {
+public:
+    real forward(const Tensor& logits, const std::vector<int>& targets, int T, const std::vector<double>& ref,
+                 real beta);
+    Tensor backward() const;
+    const std::vector<double>& logps() const { return logps_; }  // s of the 2P sequences
+    double accuracy() const { return accuracy_; }  // share of pairs with z_i > 0
+    double margin() const { return margin_; }      // mean z_i
+
+private:
+    Tensor probs_;
+    std::vector<int> targets_;
+    std::vector<double> logps_, seq_grad_;  // dL/ds per sequence
+    int T_ = 0;
+    double accuracy_ = 0, margin_ = 0;
+};
+
 }  // namespace nn

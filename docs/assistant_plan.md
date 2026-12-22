@@ -59,6 +59,8 @@ Exit: a model of at most 1 M parameters reaches ≥ 95 % exact match on the held
 
 Exit: on the synthetic tasks, DPO after SFT lowers the rate of a chosen error type (for example, answers that do not stop at `<|end|>`) compared with SFT alone, measured on the held-out set.
 
+**Tried (2026-12-22, chapter 6.27).** Built and gradient-checked. With pairs of the model's own mistakes against the reference, the objective is learned, but the exit is not met. Synthetic tasks: 45.3 % exact match at best against 48.7 % for SFT alone; the pairs differ in one or two characters, and the chosen answer loses probability unless `--sft-weight` is set. Korean loops: unfinished answers 70 → 54, repeated phrases unchanged; the decoding controls of 6.26 do more. Next: pairs of plausible answers ranked by preference, from the target domain.
+
 ### Phase 3. A small base model trained from scratch
 
 Needs M2 (activations on the GPU) and preferably mixed precision from M3; byte-level BPE from M4.
