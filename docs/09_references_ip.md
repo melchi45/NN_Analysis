@@ -105,6 +105,7 @@ This chapter collects the sources behind the methods used in this repository. Th
 | `data/twoclass.dat`, `data/cross.dat` | Part of the original NN_Analysis repository. | Origin not documented in the original repository. *TODO: confirm provenance with the original author.* |
 | `data/sample.txt` | Original text written for this project ("The Little Book of Learning Machines"). | Covered by the repository license. |
 | databricks-dolly-15k (optional, not bundled) | Databricks, https://huggingface.co/datasets/databricks/databricks-dolly-15k, **CC BY-SA 3.0** (some answers draw on Wikipedia, also CC BY-SA 3.0). | Downloaded (13,085,339 bytes) for the SFT experiment of chapter 6.23 and converted by `tools/dolly_to_chat.py`; not committed. Results derived from it are attributed in 6.23. |
+| databricks-dolly-15k-ko (optional, not bundled) | nlpai-lab, https://huggingface.co/datasets/nlpai-lab/databricks-dolly-15k-ko, Korean translation of databricks-dolly-15k by the DeepL API, **CC BY-SA 3.0**; gated (access after accepting the dataset's conditions). | Downloaded by the owner (15,212,862 bytes) for chapter 6.24; not committed. |
 | tiny-shakespeare (optional, not bundled) | Works of William Shakespeare (public domain); file distributed with [char-rnn] under the MIT License. | Downloaded (1,115,394 bytes) for the experiments in chapter 6.9; not committed to the repository. |
 
 ---

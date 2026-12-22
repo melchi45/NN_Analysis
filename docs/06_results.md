@@ -754,9 +754,66 @@ Observations:
 3. **One epoch is enough.** Validation loss stops falling after one pass over the data (step 1,250) while training loss keeps falling, from 2.09 to 1.94. The second epoch only memorizes. More data, not more steps, would help.
 4. **Greedy decoding still loops.** Longer answers repeat a sentence ("It is a place where you can feel the waves."), as in 6.18. Top-p sampling (6.19) or a repetition penalty would be the next things to try for answers longer than one sentence.
 
-Next: the same records in Korean, translated by machine, to measure what GPT-2's English tokenizer and pre-training cost in another language (`docs/assistant_plan.md`).
+The same records in Korean are in 6.24.
 
 Reproduce: `python tools/dolly_to_chat.py databricks-dolly-15k.jsonl dolly`, then the run above (CUDA build, 86 minutes), then `lm_chat --ckpt gpt.ckpt --ask "..."` or `lm_chat --ckpt gpt.ckpt --eval dolly_test.jsonl --max-tokens 100 --show 500`. For the test loss, run `gpt_train --init-from gpt.ckpt` with `--chat-val dolly_test.jsonl`, `--steps 0`, `--batch 4` and `--eval-batches 125`.
+
+
+## 6.24 The same SFT in Korean: what GPT-2's English pre-training costs
+
+After the same 2,000 steps on the same 10,000 instructions, translated into Korean, GPT-2 small does not answer in Korean. Its greedy answers loop on one phrase or break inside a character, for example `호주의 수도는 일반적으로 호주의 수도로 호주의 수도로 …`. The English model of 6.23 answers the same request with "The capital of Australia is Canberra." The model needs about 1.8 times as many nats per answer, with 4.4 times as many tokens, and training took 7.7 times as long. GPT-2 saw little Korean in pre-training, and its byte-level tokens spend about two tokens on every Hangul syllable.
+
+**Data.** nlpai-lab/databricks-dolly-15k-ko[^dollyko] is databricks-dolly-15k translated by the DeepL API. It has the same 15,011 records in the same order: 14,949 categories agree, and the instructions match. `tools/dolly_to_chat.py --ids-from dolly --max-chars 1000000` keeps the records of the English split: 9,999 training, 500 validation and 500 test conversations. The data is CC BY-SA 3.0, is gated on Hugging Face and is not in this repository.
+
+| Same 10,999 conversations | English (6.23) | Korean |
+|---|---|---|
+| Characters per conversation | 353 | 180 |
+| Characters per GPT-2 token | 4.31 | 0.49 |
+| Tokens per conversation (about) | 82 | 365 |
+| Answer tokens trained per epoch | 0.52 M | 2.25 M (with a 769-token window) |
+| Conversations cut at 257 / 513 / 769 tokens | 8 / – / – | 5,867 / 2,770 / 835 |
+
+The translation has half the characters, but each Hangul syllable is three UTF-8 bytes, and GPT-2 learned few merges for them.
+
+**Run.** Same settings as 6.23 except the window, which is 768 tokens. That is `--block 768 --batch 4 --grad-accum 2`, again 8 conversations per step, with `--lr 1e-4 --warmup 100 --steps 2000`. The run went at 330 tokens/s against 855 for English, because attention grows as T² per sequence and still runs on the CPU (6.21). A step holds three times as many positions, so a step took 19.7 s against 2.6 s, and the run took 10.9 hours against 86 minutes.
+
+| Step | 250 | 500 | 1,000 | 1,250 | 1,500 | 2,000 |
+|---|---|---|---|---|---|---|
+| Validation loss, English (nats per token) | 2.648 | 2.579 | 2.546 | **2.538** | 2.548 | 2.550 |
+| Validation loss, Korean (nats per token) | 1.345 | 1.243 | 1.129 | 1.099 | 1.074 | **1.053** |
+| Validation loss, Korean, × 4.36 answer tokens per English one | 5.9 | 5.4 | 4.9 | 4.8 | 4.7 | 4.6 |
+
+On the 500 test conversations, the Korean checkpoint scores **1.097 nats per answer token** and the English one 2.654. Per token, Korean looks easier. That is only because its tokens are small: one Hangul syllable is split into pieces, and the later pieces are easy to predict. Per answer, the comparison turns around:
+
+| Test answers | English | Korean |
+|---|---|---|
+| Loss per answer token | 2.654 nats | 1.097 nats |
+| Answer tokens per conversation | 51.6 | 225 (or more; some are cut) |
+| **Loss per answer** | **≈ 137 nats** | **≈ 247 nats** |
+
+The Korean model is about 1.8 times as uncertain about the same answer. Its validation loss was still falling at step 2,000, unlike the English one, so more steps would lower it. They would not close the gap: the English model reached its loss in one epoch.
+
+**Answers** (greedy, `lm_chat --ask`, the requests of 6.23 in Korean):
+
+| Request | Korean model |
+|---|---|
+| 프랑스의 수도는 어디인가요? | 아서 아서 아서 아서 … |
+| 공부할 때 집중력을 유지하는 팁 세 가지를 알려 주세요. | 자전석 세 가지 이상의 일부입니다. 이상은 일부입니다. … |
+| 하늘은 왜 파란가요? | 아서 프로스타에서 이상 이상 프로스타에서 … |
+| 다음을 과일과 채소로 분류하세요: 사과, 당근, 바나나, 브로콜리. | Broken characters (invalid UTF-8 byte sequences) |
+| 호주의 수도는 어디인가요? (test) | 호주의 수도는 일반적으로 호주의 수도로 호주의 수도로 … |
+| Context about the city of Korla (test) | 쿠를라는 쿠얼레라고도 하며, 신장에서 두 번째로 큰 도시입니다. (close to the reference) |
+
+Observations:
+
+1. **SFT cannot supply a language.** In English, SFT only had to teach the form, because GPT-2 already knew the language (6.23). In Korean it would have to teach the language from 2 M answer tokens. Most answers loop on one phrase such as `일반적으로 인해` ("generally due to").
+2. **Copying works, writing does not.** The model gets questions with a context passage right when it can copy a sentence from the passage (the Korla example). The attention patterns that copy are not tied to a language; producing new Korean text is.
+3. **Byte tokens can break a character.** A Hangul syllable is three tokens of one byte each, or two after a merge. A greedy answer that picks a wrong second byte is no longer valid UTF-8 and shows broken characters. Character models (one syllable, one token, 3.3) cannot produce this.
+4. **Per-token losses do not compare across languages or tokenizers.** Per token, Korean looks 2.4 times better; per answer, it is 1.8 times worse. Bits per character (3.1) or loss per answer is the measure.
+
+For the assistant plan, a Korean assistant needs a model pre-trained on Korean text, with a tokenizer that has Korean merges. Two options are a Korean GPT-2 of the same size with its own tokenizer, or pre-training here on a Korean corpus (M5). SFT on an English model does not reach that point. The owner's choice is recorded in `docs/assistant_plan.md`.
+
+Reproduce: `python tools/dolly_to_chat.py databricks-dolly-15k-ko.jsonl ko --max-chars 1000000 --ids-from dolly` after the English split of 6.23. Then run the command above (CUDA build, 10.9 hours), and finally `lm_chat --ckpt ko.ckpt --ask "..."`. The test loss is measured as in 6.23, with `--block 768`.
 
 ---
 
@@ -773,3 +830,4 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^chinchilla]: J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022.
 [^holtzman]: A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751 (nucleus sampling).
 [^dolly]: M. Conover et al., *Free Dolly: Introducing the world's first truly open instruction-tuned LLM*, Databricks, 2023. Data set: databricks/databricks-dolly-15k, https://huggingface.co/datasets/databricks/databricks-dolly-15k (CC BY-SA 3.0; file `databricks-dolly-15k.jsonl`, 13,085,339 bytes, read December 2026).
+[^dollyko]: nlpai-lab, *databricks-dolly-15k-ko*, https://huggingface.co/datasets/nlpai-lab/databricks-dolly-15k-ko (Korean translation of databricks-dolly-15k by the DeepL API; CC BY-SA 3.0; gated, access after accepting the dataset's conditions; file `databricks-dolly-15k-ko.jsonl`, 15,212,862 bytes, December 2026).
