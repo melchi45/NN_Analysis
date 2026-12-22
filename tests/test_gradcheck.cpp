@@ -107,6 +107,35 @@ static void TestLosses(Rng& rng) {
         for (size_t i = 0; i < z.size(); ++i) CHECK(z[i] == 0.0);
     }
     {
+        // DPO: 2 pairs = 4 sequences of 3 rows; answer rows only. The loss
+        // equals the formula from sequence log-probabilities, and its gradient
+        // matches finite differences; prompt rows get zero gradient.
+        const int I = SoftmaxCrossEntropy::kIgnore;
+        Tensor logits = RandomTensor({12, 5}, rng, 2);
+        std::vector<int> t = {I, 1, 4, I, I, 2, I, 0, 3, I, 2, 2};
+        const std::vector<double> ref = {-3.1, -2.4, -4.0, -1.7};
+        const real beta = real(0.7);
+        DpoLoss dpo;
+        const double l = dpo.forward(logits, t, 3, ref, beta);
+        const std::vector<double> s = sequence_logprobs(logits, t, 3);
+        double want = 0, right = 0;
+        for (int i = 0; i < 2; ++i) {
+            const double z = 0.7 * ((s[i] - ref[i]) - (s[2 + i] - ref[2 + i]));
+            want += std::log(1 + std::exp(-z)) / 2;
+            right += z > 0 ? 0.5 : 0.0;
+        }
+        CHECK_NEAR(l, want, 1e-12);
+        CHECK_NEAR(dpo.accuracy(), right, 1e-12);
+        // sequence_logprobs = minus the summed cross-entropy of those rows
+        SoftmaxCrossEntropy ce;
+        const std::vector<int> t0 = {I, 1, 4, I, I, I, I, I, I, I, I, I};
+        CHECK_NEAR(s[0], -2.0 * ce.forward(logits, t0), 1e-9);
+        Tensor g = dpo.backward();
+        test::check_grad("DpoLoss", logits, g,
+                         [&]() { return static_cast<double>(dpo.forward(logits, t, 3, ref, beta)); });
+        for (int c = 0; c < 5; ++c) CHECK(g.at(0, c) == 0.0 && g.at(3, c) == 0.0 && g.at(10, c) != 0.0);
+    }
+    {
         // End to end: MLP + cross-entropy, gradient w.r.t. all parameters
         auto mlp = make_mlp({3, 8, 4}, "relu", "none", rng);
         Tensor x = RandomTensor({6, 3}, rng);

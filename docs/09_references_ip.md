@@ -62,6 +62,9 @@ This chapter collects the sources behind the methods used in this repository. Th
 | [Kaplan et al. 2020] | J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020. | ≈ 6 × parameters × tokens training FLOPs, joint scaling of data and model |
 | [Hoffmann et al. 2022] | J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022. | data must grow with model size |
 | [Ouyang et al. 2022] | L. Ouyang et al., "Training language models to follow instructions with human feedback," *NeurIPS*, 2022. arXiv:2203.02155. | supervised fine-tuning on conversations, loss on the answers (`gpt_train --chat`, section 4.19) |
+| [Rafailov et al. 2023] | R. Rafailov, A. Sharma, E. Mitchell, S. Ermon, C. D. Manning and C. Finn, "Direct preference optimization: Your language model is secretly a reward model," *NeurIPS*, 2023. arXiv:2305.18290. | DPO loss and its derivation (`DpoLoss`, `dpo_train`, section 4.20) |
+| [Pal et al. 2024] | A. Pal, D. Karkhanis, S. Dooley, M. Roberts, S. Naidu and C. White, "Smaug: Fixing failure modes of preference optimisation with DPO-Positive," arXiv:2402.13228, 2024. | the chosen likelihood falls under DPO when the answers differ in few tokens (chapter 6.27) |
+| [Pang et al. 2024] | R. Y. Pang, W. Yuan, K. Cho, H. He, S. Sukhbaatar and J. Weston, "Iterative reasoning preference optimization," arXiv:2404.19733, 2024. | DPO plus the cross-entropy of the chosen answer (`--sft-weight`) |
 
 ### Numerical methods used in the implementation
 

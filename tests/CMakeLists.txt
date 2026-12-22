@@ -117,6 +117,21 @@ add_test(NAME gpt_chat_init_from
           --save ${CMAKE_CURRENT_BINARY_DIR}/chat_init.ckpt
           --log ${CMAKE_CURRENT_BINARY_DIR}/chat_init.csv)
 set_tests_properties(gpt_chat_init_from PROPERTIES DEPENDS "gpt_sample_text;chat_tasks_generate")
+# M6 phase 2: DPO pairs from the mistakes of the barely trained chat_init.ckpt
+# (a well-trained model may make none), then a few DPO steps on them.
+add_test(NAME lm_chat_pairs
+  COMMAND lm_chat --ckpt ${CMAKE_CURRENT_BINARY_DIR}/chat_init.ckpt
+          --eval ${CMAKE_CURRENT_BINARY_DIR}/ctasks_train.jsonl --limit 200 --max-tokens 16 --show 0
+          --pairs-out ${CMAKE_CURRENT_BINARY_DIR}/cpairs.jsonl)
+set_tests_properties(lm_chat_pairs PROPERTIES DEPENDS gpt_chat_init_from
+  PASS_REGULAR_EXPRESSION "wrote [0-9][0-9]+ preference pairs")
+add_test(NAME dpo_train_steps
+  COMMAND dpo_train --ckpt ${CMAKE_CURRENT_BINARY_DIR}/chat_init.ckpt
+          --pairs ${CMAKE_CURRENT_BINARY_DIR}/cpairs.jsonl --batch 4 --steps 20 --eval-every 10
+          --beta 0.5 --lr 1e-4 --sft-weight 1
+          --save ${CMAKE_CURRENT_BINARY_DIR}/dpo.ckpt --log ${CMAKE_CURRENT_BINARY_DIR}/dpo.csv)
+set_tests_properties(dpo_train_steps PROPERTIES DEPENDS lm_chat_pairs
+  PASS_REGULAR_EXPRESSION "best val loss [0-9.]+ at step")
 # Continued pre-training on plain text with a training window shorter than the
 # checkpoint's block size (how GPT-2 is fine-tuned in chapter 6.21).
 add_test(NAME gpt_init_from_short_window

@@ -317,7 +317,7 @@ Sampling draws the sequences in order 0..N-1 from one RNG. With greedy decoding 
 | Generation | KV cache (sliding with RoPE), batched decoding of several prompts | KV cache with sliding or paged windows, continuous batching |
 | Output head | separate or tied (`--tie-weights`) | usually tied (GPT-2) |
 | Positions | learned absolute, or RoPE (`--rope`) | absolute (GPT-2) / RoPE (most recent models), … |
-| Post-training | supervised fine-tuning on chat data (`--chat`, section 4.19) | instruction tuning, RLHF / DPO, … |
+| Post-training | supervised fine-tuning on chat data (`--chat`, section 4.19), DPO on preference pairs (`dpo_train`, section 4.20) | instruction tuning, RLHF / DPO, … |
 
 **The training principle (next-token prediction + cross-entropy + back-propagation + AdamW) is the same.**[^gpt1][^kaplan] The differences are about scale and efficiency.
 
@@ -347,6 +347,30 @@ where A is the set of answer positions. The request still shapes the gradient: i
 
 **Measuring.** The validation loss is computed on answer tokens only, also for `--loss-on all`, so both settings are compared on the same number. The task score is exact match: the greedy answer to each unseen request must equal the reference string. Results are in chapter 6.15.
 
+## 4.20 Preference tuning with DPO
+
+SFT shows the model good answers. Preference tuning also shows it bad ones: for a prompt x it gets a pair, a chosen answer $y_w$ and a rejected answer $y_l$, and learns to prefer the first. RLHF does this with a learned reward model and reinforcement learning.[^instructgpt] Direct preference optimization (DPO)[^dpo] reaches the same optimum with one loss on the pairs. It needs no reward model and no sampling during training, so it fits the engine as one more loss function (`DpoLoss`, `src/loss.cpp`; app `dpo_train`).
+
+**Derivation.** RLHF maximizes a reward $r(x,y)$ minus a KL penalty that keeps the model $\pi_\theta$ close to a reference model $\pi_{\text{ref}}$ (the SFT model):
+
+$$\max_{\pi}\ \mathbb{E}_{y\sim\pi}\big[r(x,y)\big] - \beta\,\mathrm{KL}\big(\pi(\cdot|x)\,\|\,\pi_{\text{ref}}(\cdot|x)\big)$$
+
+Its maximizer has a closed form, $\pi^*(y|x) = \pi_{\text{ref}}(y|x)\,e^{r(x,y)/\beta}/Z(x)$. Solved for the reward, this gives $r(x,y) = \beta\log\frac{\pi^*(y|x)}{\pi_{\text{ref}}(y|x)} + \beta\log Z(x)$. The Bradley–Terry model says that people prefer $y_w$ with probability $\sigma(r(x,y_w) - r(x,y_l))$, and in that difference $Z(x)$ cancels. Fitting this probability to the pairs by maximum likelihood, with the policy itself in place of $\pi^*$, gives the DPO loss:
+
+$$L = -\log\sigma(z),\qquad z = \beta\Big[\big(s_\theta(y_w) - s_{\text{ref}}(y_w)\big) - \big(s_\theta(y_l) - s_{\text{ref}}(y_l)\big)\Big],\qquad s(y) = \sum_{t\in\text{answer}}\log p(y_t\mid x, y_{<t})$$
+
+$s$ is the sequence log-probability of the answer, which is minus the summed cross-entropy of its tokens under the loss mask of 4.19 (`sequence_logprobs`). $\beta$ sets how far the model may move from the reference.
+
+**Gradient.** With $\sigma(-z)$ as the weight,
+
+$$\frac{\partial L}{\partial s_\theta(y_w)} = -\beta\,\sigma(-z),\qquad \frac{\partial L}{\partial s_\theta(y_l)} = +\beta\,\sigma(-z),\qquad \frac{\partial s}{\partial z_{t,v}} = [v = y_t] - p_{t,v}$$
+
+so every answer row of the chosen sequence gets the cross-entropy gradient scaled by $-\beta\sigma(-z)$, and every row of the rejected one the same gradient with the opposite sign. A pair the model already orders correctly by a wide margin ($z \gg 0$) has weight near 0. A pair it orders wrongly gets weight near $\beta$. Rows that both answers share, such as a common prefix in the same context, get equal and opposite gradients that cancel. Only the tokens from the first difference on are trained.
+
+**In the engine.** The reference model is the starting checkpoint itself. Its sequence log-probabilities $s_{\text{ref}}$ are computed once for all pairs, before the first step, so no second copy of the weights is kept. A batch of P pairs is 2P rows: the chosen answers, then the rejected ones. `test_gradcheck` compares the gradient with finite differences in double precision. Optionally, `--sft-weight α` adds α times the cross-entropy of the chosen answers. This term keeps $s_\theta(y_w)$ from falling, a known failure of DPO when the two answers differ in a few tokens only.[^dpop][^rpo]
+
+**Data from the model's own mistakes.** `lm_chat --eval FILE --pairs-out P` takes the reference answer as chosen and the model's greedy answer as rejected, wherever the two differ. The pairs then target exactly what the model gets wrong. Results are in chapter 6.27.
+
 
 ---
 
@@ -369,3 +393,6 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^presswolf]: O. Press and L. Wolf, "Using the output embedding to improve language models," *EACL*, 2017. arXiv:1608.05859 (weight tying).
 [^gpt1]: A. Radford, K. Narasimhan, T. Salimans and I. Sutskever, "Improving language understanding by generative pre-training," OpenAI technical report, 2018.
 [^kaplan]: J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020 (training compute ≈ 6 × parameters × tokens).
+[^dpo]: R. Rafailov, A. Sharma, E. Mitchell, S. Ermon, C. D. Manning and C. Finn, "Direct preference optimization: Your language model is secretly a reward model," *NeurIPS*, 2023. arXiv:2305.18290.
+[^dpop]: A. Pal, D. Karkhanis, S. Dooley, M. Roberts, S. Naidu and C. White, "Smaug: Fixing failure modes of preference optimisation with DPO-Positive," arXiv:2402.13228, 2024 (the chosen likelihood falls when the two answers differ in few tokens).
+[^rpo]: R. Y. Pang, W. Yuan, K. Cho, H. He, S. Sukhbaatar and J. Weston, "Iterative reasoning preference optimization," arXiv:2404.19733, 2024 (DPO plus the negative log-likelihood of the chosen answer).

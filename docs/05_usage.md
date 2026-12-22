@@ -105,6 +105,7 @@ Every program prints its options with `--help`. They assume they are run from th
 | `gpt2_import` | M6 | convert OpenAI's GPT-2 weights and vocabulary into a GPT checkpoint |
 | `chat_tasks` | M6 | write synthetic instruction tasks as JSON Lines conversations |
 | `lm_chat` | M6 | chat with a fine-tuned checkpoint, or score it by exact match |
+| `dpo_train` | M6 | preference tuning (DPO) of a chat checkpoint on chosen/rejected answer pairs |
 | `nn_bench` | 5 | measure matrix-product GFLOP/s, GPT training speed, generation and prefill throughput, write JSON |
 
 ### classic_train
@@ -279,6 +280,37 @@ python tools/answer_quality.py ans.jsonl   # chrF against the references, repeat
 `--repetition-penalty X` (X > 1) and `--no-repeat-ngram N` work against loops in the answer (section 3.7); they look at the answer's own tokens, and `--penalize-prompt` makes them count the request too. They apply in every mode, `--eval` included (which stays greedy). `--eval` also prints how many answers ran to `--max-tokens` without the end token and how many contain a repeated 4-gram of tokens, and `--answers-out F` writes `{"request", "reference", "answer"}` per line for `tools/answer_quality.py` (chapter 6.26).
 
 Needs a checkpoint written by `gpt_train --chat` (a chat tokenizer). Answers are greedy (`--top-k 1`) unless `--top-k` / `--top-p` / `--temperature` say otherwise, and end at `<|end|>` or after `--max-tokens`. In interactive mode the history is kept and the oldest exchanges are dropped when the prompt and the longest answer would not fit into the context; `--no-history` answers every line on its own. `--eval` prints the wrong answers as `request | expected | generated`. On Windows the apps declare UTF-8 as their code page (`apps/utf8.manifest`, Windows 10 1903 or later), so Korean text in `--ask` and in file names arrives as UTF-8; before chapter 6.25 it arrived in the system code page (CP949 on Korean Windows) and was garbled.
+`--pairs-out F` (with `--eval`) writes DPO preference pairs from the model's own mistakes: for every answer that differs from the reference, one line `{"messages", "chosen", "rejected"}` with the reference as chosen and the generated answer as rejected (section 4.20).
+
+### dpo_train
+```bash
+./build/bin/lm_chat --ckpt sft.ckpt --eval train.jsonl --show 0 --pairs-out pairs.jsonl
+./build/bin/lm_chat --ckpt sft.ckpt --eval val.jsonl --show 0 --pairs-out pairs_val.jsonl
+./build/bin/dpo_train --ckpt sft.ckpt --pairs pairs.jsonl --pairs-val pairs_val.jsonl \
+    --beta 0.5 --lr 3e-5 --sft-weight 1 --batch 32 --steps 500 --save dpo.ckpt
+./build/bin/lm_chat --ckpt dpo.ckpt --eval test.jsonl
+```
+Preference tuning with DPO (section 4.20). The checkpoint must be a chat checkpoint (`gpt_train --chat`); it is the starting point and also the frozen reference model, whose log-probabilities of all pairs are computed once at the start. Pair files are JSON Lines, one object per pair: `"messages"` up to and including the last user message, `"chosen"`, `"rejected"` and an optional `"task"`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--pairs` / `--pairs-val` | (required) / last 10 % | training and validation pairs |
+| `--beta` | 0.1 | DPO β: larger keeps the model closer to the reference |
+| `--sft-weight` | 0 | adds this times the cross-entropy of the chosen answers |
+| `--block` | checkpoint's block | training window; longer conversations are cut (the count is printed) |
+| `--batch` | 8 | pairs per step (2 × batch rows) |
+| `--steps` / `--lr` / `--warmup` | 200 / 1e-5 / 20 | cosine schedule as in `gpt_train`, down to lr/10 |
+| `--weight-decay` / `--grad-clip` | 0 / 1.0 | AdamW decay, maximum gradient norm |
+| `--eval-every` | 50 | validation interval |
+| `--save` / `--log` | dpo.ckpt / dpo_log.csv | checkpoint with the lowest validation DPO loss; CSV of the evaluations |
+
+Every evaluation prints the validation DPO loss and four diagnostics:
+
+- *accuracy*: the share of pairs the model orders correctly ($z > 0$).
+- *margin*: the mean $z$.
+- *chosen* and *rejected*: the mean change of the two answers' log-probabilities since the start.
+
+If *chosen* falls, the model is lowering both answers. Chapter 6.27 shows how that affects the scores.
 
 ### chat_tasks
 ```bash
