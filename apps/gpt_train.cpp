@@ -340,7 +340,7 @@ int main(int argc, char** argv) {
             Tensor dlogits = ce.backward();
             if (accum > 1) {
                 const real s = real(1) / static_cast<real>(accum);
-                for (size_t i = 0; i < dlogits.size(); ++i) dlogits[i] *= s;
+                dlogits.scale_(s);  // on the GPU when dlogits lives there
             }
             model.backward(dlogits);
         }

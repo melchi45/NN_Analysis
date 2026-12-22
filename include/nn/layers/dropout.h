@@ -4,6 +4,12 @@
 // by 1/(1-p), so the expected value of the output equals the input.
 // Evaluation mode (or p = 0): identity, no random numbers are drawn.
 //
+// CUDA builds: an input that lives on the GPU is masked there. One 64-bit
+// seed is drawn from the generator per mask and each element is kept
+// according to a hash of (seed, index); backward recomputes the mask from the
+// seed (see src/cuda_kernels.h). The masks differ from the CPU ones but have
+// the same distribution, and runs stay reproducible and resumable.
+//
 // Note: dropout is covered by U.S. patent US 9,406,017 B2 (see
 // docs/09_references_ip.md). It is off by default in this project.
 #pragma once
@@ -34,6 +40,8 @@ private:
     real p_;
     Rng* rng_ = nullptr;
     bool applied_ = false;
+    bool on_device_ = false;       // the mask is the GPU hash of seed_
+    unsigned long long seed_ = 0;
     Tensor mask_;
 };
 

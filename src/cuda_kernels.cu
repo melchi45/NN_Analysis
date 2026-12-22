@@ -1,14 +1,16 @@
-// CUDA kernels of the device-resident path (step 2); see cuda_kernels.h.
+// CUDA kernels of the device-resident path (steps 2 and 3); see cuda_kernels.h.
 //
 // Conventions: 256 threads per block; element-wise kernels use a grid-stride
 // loop; per-row kernels (LayerNorm) use one block per row; per-column sums
-// (bias / LayerNorm parameter gradients) use one thread per column that walks
-// the rows in order, exactly like the serial CPU loop. No atomics are used,
-// so every result is reproducible from run to run.
+// (bias / LayerNorm parameter gradients, embedding backward) use one thread
+// per column that walks the rows in order, exactly like the serial CPU loop;
+// attention uses one block per row of the [B, NH, T, T] weights. No atomics
+// are used, so every result is reproducible from run to run.
 #include "cuda_kernels.h"
 
 #include <cuda_runtime.h>
 
+#include <cmath>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -186,6 +188,263 @@ __global__ void k_adamw(real* p, const real* g, real* m, real* v, size_t n, real
     }
 }
 
+// --- Step 3 -----------------------------------------------------------------
+
+// Maximum of v over the block (all threads get the result).
+__device__ double block_max(double v, double* sh) {
+    const int t = threadIdx.x;
+    sh[t] = v;
+    __syncthreads();
+    for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+        if (t < s) sh[t] = fmax(sh[t], sh[t + s]);
+        __syncthreads();
+    }
+    const double r = sh[0];
+    __syncthreads();
+    return r;
+}
+
+// Dropout: keep element i with probability `keep` (splitmix64 of seed and i,
+// 53 bits, compared like Rng::uniform01() < keep on the CPU).
+__device__ __forceinline__ bool keep_element(unsigned long long seed, unsigned long long i, double keep) {
+    unsigned long long z = seed + (i + 1ULL) * 0x9E3779B97F4A7C15ULL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    z ^= z >> 31;
+    return static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0) < keep;
+}
+
+__global__ void k_dropout(real* y, const real* x, size_t n, unsigned long long seed, double keep, real scale) {
+    for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < n;
+         i += static_cast<size_t>(gridDim.x) * blockDim.x)
+        y[i] = keep_element(seed, i, keep) ? x[i] * scale : real(0);
+}
+
+__global__ void k_embedding_forward(real* y, const real* W, const int* ids, size_t total, int d) {
+    for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < total;
+         i += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const size_t k = i / d, j = i % d;
+        y[i] = W[static_cast<size_t>(ids[k]) * d + j];
+    }
+}
+
+// One thread per column; the rows are added in order k = 0, 1, ... exactly as
+// in the CPU loop, so repeated ids need no atomics and the result is the same
+// on every run.
+__global__ void k_embedding_backward(real* dW, const real* dy, const int* ids, int n, int d) {
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= d) return;
+    for (int k = 0; k < n; ++k) dW[static_cast<size_t>(ids[k]) * d + j] += dy[static_cast<size_t>(k) * d + j];
+}
+
+// One block per row: ops::softmax_row, then the row's loss.
+__global__ void k_softmax_ce_forward(real* probs, double* row_loss, const real* logits, const int* targets,
+                                     int V) {
+    __shared__ double sh[kThreads];
+    const size_t row = blockIdx.x;
+    const real* in = logits + row * V;
+    real* out = probs + row * V;
+    if (targets[row] < 0) {  // kIgnore: the whole block takes this branch, before any barrier
+        for (int i = threadIdx.x; i < V; i += blockDim.x) out[i] = real(0);
+        if (threadIdx.x == 0) row_loss[row] = 0.0;
+        return;
+    }
+    double mx = -1e300;
+    for (int i = threadIdx.x; i < V; i += blockDim.x) mx = fmax(mx, static_cast<double>(in[i]));
+    const real m = static_cast<real>(block_max(mx, sh));
+    double s = 0;
+    for (int i = threadIdx.x; i < V; i += blockDim.x) {
+        const real e = exp(in[i] - m);
+        out[i] = e;
+        s += e;
+    }
+    const real sum = static_cast<real>(block_sum(s, sh));
+    for (int i = threadIdx.x; i < V; i += blockDim.x) out[i] /= sum;
+    __syncthreads();
+    if (threadIdx.x == 0) row_loss[row] = -log(static_cast<double>(out[targets[row]]) + 1e-12);
+}
+
+__global__ void k_softmax_ce_backward(real* g, const real* probs, const int* targets, size_t total, int V,
+                                      real inv) {
+    for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < total;
+         i += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const size_t n = i / V;
+        const int v = static_cast<int>(i % V);
+        const int t = targets[n];
+        g[i] = t < 0 ? real(0) : (probs[i] - (v == t ? real(1) : real(0))) * inv;
+    }
+}
+
+// One thread per rotated pair of q or k: (b, t, part, h, i), part 0 = q, 1 = k.
+__global__ void k_rope(real* qkv, int B, int T, int C, int NH, double log_theta, bool inverse) {
+    const int hs = C / NH, half = hs / 2;
+    const size_t total = static_cast<size_t>(B) * T * 2 * NH * half;
+    for (size_t idx = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; idx < total;
+         idx += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const int i = static_cast<int>(idx % half);
+        size_t r = idx / half;
+        const int h = static_cast<int>(r % NH);
+        r /= NH;
+        const int part = static_cast<int>(r % 2);
+        const size_t bt = r / 2;  // b * T + t
+        const int t = static_cast<int>(bt % T);
+        // Same formula as CausalSelfAttention::rope_rotate.
+        const double freq = exp(-log_theta * (2.0 * i) / hs);
+        const double ang = static_cast<double>(t) * freq;
+        const real c = static_cast<real>(cos(ang));
+        const real s = static_cast<real>(inverse ? -sin(ang) : sin(ang));
+        real* v = qkv + bt * 3 * C + static_cast<size_t>(part) * C + static_cast<size_t>(h) * hs + 2 * i;
+        const real a = v[0], b = v[1];
+        v[0] = a * c - b * s;
+        v[1] = a * s + b * c;
+    }
+}
+
+constexpr int kAttnThreads = 128;
+
+// Attention forward, one block per query row (b, h, t); grid = B * NH * T in
+// the [B, NH, T, T] order of att. Shared memory: probabilities and dropped
+// weights of the row (2T values). Same arithmetic as the CPU loop; the
+// softmax sums use a tree instead of a serial order.
+__global__ void k_attention_forward(real* out, real* att, const real* qkv, int T, int C, int NH, real scale,
+                                    unsigned long long seed, double keep, real dscale, bool drop) {
+    extern __shared__ unsigned char smem[];
+    real* p = reinterpret_cast<real*>(smem);
+    real* w = p + T;
+    __shared__ double sh[kAttnThreads];
+    const size_t row = blockIdx.x;
+    const int t = static_cast<int>(row % T);
+    const size_t bh = row / T;
+    const int h = static_cast<int>(bh % NH);
+    const size_t b = bh / NH;
+    const int hs = C / NH;
+    const size_t ld = 3 * static_cast<size_t>(C);
+    const real* base = qkv + b * T * ld + static_cast<size_t>(h) * hs;
+    const real* q = base + static_cast<size_t>(t) * ld;
+
+    double mx = -1e30;
+    for (int t2 = threadIdx.x; t2 <= t; t2 += blockDim.x) {
+        const real* k = base + static_cast<size_t>(t2) * ld + C;
+        real s = 0;
+        for (int i = 0; i < hs; ++i) s += q[i] * k[i];
+        s *= scale;
+        p[t2] = s;
+        mx = fmax(mx, static_cast<double>(s));
+    }
+    const real m = static_cast<real>(block_max(mx, sh));
+    double sum = 0;
+    for (int t2 = threadIdx.x; t2 <= t; t2 += blockDim.x) {
+        const real e = exp(p[t2] - m);
+        p[t2] = e;
+        sum += e;
+    }
+    const real inv = real(1) / static_cast<real>(block_sum(sum, sh));
+    real* a = att + row * T;
+    for (int t2 = threadIdx.x; t2 < T; t2 += blockDim.x) {
+        if (t2 <= t) {
+            const real v = p[t2] * inv;
+            a[t2] = v;
+            w[t2] = drop ? (keep_element(seed, row * T + t2, keep) ? v * dscale : real(0)) : v;
+        } else {
+            a[t2] = 0;  // causal mask (the CPU tensor starts zeroed)
+        }
+    }
+    __syncthreads();
+    real* o = out + (b * T + t) * C + static_cast<size_t>(h) * hs;
+    for (int i = threadIdx.x; i < hs; i += blockDim.x) {
+        real acc = 0;
+        for (int t2 = 0; t2 <= t; ++t2) acc += w[t2] * base[static_cast<size_t>(t2) * ld + 2 * C + i];
+        o[i] = acc;
+    }
+}
+
+// Backward, part 1: one block per query row (b, h, t).
+//   datt[t2] = (dout_t . v_t2) * mask,  dpre = att * (datt - sum(att * datt)) * scale
+//   dq_t = sum_{t2 <= t} dpre[t2] k_t2
+// dpre is also written to global memory for part 2.
+__global__ void k_attention_backward_q(real* dqkv, real* dpre, const real* dout, const real* att,
+                                       const real* qkv, int T, int C, int NH, real scale,
+                                       unsigned long long seed, double keep, real dscale, bool drop) {
+    extern __shared__ unsigned char smem[];
+    real* datt = reinterpret_cast<real*>(smem);
+    real* d = datt + T;
+    __shared__ double sh[kAttnThreads];
+    const size_t row = blockIdx.x;
+    const int t = static_cast<int>(row % T);
+    const size_t bh = row / T;
+    const int h = static_cast<int>(bh % NH);
+    const size_t b = bh / NH;
+    const int hs = C / NH;
+    const size_t ld = 3 * static_cast<size_t>(C);
+    const real* base = qkv + b * T * ld + static_cast<size_t>(h) * hs;
+    const real* g = dout + (b * T + t) * C + static_cast<size_t>(h) * hs;
+    const real* a = att + row * T;
+
+    double dot = 0;
+    for (int t2 = threadIdx.x; t2 <= t; t2 += blockDim.x) {
+        const real* v = base + static_cast<size_t>(t2) * ld + 2 * C;
+        real s = 0;
+        for (int i = 0; i < hs; ++i) s += g[i] * v[i];
+        if (drop) s = keep_element(seed, row * T + t2, keep) ? s * dscale : real(0);
+        datt[t2] = s;
+        dot += static_cast<double>(a[t2]) * s;
+    }
+    const real dt = static_cast<real>(block_sum(dot, sh));
+    real* dp = dpre + row * T;
+    for (int t2 = threadIdx.x; t2 <= t; t2 += blockDim.x) {
+        const real v = a[t2] * (datt[t2] - dt) * scale;
+        d[t2] = v;
+        dp[t2] = v;
+    }
+    __syncthreads();
+    real* dq = dqkv + (b * T + t) * ld + static_cast<size_t>(h) * hs;
+    for (int i = threadIdx.x; i < hs; i += blockDim.x) {
+        real acc = 0;
+        for (int t2 = 0; t2 <= t; ++t2) acc += d[t2] * base[static_cast<size_t>(t2) * ld + C + i];
+        dq[i] = acc;
+    }
+}
+
+// Backward, part 2: one block per key/value row (b, h, t2).
+//   dk_t2 = sum_{t >= t2} dpre[t][t2] q_t,   dv_t2 = sum_{t >= t2} att[t][t2] * mask * dout_t
+// Rows t are added in increasing order, as in the CPU loop.
+__global__ void k_attention_backward_kv(real* dqkv, const real* dpre, const real* dout, const real* att,
+                                        const real* qkv, int T, int C, int NH, unsigned long long seed,
+                                        double keep, real dscale, bool drop) {
+    extern __shared__ unsigned char smem[];
+    real* dcol = reinterpret_cast<real*>(smem);
+    real* wcol = dcol + T;
+    const size_t row = blockIdx.x;  // (b * NH + h) * T + t2
+    const int t2 = static_cast<int>(row % T);
+    const size_t bh = row / T;
+    const int h = static_cast<int>(bh % NH);
+    const size_t b = bh / NH;
+    const int hs = C / NH;
+    const size_t ld = 3 * static_cast<size_t>(C);
+    for (int t = t2 + threadIdx.x; t < T; t += blockDim.x) {
+        const size_t i = (bh * T + t) * T + t2;  // element [b, h, t, t2]
+        dcol[t] = dpre[i];
+        const real a = att[i];
+        wcol[t] = drop ? (keep_element(seed, i, keep) ? a * dscale : real(0)) : a;
+    }
+    __syncthreads();
+    const real* base = qkv + b * T * ld + static_cast<size_t>(h) * hs;
+    const real* gbase = dout + b * T * C + static_cast<size_t>(h) * hs;
+    real* dk = dqkv + (b * T + t2) * ld + C + static_cast<size_t>(h) * hs;
+    real* dv = dk + C;
+    for (int i = threadIdx.x; i < hs; i += blockDim.x) {
+        real ak = 0, av = 0;
+        for (int t = t2; t < T; ++t) {
+            ak += dcol[t] * base[static_cast<size_t>(t) * ld + i];
+            av += wcol[t] * gbase[static_cast<size_t>(t) * C + i];
+        }
+        dk[i] = ak;
+        dv[i] = av;
+    }
+}
+
+size_t attention_smem(int T) { return 2 * static_cast<size_t>(T) * sizeof(real); }
+
 }  // namespace
 
 void fill(real* a, real v, size_t n) {
@@ -273,6 +532,78 @@ void adamw(real* p, const real* g, real* m, real* v, size_t n, real lr, real bet
     if (!n) return;
     k_adamw<<<blocks_for(n), kThreads>>>(p, g, m, v, n, lr, beta1, beta2, bc1, bc2, eps, wd);
     check_launch("adamw");
+}
+
+void dropout_apply(real* y, const real* x, size_t n, unsigned long long seed, real p) {
+    if (!n) return;
+    const real keep = real(1) - p;
+    k_dropout<<<blocks_for(n), kThreads>>>(y, x, n, seed, static_cast<double>(keep), real(1) / keep);
+    check_launch("dropout");
+}
+
+void embedding_forward(real* y, const real* W, const int* ids, int n, int d) {
+    const size_t total = static_cast<size_t>(n) * d;
+    if (!total) return;
+    k_embedding_forward<<<blocks_for(total), kThreads>>>(y, W, ids, total, d);
+    check_launch("embedding_forward");
+}
+
+void embedding_backward(real* dW, const real* dy, const int* ids, int n, int d) {
+    if (!n || !d) return;
+    k_embedding_backward<<<(d + kThreads - 1) / kThreads, kThreads>>>(dW, dy, ids, n, d);
+    check_launch("embedding_backward");
+}
+
+void softmax_ce_forward(real* probs, double* row_loss, const real* logits, const int* targets, int N, int V) {
+    if (!N) return;
+    k_softmax_ce_forward<<<N, kThreads>>>(probs, row_loss, logits, targets, V);
+    check_launch("softmax_ce_forward");
+}
+
+void softmax_ce_backward(real* g, const real* probs, const int* targets, int N, int V, int counted) {
+    const size_t total = static_cast<size_t>(N) * V;
+    if (!total) return;
+    k_softmax_ce_backward<<<blocks_for(total), kThreads>>>(g, probs, targets, total, V,
+                                                           real(1) / static_cast<real>(counted > 0 ? counted : 1));
+    check_launch("softmax_ce_backward");
+}
+
+void rope(real* qkv, int B, int T, int C, int NH, real theta, bool inverse) {
+    const size_t total = static_cast<size_t>(B) * T * C;  // 2 parts * NH heads * hs/2 pairs
+    if (!total) return;
+    k_rope<<<blocks_for(total), kThreads>>>(qkv, B, T, C, NH, std::log(static_cast<double>(theta)), inverse);
+    check_launch("rope");
+}
+
+int attention_max_T() {
+    // 48 KiB of shared memory per block without opting in, minus the
+    // reduction buffer.
+    return static_cast<int>((48 * 1024 - kAttnThreads * sizeof(double)) / (2 * sizeof(real)));
+}
+
+void attention_forward(real* out, real* att, const real* qkv, int B, int T, int C, int NH, real scale,
+                       unsigned long long seed, real p) {
+    const unsigned rows = static_cast<unsigned>(static_cast<size_t>(B) * NH * T);
+    if (!rows) return;
+    const real keep = real(1) - p;
+    k_attention_forward<<<rows, kAttnThreads, attention_smem(T)>>>(out, att, qkv, T, C, NH, scale, seed,
+                                                                    static_cast<double>(keep),
+                                                                    real(1) / keep, p > 0);
+    check_launch("attention_forward");
+}
+
+void attention_backward(real* dqkv, real* dpre, const real* dout, const real* att, const real* qkv, int B,
+                        int T, int C, int NH, real scale, unsigned long long seed, real p) {
+    const unsigned rows = static_cast<unsigned>(static_cast<size_t>(B) * NH * T);
+    if (!rows) return;
+    const real keep = real(1) - p;
+    const double kd = static_cast<double>(keep);
+    k_attention_backward_q<<<rows, kAttnThreads, attention_smem(T)>>>(dqkv, dpre, dout, att, qkv, T, C, NH,
+                                                                       scale, seed, kd, real(1) / keep, p > 0);
+    check_launch("attention_backward_q");
+    k_attention_backward_kv<<<rows, kAttnThreads, attention_smem(T)>>>(dqkv, dpre, dout, att, qkv, T, C, NH,
+                                                                        seed, kd, real(1) / keep, p > 0);
+    check_launch("attention_backward_kv");
 }
 
 }  // namespace cudak

@@ -7,6 +7,11 @@
 
 #include "nn/layers/dropout.h"
 
+#ifdef NN_USE_CUDA
+#include "cuda_kernels.h"
+#include "device_ops.h"
+#endif
+
 namespace nn {
 
 CausalSelfAttention::CausalSelfAttention(int n_embd, int n_head, Rng& rng, const std::string& name)
@@ -48,6 +53,25 @@ Tensor CausalSelfAttention::forward(const Tensor& x) {
     const real scale = real(1) / std::sqrt(static_cast<real>(hs));
 
     qkv_out_ = qkv.forward(x);  // [B, T, 3C]
+    drop_applied_ = training_ && attn_pdrop_ > 0;
+    on_device_ = false;
+#ifdef NN_USE_CUDA
+    if (T <= cudak::attention_max_T() &&
+        dev::prefer(qkv_out_, static_cast<long long>(B) * NH * T * T * hs)) {
+        on_device_ = true;
+        if (rope_) cudak::rope(qkv_out_.device_write(), B, T, C, NH, rope_theta_, false);
+        if (drop_applied_) {
+            if (!rng_) throw std::logic_error("attention dropout needs set_rng()");
+            drop_seed_ = rng_->engine()();
+            drop_mask_ = Tensor();
+        }
+        att_ = Tensor::device({B, NH, T, T});
+        Tensor outd = Tensor::device({B, T, C});
+        cudak::attention_forward(outd.device_out(), att_.device_out(), qkv_out_.device_read(), B, T, C, NH,
+                                 scale, drop_seed_, drop_applied_ ? attn_pdrop_ : real(0));
+        return proj.forward(outd);
+    }
+#endif
     if (rope_) {
         for (int b = 0; b < B; ++b)
             for (int t = 0; t < T; ++t) {
@@ -59,7 +83,6 @@ Tensor CausalSelfAttention::forward(const Tensor& x) {
             }
     }
     att_ = Tensor({B, NH, T, T});
-    drop_applied_ = training_ && attn_pdrop_ > 0;
     if (drop_applied_) {
         if (!rng_) throw std::logic_error("attention dropout needs set_rng()");
         drop_mask_ = Tensor({B, NH, T, T});
@@ -220,6 +243,17 @@ Tensor CausalSelfAttention::backward(const Tensor& dy) {
     const int B = B_, T = T_, C = C_, NH = NH_, hs = C / NH;
     const real scale = real(1) / std::sqrt(static_cast<real>(hs));
     Tensor dout = proj.backward(dy);  // [B, T, C]
+#ifdef NN_USE_CUDA
+    if (on_device_) {
+        Tensor dqkvd = Tensor::device({B, T, 3 * C});
+        Tensor dpre = Tensor::device({B, NH, T, T});
+        cudak::attention_backward(dqkvd.device_out(), dpre.device_out(), dout.device_read(), att_.device_read(),
+                                  qkv_out_.device_read(), B, T, C, NH, scale, drop_seed_,
+                                  drop_applied_ ? attn_pdrop_ : real(0));
+        if (rope_) cudak::rope(dqkvd.device_write(), B, T, C, NH, rope_theta_, true);
+        return qkv.backward(dqkvd);
+    }
+#endif
     Tensor dqkv({B, T, 3 * C});
     const real* Q = qkv_out_.data();
 

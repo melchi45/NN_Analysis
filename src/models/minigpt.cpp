@@ -74,9 +74,8 @@ Tensor MiniGPT::head_forward(const Tensor& h) {
 Tensor MiniGPT::head_backward(const Tensor& dlogits) {
     if (lm_head_) return lm_head_->backward(dlogits);
 #ifdef NN_USE_CUDA
-    if (dev::enabled() &&
-        (dev::device_only(head_in_) ||
-         dev::prefer(dlogits, static_cast<long long>(head_in_.rows()) * cfg_.n_embd * cfg_.vocab_size)))
+    if (dev::prefer(dlogits, static_cast<long long>(head_in_.rows()) * cfg_.n_embd * cfg_.vocab_size) ||
+        (dev::device_only(head_in_) && dev::enabled()))
         return dev::linear_backward(dlogits, head_in_, wte_.weight.value, wte_.weight.grad, nullptr);
 #endif
     Tensor dh(head_in_.shape());

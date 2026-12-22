@@ -1,6 +1,7 @@
 #include "nn/tensor.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <mutex>
 #include <sstream>
@@ -23,12 +24,19 @@ std::mutex& sync_mutex() {
     return m;
 }
 
+std::atomic<long long> g_downloads{0}, g_uploads{0};
+
 #ifndef NN_USE_CUDA
 [[noreturn]] void no_cuda() {
     throw std::logic_error("nn: device tensors need a build with -DNN_USE_CUDA=ON");
 }
 #endif
 }  // namespace
+
+namespace ops {
+long long cuda_tensor_downloads() { return g_downloads.load(); }
+long long cuda_tensor_uploads() { return g_uploads.load(); }
+}  // namespace ops
 
 size_t shape_numel(const std::vector<int>& shape) {
     size_t n = 1;
@@ -135,6 +143,7 @@ void Tensor::sync_host() const {
     if (state_.load(std::memory_order_acquire) != kDevice) return;  // another thread did it
     data_.resize(numel_);
     ops::cuda_detail::copy_to_host(data_.data(), dev_, numel_ * sizeof(real));
+    ++g_downloads;
     state_.store(kBoth, std::memory_order_release);
 #endif
 }
@@ -147,6 +156,7 @@ void Tensor::make_host_only() {
     if (st == kDevice) {
         data_.resize(numel_);
         ops::cuda_detail::copy_to_host(data_.data(), dev_, numel_ * sizeof(real));
+        ++g_downloads;
     }
 #endif
     // The device block stays allocated for the next upload; only its validity goes.
@@ -160,6 +170,7 @@ const real* Tensor::device_read() const {
     ensure_device_alloc();
     if (state_.load(std::memory_order_acquire) == kHost) {
         ops::cuda_detail::copy_to_device(dev_, data_.data(), numel_ * sizeof(real));
+        ++g_uploads;
         state_.store(kBoth, std::memory_order_release);
     }
     return static_cast<const real*>(dev_);
@@ -222,6 +233,17 @@ std::string Tensor::shape_str() const {
     for (size_t i = 0; i < shape_.size(); ++i) os << (i ? "," : "") << shape_[i];
     os << "]";
     return os.str();
+}
+
+void Tensor::scale_(real s) {
+#ifdef NN_USE_CUDA
+    if (state_.load(std::memory_order_acquire) == kDevice && ops::cuda_enabled()) {
+        cudak::scale(device_write(), s, numel_);
+        return;
+    }
+#endif
+    real* d = data();
+    for (size_t i = 0; i < numel_; ++i) d[i] *= s;
 }
 
 void Tensor::add_(const Tensor& o) {

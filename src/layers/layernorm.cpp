@@ -31,21 +31,27 @@ Tensor LayerNorm::forward(const Tensor& x) {
     Tensor y(x.shape());
     xhat_ = Tensor(x.shape());
     rstd_ = Tensor({N});
+    const real* gm = gamma.value.data();
+    const real* bt = beta.value.data();
+    real* rstd = rstd_.data();
+    const real* xdata = x.data();
+    real* xhdata = xhat_.data();
+    real* ydata = y.data();
 #pragma omp parallel for schedule(static) if (static_cast<long long>(N) * C >= 65536)
     for (int n = 0; n < N; ++n) {
-        const real* xr = x.data() + static_cast<size_t>(n) * C;
+        const real* xr = xdata + static_cast<size_t>(n) * C;
         double mean = 0, var = 0;
         for (int c = 0; c < C; ++c) mean += xr[c];
         mean /= C;
         for (int c = 0; c < C; ++c) var += (xr[c] - mean) * (xr[c] - mean);
         var /= C;
         const real rs = static_cast<real>(1.0 / std::sqrt(var + eps_));
-        rstd_[static_cast<size_t>(n)] = rs;
-        real* xh = xhat_.data() + static_cast<size_t>(n) * C;
-        real* yr = y.data() + static_cast<size_t>(n) * C;
+        rstd[n] = rs;
+        real* xh = xhdata + static_cast<size_t>(n) * C;
+        real* yr = ydata + static_cast<size_t>(n) * C;
         for (int c = 0; c < C; ++c) {
             xh[c] = static_cast<real>((xr[c] - mean) * rs);
-            yr[c] = xh[c] * gamma.value[static_cast<size_t>(c)] + beta.value[static_cast<size_t>(c)];
+            yr[c] = xh[c] * gm[c] + bt[c];
         }
     }
     return y;
@@ -54,7 +60,7 @@ Tensor LayerNorm::forward(const Tensor& x) {
 Tensor LayerNorm::backward(const Tensor& dy) {
     const int N = dy.rows(), C = dim_;
 #ifdef NN_USE_CUDA
-    if (dev::enabled() && dev::device_only(xhat_)) {  // the forward pass ran on the GPU
+    if (dev::device_only(xhat_) && dev::enabled()) {  // the forward pass ran on the GPU
         Tensor dxd = Tensor::device(dy.shape());
         const real* g = dy.device_read();
         const real* xh = xhat_.device_read();
@@ -64,33 +70,40 @@ Tensor LayerNorm::backward(const Tensor& dy) {
     }
 #endif
     Tensor dx(dy.shape());
+    const real* gm = gamma.value.data();
+    const real* rstd = rstd_.data();
+    const real* dydata = dy.data();
+    const real* xhdata = xhat_.data();
+    real* dxdata = dx.data();
     // dx = rstd * (dnorm - mean(dnorm) - xhat * mean(dnorm * xhat)),  dnorm = dy * gamma
 #pragma omp parallel for schedule(static) if (static_cast<long long>(N) * C >= 65536)
     for (int n = 0; n < N; ++n) {
-        const real* g = dy.data() + static_cast<size_t>(n) * C;
-        const real* xh = xhat_.data() + static_cast<size_t>(n) * C;
+        const real* g = dydata + static_cast<size_t>(n) * C;
+        const real* xh = xhdata + static_cast<size_t>(n) * C;
         double m1 = 0, m2 = 0;
         for (int c = 0; c < C; ++c) {
-            const double dn = g[c] * gamma.value[static_cast<size_t>(c)];
+            const double dn = g[c] * gm[c];
             m1 += dn;
             m2 += dn * xh[c];
         }
         m1 /= C;
         m2 /= C;
-        const real rs = rstd_[static_cast<size_t>(n)];
-        real* d = dx.data() + static_cast<size_t>(n) * C;
+        const real rs = rstd[n];
+        real* d = dxdata + static_cast<size_t>(n) * C;
         for (int c = 0; c < C; ++c) {
-            const double dn = g[c] * gamma.value[static_cast<size_t>(c)];
+            const double dn = g[c] * gm[c];
             d[c] = static_cast<real>(rs * (dn - m1 - xh[c] * m2));
         }
     }
     // Parameter gradients summed over rows (serial: avoids write races)
+    real* dgamma = gamma.grad.data();
+    real* dbeta = beta.grad.data();
     for (int n = 0; n < N; ++n) {
-        const real* g = dy.data() + static_cast<size_t>(n) * C;
-        const real* xh = xhat_.data() + static_cast<size_t>(n) * C;
+        const real* g = dydata + static_cast<size_t>(n) * C;
+        const real* xh = xhdata + static_cast<size_t>(n) * C;
         for (int c = 0; c < C; ++c) {
-            gamma.grad[static_cast<size_t>(c)] += g[c] * xh[c];
-            beta.grad[static_cast<size_t>(c)] += g[c];
+            dgamma[c] += g[c] * xh[c];
+            dbeta[c] += g[c];
         }
     }
     return dx;

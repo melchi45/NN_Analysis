@@ -50,16 +50,20 @@ ctest --test-dir build-cuda -C Release --output-on-failure
 
 CMake finds the CUDA Toolkit through the `CUDA_PATH` environment variable (set by the Windows installer) or `-DCUDAToolkit_ROOT=...`, and needs `nvcc` for the kernels in `src/cuda_kernels.cu` (`enable_language(CUDA)`). With Visual Studio, the CUDA installer adds the build integration that this needs. The GPU architecture defaults to the GPU of the build machine (`CMAKE_CUDA_ARCHITECTURES=native`). Pass for example `-DCMAKE_CUDA_ARCHITECTURES=89` to build for another GPU. Builds without `-DNN_USE_CUDA=ON` need none of this and are unchanged.
 
-What runs on the GPU (steps 1 and 2 of the GPU backend; diagrams in chapters 8.21–8.24):
+What runs on the GPU (steps 1–3 of the GPU backend; diagrams in chapters 8.21–8.24):
 
 - **Tensors keep a GPU copy** (step 2). A tensor holds its values in host memory, in GPU memory or in both, and copies them only when the other side needs them. CPU code sees current values through `data()` as before. GPU memory is reused through a caching allocator.
 - **On the GPU:**
   - `Linear` and the GPT output head (cuBLAS, including the bias and the bias gradient)
   - `LayerNorm`, `GELU` and the residual additions
   - `zero_grad`, `clip_grad_norm` and `AdamW::step`
+  - (step 3) causal self-attention: RoPE, the scores, the causal softmax, attention dropout, the weighted sum and the backward pass of all of them
+  - (step 3) `Embedding` lookup and its accumulating backward pass, `SoftmaxCrossEntropy`, `Dropout`
 
-  The parameters, gradients and AdamW moments of these layers stay on the GPU between steps.
-- **Still on the CPU** (step 3): the attention scores and softmax, softmax cross-entropy, embeddings, dropout and SGD. Their inputs are copied from the GPU when they are read.
+  Parameters, gradients, AdamW moments and every activation of a GPT training step stay on the GPU. Per step only the token ids and targets go up and the per-row losses come down; `test_cuda` counts the tensor copies of a training step and expects none.
+- **Still on the CPU:** generation with the KV cache (`forward_cached`, batch size 1 per sequence), `SGD`, the classic network and `MSELoss`. Their inputs are copied from the GPU when they are read.
+- **Dropout on the GPU** draws one 64-bit seed per mask from the training generator and keeps element *i* when a hash of (seed, *i*) is below 1 − p. The masks have the same distribution as the CPU masks but are not the same masks, so a run with dropout is not comparable element by element between CPU and GPU. It is reproducible and resumable on the GPU, because the seed comes from the saved generator. Without dropout CPU and GPU runs agree to rounding.
+- **Attention length limit on the GPU:** one row of attention weights lives in shared memory, so the GPU path takes `T` up to 6,016 (float) / 3,008 (double); longer sequences use the CPU loops.
 - **Placement follows the data.** An operation runs on the GPU when its input already lives only there, or when it is large enough. For a linear layer the bound is `N*I*O >= 2^22` (measured in chapter 6.11). For the element-wise and per-row operations it is 65,536 elements. Small models therefore stay on the CPU paths.
 - Results agree with the CPU loops to rounding but are not bit-identical to them. Runs on the same GPU are reproducible (no atomics, fixed reduction order), so `--state` / `--resume` stays bit-identical. `test_cuda` and `test_cuda_f64` compare both paths; they report "skipped" when no GPU is usable.
 

@@ -154,8 +154,7 @@ int main(int argc, char** argv) {
                     loss_sum += mse.forward(out, yb) * (e - b);
                     d = mse.backward();
                 }
-                if (g1 - g0 > 1)
-                    for (size_t i = 0; i < d.size(); ++i) d[i] *= scale;
+                if (g1 - g0 > 1) d.scale_(scale);
                 net->backward(d);
                 for (int r = 0; r < out.rows(); ++r)
                     if (Argmax(out, r) == lb[static_cast<size_t>(r)]) ++correct;
