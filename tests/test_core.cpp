@@ -13,6 +13,10 @@
 #include "nn/tensor.h"
 #include "test_util.h"
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 using namespace nn;
 
 static void TestTensor() {
@@ -70,6 +74,61 @@ static void TestLinearKernel() {
     CHECK_NEAR(y[3], 7.5 - 0.1, 1e-5);
 }
 
+// The cache-blocked products (16 rows and more) against a double-precision
+// reference, on sizes that leave partial tiles and cross the K, M and N
+// blocks; and the same bits with one thread as with all of them.
+static void TestLinearBlocked() {
+    std::printf("[linear kernel, blocked]\n");
+    const int sizes[][3] = {{16, 1, 1}, {17, 5, 3}, {100, 300, 37}, {257, 513, 70}, {40, 33, 300}, {5, 40, 33}};
+    Rng rng(11);
+    for (const auto& sz : sizes) {
+        const int N = sz[0], I = sz[1], O = sz[2];
+        std::vector<real> x(static_cast<size_t>(N) * I), W(static_cast<size_t>(O) * I), b(static_cast<size_t>(O)),
+            dy(static_cast<size_t>(N) * O);
+        for (real& v : x) v = static_cast<real>(rng.uniform(-1, 1));
+        for (real& v : W) v = static_cast<real>(rng.uniform(-1, 1));
+        for (real& v : b) v = static_cast<real>(rng.uniform(-1, 1));
+        for (real& v : dy) v = static_cast<real>(rng.uniform(-1, 1));
+        std::vector<real> y(static_cast<size_t>(N) * O), dx(x.size()), dW(W.size(), real(0.5)), db(b.size(), real(0.25));
+        ops::linear_forward(y.data(), x.data(), W.data(), b.data(), N, I, O);
+        ops::linear_backward(dx.data(), dW.data(), db.data(), dy.data(), x.data(), W.data(), N, I, O);
+        double ey = 0, edx = 0, edw = 0, edb = 0;
+        for (int n = 0; n < N; ++n)
+            for (int o = 0; o < O; ++o) {
+                double r = b[static_cast<size_t>(o)];
+                for (int i = 0; i < I; ++i) r += static_cast<double>(x[static_cast<size_t>(n) * I + i]) * W[static_cast<size_t>(o) * I + i];
+                ey = std::max(ey, std::fabs(r - y[static_cast<size_t>(n) * O + o]));
+            }
+        for (int n = 0; n < N; ++n)
+            for (int i = 0; i < I; ++i) {
+                double r = 0;
+                for (int o = 0; o < O; ++o) r += static_cast<double>(dy[static_cast<size_t>(n) * O + o]) * W[static_cast<size_t>(o) * I + i];
+                edx = std::max(edx, std::fabs(r - dx[static_cast<size_t>(n) * I + i]));
+            }
+        for (int o = 0; o < O; ++o) {
+            double rb = 0.25;
+            for (int n = 0; n < N; ++n) rb += dy[static_cast<size_t>(n) * O + o];
+            edb = std::max(edb, std::fabs(rb - db[static_cast<size_t>(o)]));
+            for (int i = 0; i < I; ++i) {
+                double r = 0.5;
+                for (int n = 0; n < N; ++n) r += static_cast<double>(dy[static_cast<size_t>(n) * O + o]) * x[static_cast<size_t>(n) * I + i];
+                edw = std::max(edw, std::fabs(r - dW[static_cast<size_t>(o) * I + i]));
+            }
+        }
+        // float sums of up to 513 terms of size <= 1
+        CHECK(ey < 1e-4 && edx < 1e-4 && edw < 1e-4 && edb < 1e-4);
+#ifdef _OPENMP
+        const int threads = omp_get_max_threads();
+        omp_set_num_threads(1);
+        std::vector<real> y1(y.size()), dx1(dx.size()), dW1(W.size(), real(0.5)), db1(b.size(), real(0.25));
+        ops::linear_forward(y1.data(), x.data(), W.data(), b.data(), N, I, O);
+        ops::linear_backward(dx1.data(), dW1.data(), db1.data(), dy.data(), x.data(), W.data(), N, I, O);
+        omp_set_num_threads(threads);
+        CHECK(y1 == y && dx1 == dx && dW1 == dW && db1 == db);
+#endif
+    }
+}
+
 // Minimize f(w) = sum (w - target)^2 with each optimizer.
 template <class MakeOpt>
 static double Minimize(MakeOpt make, int steps) {
@@ -114,6 +173,7 @@ int main() {
     TestTensor();
     TestRng();
     TestLinearKernel();
+    TestLinearBlocked();
     TestOptimizers();
     return test::finish("test_core");
 }

@@ -4,8 +4,13 @@
 #include <istream>
 #include <ostream>
 #include <stdexcept>
+#include <vector>
 
 #include "nn/serialize.h"
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #ifdef NN_USE_CUDA
 #include "cuda_kernels.h"
@@ -13,6 +18,30 @@
 #endif
 
 namespace nn {
+
+namespace {
+// The element-wise updates below are split over threads from this size on.
+const long long kParallelElems = 1 << 15;
+// Block size of the sum of squares: fixed blocks, added in order, give the
+// same norm whatever the number of threads.
+const int kNormBlock = 1 << 14;
+
+double sum_squares(const real* g, size_t n) {
+    const int blocks = static_cast<int>((n + kNormBlock - 1) / kNormBlock);
+    std::vector<double> part(static_cast<size_t>(blocks), 0.0);
+#pragma omp parallel for schedule(static) if (static_cast<long long>(n) >= kParallelElems)
+    for (int b = 0; b < blocks; ++b) {
+        const size_t lo = static_cast<size_t>(b) * kNormBlock;
+        const size_t hi = lo + kNormBlock < n ? lo + kNormBlock : n;
+        double s = 0.0;
+        for (size_t i = lo; i < hi; ++i) s += static_cast<double>(g[i]) * g[i];
+        part[static_cast<size_t>(b)] = s;
+    }
+    double sq = 0.0;
+    for (double s : part) sq += s;
+    return sq;
+}
+}  // namespace
 
 void Optimizer::zero_grad() {
     for (Parameter* p : params_) p->grad.zero();
@@ -29,7 +58,9 @@ void SGD::step() {
         real* d = delta_[k].data();
         real* w = p.value.data();
         const real* gr = p.grad.data();
-        for (size_t i = 0; i < p.value.size(); ++i) {
+        const int n = static_cast<int>(p.value.size());
+#pragma omp parallel for schedule(static) if (n >= kParallelElems)
+        for (int i = 0; i < n; ++i) {
             const real g = gr[i] + weight_decay_ * w[i];
             d[i] = -lr_ * g + momentum_ * d[i];
             w[i] += d[i];
@@ -72,13 +103,16 @@ void AdamW::step() {
         real* vp = v.data();
         real* w = p.value.data();
         const real* gr = p.grad.data();
-        for (size_t i = 0; i < p.value.size(); ++i) {
+        const int n = static_cast<int>(p.value.size());
+        const real b1 = beta1_, b2 = beta2_, lr = lr_, eps = eps_;
+#pragma omp parallel for schedule(static) if (n >= kParallelElems)
+        for (int i = 0; i < n; ++i) {
             const real g = gr[i];
-            mp[i] = beta1_ * mp[i] + (real(1) - beta1_) * g;
-            vp[i] = beta2_ * vp[i] + (real(1) - beta2_) * g * g;
+            mp[i] = b1 * mp[i] + (real(1) - b1) * g;
+            vp[i] = b2 * vp[i] + (real(1) - b2) * g * g;
             const real mhat = static_cast<real>(mp[i] / bc1);
             const real vhat = static_cast<real>(vp[i] / bc2);
-            w[i] -= lr_ * (mhat / (std::sqrt(vhat) + eps_) + wd * w[i]);
+            w[i] -= lr * (mhat / (std::sqrt(vhat) + eps) + wd * w[i]);
         }
     }
 }
@@ -92,8 +126,7 @@ real clip_grad_norm(const std::vector<Parameter*>& params, real max_norm) {
             continue;
         }
 #endif
-        const real* g = p->grad.data();
-        for (size_t i = 0; i < p->grad.size(); ++i) sq += static_cast<double>(g[i]) * g[i];
+        sq += sum_squares(p->grad.data(), p->grad.size());
     }
     const double norm = std::sqrt(sq);
     if (max_norm > 0 && norm > max_norm) {
@@ -106,7 +139,9 @@ real clip_grad_norm(const std::vector<Parameter*>& params, real max_norm) {
             }
 #endif
             real* g = p->grad.data();
-            for (size_t i = 0; i < p->grad.size(); ++i) g[i] *= scale;
+            const int n = static_cast<int>(p->grad.size());
+#pragma omp parallel for schedule(static) if (n >= kParallelElems)
+            for (int i = 0; i < n; ++i) g[i] *= scale;
         }
     }
     return static_cast<real>(norm);
