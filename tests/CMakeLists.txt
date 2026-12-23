@@ -91,16 +91,18 @@ set_tests_properties(lm_eval_charlm PROPERTIES DEPENDS charlm_sample_text
 
 # M6 phase 1: chat fine-tuning. Two synthetic tasks, a tiny GPT trained on
 # the answer tokens only must answer most unseen validation requests exactly.
-# Learning rate 0.002: at 0.003 some seeds (and some compilers' rounding)
-# stall at a validation loss near 0.2 and stay below 0.9 (66-100 % over six
-# seeds); at 0.002 all six seeds reach 93-100 % before and after M3.
+# Learning rate 0.002 and 3000 steps: at 0.003 some seeds (and some
+# compilers' rounding) stall at a validation loss near 0.2 and stay below 0.9
+# (66-100 % over six seeds). After 2000 steps at 0.002 the upper-case task is
+# not always learned yet (86-100 % over six seeds with GCC and with MSVC);
+# after 3000 steps all six seeds reach 95-100 % with both compilers.
 add_test(NAME chat_tasks_generate
   COMMAND chat_tasks --out ${CMAKE_CURRENT_BINARY_DIR}/ctasks --tasks upper,reverse
           --train 3000 --val 100 --test 100 --min-len 3 --max-len 5 --seed 1)
 add_test(NAME gpt_chat_sft
   COMMAND gpt_train --chat ${CMAKE_CURRENT_BINARY_DIR}/ctasks_train.jsonl
           --chat-val ${CMAKE_CURRENT_BINARY_DIR}/ctasks_val.jsonl
-          --block 24 --layers 2 --heads 2 --embd 64 --batch 32 --steps 2000
+          --block 24 --layers 2 --heads 2 --embd 64 --batch 32 --steps 3000
           --lr 0.002 --warmup 50 --eval-every 500 --eval-batches 2 --eval-answers 100
           --target-exact 0.9 --seed 1
           --save ${CMAKE_CURRENT_BINARY_DIR}/chat.ckpt

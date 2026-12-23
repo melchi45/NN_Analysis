@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,38 @@ using real = double;  // used by the gradient-check tests
 #else
 using real = float;
 #endif
+
+namespace detail {
+// Host memory for tensor values. Blocks of 256 KiB and more are kept after
+// they are freed and handed out again for the same size, so a training step,
+// which frees and allocates the same shapes every time, does not return pages
+// to the operating system and fault them in again. Elements are not
+// initialized here: Tensor fills them.
+void* pool_alloc(size_t bytes);
+void pool_free(void* p, size_t bytes) noexcept;
+
+template <class T>
+struct PoolAllocator {
+    using value_type = T;
+    PoolAllocator() noexcept = default;
+    template <class U>
+    PoolAllocator(const PoolAllocator<U>&) noexcept {}
+    T* allocate(size_t n) { return static_cast<T*>(pool_alloc(n * sizeof(T))); }
+    void deallocate(T* p, size_t n) noexcept { pool_free(p, n * sizeof(T)); }
+    template <class U>
+    void construct(U* p) noexcept {
+        ::new (static_cast<void*>(p)) U;  // default-initialized: no zeroing
+    }
+    template <class U, class... Args>
+    void construct(U* p, Args&&... args) {
+        ::new (static_cast<void*>(p)) U(static_cast<Args&&>(args)...);
+    }
+    template <class U>
+    bool operator==(const PoolAllocator<U>&) const noexcept { return true; }
+    template <class U>
+    bool operator!=(const PoolAllocator<U>&) const noexcept { return false; }
+};
+}  // namespace detail
 
 class Tensor {
 public:
@@ -108,7 +141,7 @@ private:
 
     std::vector<int> shape_;
     size_t numel_ = 0;
-    mutable std::vector<real> data_;  // host copy (empty while it was never needed)
+    mutable std::vector<real, detail::PoolAllocator<real>> data_;  // host copy (empty while it was never needed)
     mutable void* dev_ = nullptr;     // device copy (CUDA builds)
     mutable std::atomic<int> state_{kHost};
 };

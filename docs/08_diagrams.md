@@ -32,6 +32,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.26 | Chat fine-tuning and answering | flowchart | Which tokens are trained in a conversation, and how does an answer end? |
 | 8.27 | DPO preference tuning | flowchart | Where do the pairs come from, what is frozen, and how does one DPO step get its gradient? |
 | 8.28 | The cache-blocked matrix multiplication on the CPU | flowchart | How do the packing, the blocks and the micro-kernel fit into the caches, and why are the sums the same for any number of threads? |
+| 8.29 | Causal attention as blocked matrix products on the CPU | flowchart | How does attention use the blocked products, skip the masked triangle, and still give cached decoding the same bits? |
 
 ---
 
@@ -1384,6 +1385,37 @@ flowchart TD
 
 - **The two paths.** With fewer than 16 rows, packing would copy the whole weight matrix for a handful of products, so `few_rows` reads B where it is. It still adds the products of each element in the same order, so a decoded row has the same bits as the same row inside a training batch (the batched-prefill test checks this).
 - **Threads.** A tile of C belongs to one task, and the K slices are added in order. No sum is ever split between threads, so the result does not depend on `OMP_NUM_THREADS`.
+
+## 8.29 Flow: causal attention as blocked matrix products on the CPU
+
+```mermaid
+flowchart TD
+    IN["qkv: [B, T, 3C], one (batch, head) pair:<br/>Q, K, V of T × h_s, read through strides"] --> TASK["parallel tasks: (pair, block of 64 query rows t₀ … t₁−1)"]
+    subgraph FWD["forward, one task"]
+        direction TB
+        S["gemm: S = Q_block Kᵀ<br/>only keys 0 … t₁−1"] --> SM["per row t: softmax of S·(1/√h_s) over 0 … t<br/>entries t+1 … t₁−1 set to 0"]
+        SM --> DR{"dropout?"}
+        DR -- yes --> PM["P = weights × mask (scratch copy)"]
+        DR -- no --> PV
+        PM --> PV["gemm: O_block += P V"]
+    end
+    TASK --> S
+    PV --> OUT["out: [B, T, C] → proj"]
+    DEC["decoding: attend_cached(one row, KV cache)"] --> SAME["the same gemm calls with 1 row:<br/>same multiply-add chain per element,<br/>extra zero weights add exactly 0"]
+    SAME --> OUT
+    subgraph BWD["backward, one pair (or gemm split when pairs are few and large)"]
+        direction TB
+        DW["gemm: dW = dO Vᵀ (lower triangle)"] --> DS["per row: dS = att · (dW·mask − Σ att·dW·mask) / √h_s"]
+        DS --> DQ["gemm: dQ += dS K"]
+        DS --> DV["gemm: dV += Wᵀ dO, dK += dSᵀ Q<br/>(rows from the diagonal down)"]
+    end
+```
+
+**How to read it.** Attention is two matrix products around a softmax, so it uses the blocked `gemm` of chapter 2.8 (flow 8.28) instead of a dot product per score (chapter 2.8.1).
+
+- **Causal blocks.** A block of query rows ends at $t_1$, so it needs only the keys before $t_1$. Every product skips the zero upper triangle except inside the block, where the softmax writes the zeros.
+- **Same bits when decoding.** A cached decoding step runs the same `gemm` on one row. Each score and output element is the same chain of multiply-adds; the full pass only adds terms of weight exactly 0. The batched-prefill and KV-cache tests of `test_lm` check this.
+- **Tasks.** In the forward pass every (pair, row block) is independent. In the backward pass a pair writes $dK$ and $dV$ rows that every later query touches, so a pair is one task; when there are fewer pairs than threads and each is large, `gemm` splits each product over the threads instead. Results do not depend on the thread count either way.
 
 ---
 

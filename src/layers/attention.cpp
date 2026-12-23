@@ -5,7 +5,12 @@
 #include <stdexcept>
 #include <vector>
 
+#include "../gemm.h"
 #include "nn/layers/dropout.h"
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #ifdef NN_USE_CUDA
 #include "cuda_kernels.h"
@@ -13,6 +18,42 @@
 #endif
 
 namespace nn {
+
+namespace {
+
+constexpr int kRowBlock = 64;  // query rows per pair of matrix products
+
+int omp_threads() {
+#ifdef _OPENMP
+    return omp_get_max_threads();
+#else
+    return 1;
+#endif
+}
+
+// Per-thread scratch buffers, reused across calls.
+std::vector<real>& scratch(int i) {
+    thread_local std::vector<real> buf[2];
+    return buf[i];
+}
+
+// s = softmax(s * scale) over n entries; forward() and attend_cached() share it.
+void softmax_scaled(real* s, int n, real scale) {
+    real maxv = real(-1e30);
+    for (int i = 0; i < n; ++i) {
+        s[i] *= scale;
+        maxv = std::max(maxv, s[i]);
+    }
+    real sum = 0;
+    for (int i = 0; i < n; ++i) {
+        s[i] = std::exp(s[i] - maxv);
+        sum += s[i];
+    }
+    const real inv = real(1) / sum;
+    for (int i = 0; i < n; ++i) s[i] *= inv;
+}
+
+}  // namespace
 
 CausalSelfAttention::CausalSelfAttention(int n_embd, int n_head, Rng& rng, const std::string& name)
     : qkv(n_embd, 3 * n_embd, rng, true, name + ".qkv"),
@@ -90,44 +131,46 @@ Tensor CausalSelfAttention::forward(const Tensor& x) {
     }
     Tensor out({B, T, C});
     const real* Q = qkv_out_.data();
+    const long long ld = 3LL * C;
 
-    // Every (b, t, h) is independent in the forward pass.
-    const int work = B * T * NH;
-#pragma omp parallel for schedule(static) if (static_cast<long long>(work) * T * hs >= 32768)
-    for (int idx = 0; idx < work; ++idx) {
-        const int b = idx / (T * NH);
-        const int t = (idx / NH) % T;
-        const int h = idx % NH;
-        const real* q = Q + (static_cast<size_t>(b) * T + t) * 3 * C + h * hs;
-        const size_t arow = ((static_cast<size_t>(b) * NH + h) * T + t) * T;
-        real* att = att_.data() + arow;
-
-        // scores for t2 <= t, then softmax (positions > t stay 0: causal mask)
-        real maxv = real(-1e30);
-        for (int t2 = 0; t2 <= t; ++t2) {
-            const real* k = Q + (static_cast<size_t>(b) * T + t2) * 3 * C + C + h * hs;
-            real s = 0;
-            for (int i = 0; i < hs; ++i) s += q[i] * k[i];
-            s *= scale;
-            att[t2] = s;
-            maxv = std::max(maxv, s);
-        }
-        real sum = 0;
-        for (int t2 = 0; t2 <= t; ++t2) {
-            att[t2] = std::exp(att[t2] - maxv);
-            sum += att[t2];
-        }
-        const real inv = real(1) / sum;
-        for (int t2 = 0; t2 <= t; ++t2) att[t2] *= inv;
-
-        // weighted sum of the values (with dropout on the weights if active)
-        real* o = out.data() + (static_cast<size_t>(b) * T + t) * C + h * hs;
-        for (int i = 0; i < hs; ++i) o[i] = 0;
-        const real* m = drop_applied_ ? drop_mask_.data() + arow : nullptr;
-        for (int t2 = 0; t2 <= t; ++t2) {
-            const real* v = Q + (static_cast<size_t>(b) * T + t2) * 3 * C + 2 * C + h * hs;
-            const real a = m ? att[t2] * m[t2] : att[t2];
-            for (int i = 0; i < hs; ++i) o[i] += a * v[i];
+    // Per (b, h) pair, two matrix products in blocks of query rows:
+    //   scores = Q K^T (only the columns up to the block's last row: causal),
+    //   out = P V, with P the softmax weights (times the dropout mask).
+    // Each element is one gemm chain, the same one attend_cached() computes
+    // for a single row, so cached generation gives the same bits. Every
+    // (pair, row block) is independent: they are the parallel tasks.
+    const int pairs = B * NH, nblk = (T + kRowBlock - 1) / kRowBlock;
+#pragma omp parallel for schedule(dynamic) if (static_cast<long long>(pairs) * T * T * hs >= 32768)
+    for (int task = 0; task < pairs * nblk; ++task) {
+        const int bh = task / nblk, b = bh / NH, h = bh % NH;
+        const real* Qb = Q + static_cast<size_t>(b) * T * ld + h * hs;
+        const size_t abase = static_cast<size_t>(bh) * T * T;
+        real* A = att_.data() + abase;
+        const real* Mk = drop_applied_ ? drop_mask_.data() + abase : nullptr;
+        real* Ob = out.data() + static_cast<size_t>(b) * T * C + h * hs;
+        std::vector<real>& pbuf = scratch(0);
+        {
+            const int t0 = (task % nblk) * kRowBlock;
+            const int rows = std::min(kRowBlock, T - t0), t1 = t0 + rows;
+            gemm::gemm(rows, t1, hs, Qb + t0 * ld, ld, 1, Qb + C, 1, ld, A + static_cast<size_t>(t0) * T, T);
+            for (int t = t0; t < t1; ++t) {
+                real* row = A + static_cast<size_t>(t) * T;
+                softmax_scaled(row, t + 1, scale);
+                for (int t2 = t + 1; t2 < t1; ++t2) row[t2] = 0;  // causal mask
+            }
+            const real* P = A + static_cast<size_t>(t0) * T;
+            long long ldp = T;
+            if (Mk) {  // weights times the dropout mask, in a scratch copy
+                pbuf.resize(static_cast<size_t>(rows) * t1);
+                for (int r = 0; r < rows; ++r)
+                    for (int t2 = 0; t2 < t1; ++t2) {
+                        const size_t i = static_cast<size_t>(t0 + r) * T + t2;
+                        pbuf[static_cast<size_t>(r) * t1 + t2] = A[i] * Mk[i];
+                    }
+                P = pbuf.data();
+                ldp = t1;
+            }
+            gemm::gemm(rows, hs, t1, P, ldp, 1, Qb + 2 * C, ld, 1, Ob + static_cast<size_t>(t0) * C, C);
         }
     }
     return proj.forward(out);
@@ -136,32 +179,14 @@ Tensor CausalSelfAttention::forward(const Tensor& x) {
 void CausalSelfAttention::attend_cached(const real* q, const std::vector<real>& k_cache,
                                         const std::vector<real>& v_cache, int rows, int h,
                                         real* o) const {
-    // Same arithmetic, in the same order, as forward().
+    // The same gemm chains, in the same order, as forward() for one row.
     const int C = C_, hs = C / NH_;
     const real scale = real(1) / std::sqrt(static_cast<real>(hs));
-    std::vector<real> att(static_cast<size_t>(rows));
-    real maxv = real(-1e30);
-    for (int t2 = 0; t2 < rows; ++t2) {
-        const real* k = k_cache.data() + static_cast<size_t>(t2) * C + h * hs;
-        real s = 0;
-        for (int i = 0; i < hs; ++i) s += q[i] * k[i];
-        s *= scale;
-        att[static_cast<size_t>(t2)] = s;
-        maxv = std::max(maxv, s);
-    }
-    real sum = 0;
-    for (int t2 = 0; t2 < rows; ++t2) {
-        att[static_cast<size_t>(t2)] = std::exp(att[static_cast<size_t>(t2)] - maxv);
-        sum += att[static_cast<size_t>(t2)];
-    }
-    const real inv = real(1) / sum;
-    for (int t2 = 0; t2 < rows; ++t2) att[static_cast<size_t>(t2)] *= inv;
+    std::vector<real> att(static_cast<size_t>(rows), real(0));
+    gemm::gemm(1, rows, hs, q, hs, 1, k_cache.data() + h * hs, 1, C, att.data(), rows);
+    softmax_scaled(att.data(), rows, scale);
     for (int i = 0; i < hs; ++i) o[i] = 0;
-    for (int t2 = 0; t2 < rows; ++t2) {
-        const real* v = v_cache.data() + static_cast<size_t>(t2) * C + h * hs;
-        const real a = att[static_cast<size_t>(t2)];
-        for (int i = 0; i < hs; ++i) o[i] += a * v[i];
-    }
+    gemm::gemm(1, hs, rows, att.data(), rows, 1, v_cache.data() + h * hs, C, 1, o, hs);
 }
 
 Tensor CausalSelfAttention::forward_cached(const Tensor& x, std::vector<real>& k_cache,
@@ -256,49 +281,62 @@ Tensor CausalSelfAttention::backward(const Tensor& dy) {
 #endif
     Tensor dqkv({B, T, 3 * C});
     const real* Q = qkv_out_.data();
+    const long long ld = 3LL * C;
 
-    // A (b, h) pair only touches its own head's columns of dqkv for batch b,
-    // so parallelizing over (b, h) is race free.
-    const int work = B * NH;
-#pragma omp parallel for schedule(static) if (static_cast<long long>(work) * T * T * hs >= 32768)
-    for (int bh = 0; bh < work; ++bh) {
+    // Per (b, h) pair, with W = att (times the dropout mask):
+    //   dW = dO V^T, then the softmax backward dS = att * (dW*mask - rowdot) * scale,
+    //   dV += W^T dO,  dQ += dS K,  dK += dS^T Q.
+    // All four products skip the zero upper triangle. A pair writes only its
+    // own head's columns of dqkv for batch b, so pairs run in parallel. With
+    // fewer pairs than threads and large pairs, gemm splits each product
+    // instead; small pairs stay one task each (waking every thread for a
+    // small product costs more than it saves).
+    const int pairs = B * NH;
+    const bool outer = (pairs >= omp_threads() || static_cast<long long>(T) * T * hs < (1LL << 20)) &&
+                       static_cast<long long>(pairs) * T * T * hs >= 32768;
+#pragma omp parallel for schedule(dynamic) if (outer)
+    for (int bh = 0; bh < pairs; ++bh) {
         const int b = bh / NH, h = bh % NH;
-        std::vector<real> datt(static_cast<size_t>(T)), dpre(static_cast<size_t>(T));
-        for (int t = 0; t < T; ++t) {
-            const size_t arow = ((static_cast<size_t>(b) * NH + h) * T + t) * T;
-            const real* att = att_.data() + arow;
-            const real* m = drop_applied_ ? drop_mask_.data() + arow : nullptr;
-            const real* g = dout.data() + (static_cast<size_t>(b) * T + t) * C + h * hs;
-            const real* q = Q + (static_cast<size_t>(b) * T + t) * 3 * C + h * hs;
-            real* dq = dqkv.data() + (static_cast<size_t>(b) * T + t) * 3 * C + h * hs;
-
-            // out = sum_t2 (att[t2] * mask[t2]) v[t2]  ->  datt, dv
-            for (int t2 = 0; t2 <= t; ++t2) {
-                const real* v = Q + (static_cast<size_t>(b) * T + t2) * 3 * C + 2 * C + h * hs;
-                real* dv = dqkv.data() + (static_cast<size_t>(b) * T + t2) * 3 * C + 2 * C + h * hs;
-                const real w = m ? att[t2] * m[t2] : att[t2];
-                real s = 0;
-                for (int i = 0; i < hs; ++i) {
-                    s += g[i] * v[i];
-                    dv[i] += w * g[i];
-                }
-                datt[static_cast<size_t>(t2)] = m ? s * m[t2] : s;
+        const size_t abase = static_cast<size_t>(bh) * T * T;
+        const real* A = att_.data() + abase;
+        const real* Mk = drop_applied_ ? drop_mask_.data() + abase : nullptr;
+        const real* Qb = Q + static_cast<size_t>(b) * T * ld + h * hs;
+        const real* dOb = dout.data() + static_cast<size_t>(b) * T * C + h * hs;
+        real* dQb = dqkv.data() + static_cast<size_t>(b) * T * ld + h * hs;
+        std::vector<real>& ds = scratch(0);
+        std::vector<real>& wb = scratch(1);
+        ds.assign(static_cast<size_t>(T) * T, real(0));
+        const real* W = A;
+        if (Mk) {
+            wb.resize(static_cast<size_t>(T) * T);
+            for (size_t i = 0; i < static_cast<size_t>(T) * T; ++i) wb[i] = A[i] * Mk[i];
+            W = wb.data();
+        }
+        for (int t0 = 0; t0 < T; t0 += kRowBlock) {
+            const int rows = std::min(kRowBlock, T - t0), t1 = t0 + rows;
+            real* D = ds.data() + static_cast<size_t>(t0) * T;
+            gemm::gemm(rows, t1, hs, dOb + static_cast<size_t>(t0) * C, C, 1, Qb + 2 * C, 1, ld, D, T);
+            for (int t = t0; t < t1; ++t) {
+                real* d = ds.data() + static_cast<size_t>(t) * T;
+                const real* a = A + static_cast<size_t>(t) * T;
+                const real* m = Mk ? Mk + static_cast<size_t>(t) * T : nullptr;
+                if (m)
+                    for (int t2 = 0; t2 <= t; ++t2) d[t2] *= m[t2];
+                real dot = 0;
+                for (int t2 = 0; t2 <= t; ++t2) dot += a[t2] * d[t2];
+                for (int t2 = 0; t2 <= t; ++t2) d[t2] = a[t2] * (d[t2] - dot) * scale;
+                for (int t2 = t + 1; t2 < t1; ++t2) d[t2] = 0;
             }
-            // softmax backward: dpre = att * (datt - sum(att * datt))
-            real dot = 0;
-            for (int t2 = 0; t2 <= t; ++t2) dot += att[t2] * datt[static_cast<size_t>(t2)];
-            for (int t2 = 0; t2 <= t; ++t2)
-                dpre[static_cast<size_t>(t2)] = att[t2] * (datt[static_cast<size_t>(t2)] - dot);
-            // scores = q . k * scale  ->  dq, dk
-            for (int t2 = 0; t2 <= t; ++t2) {
-                const real* k = Q + (static_cast<size_t>(b) * T + t2) * 3 * C + C + h * hs;
-                real* dk = dqkv.data() + (static_cast<size_t>(b) * T + t2) * 3 * C + C + h * hs;
-                const real d = dpre[static_cast<size_t>(t2)] * scale;
-                for (int i = 0; i < hs; ++i) {
-                    dq[i] += d * k[i];
-                    dk[i] += d * q[i];
-                }
-            }
+            // dQ rows of this block: only columns t2 < t1 are nonzero.
+            gemm::gemm(rows, hs, t1, D, T, 1, Qb + C, ld, 1, dQb + t0 * ld, ld);
+        }
+        // dV and dK rows t2 in [s0, s1): W[t][t2] and dS[t][t2] vanish for t < t2.
+        for (int s0 = 0; s0 < T; s0 += kRowBlock) {
+            const int rows = std::min(kRowBlock, T - s0), kk = T - s0;
+            const size_t diag = static_cast<size_t>(s0) * T + s0;
+            gemm::gemm(rows, hs, kk, W + diag, 1, T, dOb + static_cast<size_t>(s0) * C, C, 1,
+                       dQb + 2 * C + s0 * ld, ld);
+            gemm::gemm(rows, hs, kk, ds.data() + diag, 1, T, Qb + s0 * ld, ld, 1, dQb + C + s0 * ld, ld);
         }
     }
     if (rope_) {

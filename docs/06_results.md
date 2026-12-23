@@ -154,7 +154,7 @@ At a validation loss around 1.9, the models learn frequent words (`the`, `large`
 | Next-token latency | 9.7 ms | 13.9 ms | 4.0 ms |
 
 ### Interpretation
-- **On a single thread g++ is about 1.8–3× faster than MSVC.** The likely cause is a difference in auto-vectorization: g++ `-O3` vectorizes the 8-accumulator dot product with SIMD, while MSVC `/O2` targets SSE2 by default. Since M3 the products use an AVX2 kernel with both compilers (`NN_AVX2`), and the remaining gap is in the other loops (chapter 6.28).
+- **On a single thread g++ is about 1.8–3× faster than MSVC.** The likely cause is a difference in auto-vectorization: g++ `-O3` vectorizes the 8-accumulator dot product with SIMD, while MSVC `/O2` targets SSE2 by default. Since M3 the products use an AVX2 kernel with both compilers (`NN_AVX2`), and the remaining gap was in the other loops (chapter 6.28); after the second part of M3 GCC trains about 1.1× faster than MSVC (chapter 6.29).
 - **Scaling to 20 threads gives only about 5×.** The matrices are small (a few hundred dimensions), so each thread gets little work. Memory bandwidth, OpenMP synchronization and the parts that were single-threaded (LayerNorm parameter gradients, AdamW, embeddings; parallel since M3) are the bottlenecks. Larger models scale better.
 - For reference, optimized BLAS libraries reach tens to over 100 GFLOP/s per core on modern CPUs. These numbers are from the simple loops of the first version. The cache-blocked kernel of chapter 2.8 reaches 83–98 GFLOP/s on one thread and up to 590 GFLOP/s on 20 (chapter 6.28); the GPU path is in chapters 6.11–6.14.
 - The stage-5 training throughput differs from the benchmark because the model sizes differ (C=64 vs. 128). The amount of computation is roughly $6 \times$ parameters $\times$ tokens.[^kaplan]
@@ -1170,7 +1170,7 @@ The threads do not change the bits: a 30-step `gpt_train` on `data/sample.txt` (
 2. **Most of the gain needs AVX2.** Without it, the same packed loops reach only 58–68 GFLOP/s with MSVC: the portable 4 × 8 kernel runs on SSE2 without fused multiply-adds. Blocking alone still doubles the backward pass (38 → 68 GFLOP/s) and trains 1.4× faster, because the old backward loops streamed the whole of x or W once per output row.
 3. **Training gains less than the products (3.0–4.4×).** A C384 step does about 90 GFLOP of products (6 × parameters × tokens). At 40–60 GFLOP/s that was about 2.1 of the 2.4 seconds of a step. At 400–600 GFLOP/s it is about 0.2 of 0.5 seconds, so attention, softmax, LayerNorm and GELU now take most of the step. This is Amdahl's law, as on the GPU (6.14).
 4. **Generation gains 2.3×.** Decoding multiplies one row per sequence. Before, one row was one task on one thread. Now the few-row path splits the outputs over all threads and still reads the weights in place.
-5. **GCC trains 1.5–1.6× faster than MSVC, with the same products.** The products use the same intrinsics with both compilers and run at about the same speed. The rest of the step (attention, softmax and LayerNorm loops) is plain C++, and GCC vectorizes it better. The single-thread gap of chapter 6.5 has moved from the products to those loops, which are the next CPU target.
+5. **GCC trains 1.5–1.6× faster than MSVC, with the same products.** The products use the same intrinsics with both compilers and run at about the same speed. The rest of the step (attention, softmax and LayerNorm loops) is plain C++, and GCC vectorizes it better. The single-thread gap of chapter 6.5 has moved from the products to those loops, which are the next CPU target (done in 6.29).
 6. **No BLAS backend.** On one thread the kernel is within about 15 % of the core's peak at base clock, so a BLAS library would add a dependency for little gain on these sizes. The CMake option stays a possible later addition (ROADMAP M3).
 
 Reproduce (in the repository root; `cuda-step3` is a worktree at `5c8cbee`):
@@ -1185,6 +1185,71 @@ build-cpu/bin/gpt_train --text data/tinyshakespeare.txt --block 128 --layers 4 -
 cmake -S . -B ~/nnb-gcc -DCMAKE_BUILD_TYPE=Release && cmake --build ~/nnb-gcc -j 12 --target nn_bench
 OMP_NUM_THREADS=12 ~/nnb-gcc/bin/nn_bench --large
 ```
+
+## 6.29 CPU performance (M3, second part): attention as products, reused buffers, vector GELU
+
+After 6.28 the products ran at 400–700 GFLOP/s, and the rest of a CPU training step took most of its time. The second part of M3 (chapter 2.8.1) computes attention with the blocked matrix multiplication, reuses the memory of large tensors instead of faulting it in again every step, and computes GELU's `tanh` eight values at a time with AVX2. Results still do not depend on the number of threads, and cached generation still gives the same bits as a full forward pass (`test_lm`).
+
+**Setup.** As in 6.28: Windows 11, Xeon w3-2535 (10 cores, 20 threads), MSVC 19.44 Release, CPU builds; GCC 15.2 in WSL 2 with 12 threads. "M3 part 1" is master after PR #30 (`65e9512`), measured again alongside this version. Each `nn_bench --large` number is the median of three runs, alternating between the builds; one-thread numbers are one run each. The `gpt_train` times are the training times it prints (evaluations included).
+
+**Where the time went.** `gpt_train` C384 L6 T256 B16, 10 steps and the final evaluation (16 forward batches), 20 threads, MSVC. Seconds summed over all calls, from temporary timers, one run each:
+
+| Part | M3 part 1 | This version |
+|---|---|---|
+| Linear layers, forward + backward | 13.8 + 5.1 | 6.8 + 3.2 |
+| Attention (without its linear layers) | 10.1 + 3.2 | 1.3 + 0.4 |
+| GELU | 5.3 + 1.1 | 1.0 + 0.2 |
+| LayerNorm | 2.9 + 0.8 | 0.4 + 0.3 |
+| Training throughput | 2,026 tokens/s | 6,084 tokens/s |
+
+**Speed, 20 threads (MSVC):**
+
+| Item | M3 part 1 | This version |
+|---|---|---|
+| Linear 1024×512×512, forward / backward | 343 / 446 GFLOP/s | 616 / 600 |
+| Linear 8192×768×768, forward / backward | 436 / 524 GFLOP/s | 695 / 643 |
+| Linear 8192×768×3072, forward / backward | 456 / 680 GFLOP/s | 595 / 688 |
+| GPT L4 C128 T64 B8 training | 18,393 tokens/s | **31,592** (1.7×) |
+| GPT L4 C384 T128 B16 training | 4,250 tokens/s | **9,151** (2.2×) |
+| Next-token latency (recompute, 64 tokens) | 2.7 ms | 1.6 ms |
+| Generation with the KV cache | 5,592 tokens/s | 6,255 |
+| Batched generation, 8 prompts | 13,065 tokens/s | 14,020 |
+| Batched prefill, 8 prompts | 54,480 tokens/s | 60,523 |
+| `gpt_train` C128 T128, 300 steps (command of 6.13) | 53 s | **18 s** (2.9×) |
+| `gpt_train` C384 T256 L6, 60 steps (command of 6.13) | 131 s | **54 s** (2.4×) |
+
+Both `gpt_train` runs print the same training and validation losses as before (2.3657 and 2.5242). The weights differ in the last bits: attention now adds its products with fused multiply-adds, and GELU's `tanh` rounds differently from the library's.
+
+**Compilers, 12 threads:**
+
+| Item | MSVC part 1 | GCC part 1 | MSVC now | GCC now |
+|---|---|---|---|---|
+| Linear 8192×768×3072, forward / backward | 402 / 568 GFLOP/s | 396 / 631 | 496 / 575 | 549 / 660 |
+| GPT L4 C128 T64 B8 training | 19,341 tokens/s | 30,091 | 33,659 | **36,683** |
+| GPT L4 C384 T128 B16 training | 4,594 tokens/s | 7,119 | 8,382 | **9,334** |
+| Generation with the KV cache | 5,835 tokens/s | 6,347 | 6,055 | 5,890 |
+| Batched generation, 8 prompts | 13,921 tokens/s | 15,651 | 16,266 | 16,323 |
+
+**One thread:**
+
+| Item | MSVC part 1 | GCC part 1 | MSVC now | GCC now |
+|---|---|---|---|---|
+| Linear 1024×512×512, forward / backward | 82.0 / 92.7 GFLOP/s | 99.6 / 101.0 | 96.1 / 99.5 | 100.1 / 100.9 |
+| GPT L4 C128 T64 B8 training | 6,082 tokens/s | 9,082 | 11,032 | 12,105 |
+| Next-token latency (recompute) | 4.2 ms | 3.0 ms | 2.4 ms | 2.1 ms |
+
+### Observations
+
+1. **Fresh memory was the largest cost.** Reusing freed blocks alone doubled the C384 training throughput. The linear layers show it best: their products did not change, yet their time halved (18.9 → 10.0 s in the profile), because each call allocated and zero-filled a new output and copied its input for the backward pass, and every page of a fresh block faults on first touch. The same effect raises the `nn_bench` linear numbers, which include allocating the output.
+2. **Attention got 7× faster** (13.3 → 1.7 s in the profile). Scores and weighted sums are now products that keep their operands in cache, instead of a dot product per score.
+3. **MSVC has caught up with GCC.** With 12 threads GCC trained 1.55× faster than MSVC after part 1 and 1.1× faster now. GCC gains less from this part (1.2–1.3×): its loops were already vectorized, and the Linux allocator probably keeps more freed memory mapped, so it paid less for fresh pages. The remaining gap is about the size of run-to-run variation.
+4. **Generation barely changes.** Decoding was already limited by the products of its few rows: KV-cache generation is within −7 % (GCC) to +12 % (MSVC, 20 threads) of part 1. Recomputing generation and single-prompt latency gain the most (1.5–1.7×), because they run attention over the whole context.
+5. **Small batches need care with threads.** With fewer (batch, head) pairs than threads, a first version let every small product wake all threads and made the next-token latency 13 ms instead of 2.7. The forward pass now uses (pair, block of 64 rows) as its tasks, and the backward pass keeps small pairs whole.
+6. **Memory.** The pool keeps up to 4 GiB of freed blocks for reuse. A training run reuses them every step; a program that keeps changing tensor sizes can hold up to that much more memory than it uses.
+
+The threads do not change the bits: the 30-step `gpt_train` of 6.28 prints the same weight checksum with 1, 7 and 20 threads (MSVC, `15bb8c468fc66179`) and with 1 and 12 threads (GCC, `cd6913c035564256`).
+
+Reproduce: the commands of 6.28 (`nn_bench --large`, `OMP_NUM_THREADS=12 nn_bench --large`, `OMP_NUM_THREADS=1 nn_bench` and the two `gpt_train` runs of 6.13), with a build of master at `65e9512` for comparison.
 
 ---
 

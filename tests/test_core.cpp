@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "nn/data/pattern_dataset.h"
+#include "nn/layers/activations.h"
 #include "nn/ops.h"
 #include "nn/optim.h"
 #include "nn/random.h"
@@ -169,11 +170,49 @@ static void TestOptimizers() {
     CHECK_NEAR(cosine_lr(100, 10, 100, 1.0f, 0.1f), 0.1, 1e-6); // end
 }
 
+// GELU (vectorized tanh with AVX2): close to the exact formula, and each
+// element's value does not depend on its position in the tensor.
+static void TestGelu() {
+    std::printf("[gelu]\n");
+    const int n = 2003;  // not a multiple of 8: a padded last block
+    Tensor x({1, n}), g({1, n});
+    for (int i = 0; i < n; ++i) {
+        x[static_cast<size_t>(i)] = static_cast<real>(-12.0 + 24.0 * i / (n - 1));
+        g[static_cast<size_t>(i)] = static_cast<real>(1.0 + 0.001 * i);
+    }
+    GELU a;
+    const Tensor y = a.forward(x);
+    const Tensor dx = a.backward(g);
+    double ey = 0, ed = 0;
+    for (int i = 0; i < n; ++i) {
+        const double v = x[static_cast<size_t>(i)];
+        const double u = 0.7978845608028654 * (v + 0.044715 * v * v * v);
+        const double t = std::tanh(u);
+        const double ry = 0.5 * v * (1 + t);
+        const double rd = g[static_cast<size_t>(i)] *
+                          (0.5 * (1 + t) + 0.5 * v * (1 - t * t) * 0.7978845608028654 * (1 + 3 * 0.044715 * v * v));
+        ey = std::max(ey, std::fabs(y[static_cast<size_t>(i)] - ry) / std::max(1.0, std::fabs(ry)));
+        ed = std::max(ed, std::fabs(dx[static_cast<size_t>(i)] - rd) / std::max(1.0, std::fabs(rd)));
+    }
+    std::printf("  max error: forward %.2e, backward %.2e\n", ey, ed);
+    CHECK(ey < 2e-6);
+    CHECK(ed < 1e-5);  // 1 - t*t loses digits in float as t nears 1
+    // The same values one position later give the same bits.
+    Tensor x2({1, n + 1});
+    for (int i = 0; i < n; ++i) x2[static_cast<size_t>(i + 1)] = x[static_cast<size_t>(i)];
+    GELU b;
+    const Tensor y2 = b.forward(x2);
+    bool same = true;
+    for (int i = 0; i < n; ++i) same = same && y2[static_cast<size_t>(i + 1)] == y[static_cast<size_t>(i)];
+    CHECK(same);
+}
+
 int main() {
     TestTensor();
     TestRng();
     TestLinearKernel();
     TestLinearBlocked();
     TestOptimizers();
+    TestGelu();
     return test::finish("test_core");
 }
