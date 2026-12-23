@@ -45,9 +45,8 @@ Tensor Linear::forward(const Tensor& x) {
 
 Tensor Linear::backward(const Tensor& dy) {
 #ifdef NN_USE_CUDA
-    if (dev::device_only(x_) || dev::prefer(dy, static_cast<long long>(x_.rows()) * in_ * out_))
-        if (dev::enabled())
-            return dev::linear_backward(dy, x_, weight.value, weight.grad, has_bias_ ? &bias.grad : nullptr);
+    if (dev::prefer(dy, static_cast<long long>(x_.rows()) * in_ * out_) || (dev::device_only(x_) && dev::enabled()))
+        return dev::linear_backward(dy, x_, weight.value, weight.grad, has_bias_ ? &bias.grad : nullptr);
 #endif
     Tensor dx(x_.shape());
     ops::linear_backward(dx.data(), weight.grad.data(), has_bias_ ? bias.grad.data() : nullptr,

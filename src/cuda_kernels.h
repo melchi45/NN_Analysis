@@ -1,4 +1,4 @@
-// CUDA kernels of the device-resident path (step 2), in src/cuda_kernels.cu.
+// CUDA kernels of the device-resident path (steps 2 and 3), in src/cuda_kernels.cu.
 // Internal; compiled only with NN_USE_CUDA. All pointers are device pointers
 // and all functions throw std::runtime_error when a launch fails.
 //
@@ -35,6 +35,44 @@ void layernorm_param_grad(real* dgamma, real* dbeta, const real* dy, const real*
 // AdamW update of one parameter tensor (src/optim.cpp).
 void adamw(real* p, const real* g, real* m, real* v, size_t n, real lr, real beta1, real beta2,
            double bc1, double bc2, real eps, real wd);
+
+// --- Step 3 -----------------------------------------------------------------
+//
+// Dropout masks on the GPU. The CPU draws every mask element from the
+// training Rng; the GPU path draws one 64-bit seed from it instead and keeps
+// element i when hash(seed, i) / 2^53 < 1 - p (splitmix64). Same distribution,
+// different masks than the CPU, and still reproducible and resumable, because
+// the seed comes from the saved Rng. The mask is never stored: backward
+// recomputes it from the seed.
+
+// y = x * mask (Dropout forward; with dy / dx, Dropout backward).
+void dropout_apply(real* y, const real* x, size_t n, unsigned long long seed, real p);
+
+// Embedding (src/layers/embedding.cpp): y[k, :] = W[ids[k], :], and
+// dW[ids[k], :] += dy[k, :] with the rows added in order k = 0, 1, ...
+void embedding_forward(real* y, const real* W, const int* ids, int n, int d);
+void embedding_backward(real* dW, const real* dy, const int* ids, int n, int d);
+
+// SoftmaxCrossEntropy (src/loss.cpp): probs = softmax of each row,
+// row_loss[n] = -log(probs[n, target[n]] + 1e-12); backward
+// g = (probs - onehot(target)) / N.
+// A target of -1 (kIgnore) gives a zero probability row, loss 0 and gradient 0;
+// the gradient of the other rows is divided by `counted`.
+void softmax_ce_forward(real* probs, double* row_loss, const real* logits, const int* targets, int N, int V);
+void softmax_ce_backward(real* g, const real* probs, const int* targets, int N, int V, int counted);
+
+// Causal self-attention (src/layers/attention.cpp) on qkv = [B, T, 3C].
+// rope(): rotate (inverse: rotate back) q and k of position t in place.
+void rope(real* qkv, int B, int T, int C, int NH, real theta, bool inverse);
+// att = softmax(q k^T * scale + causal mask) as [B, NH, T, T] (zeros above
+// the diagonal), out[B, T, C] = (att * dropout mask) v. p = 0: no dropout.
+void attention_forward(real* out, real* att, const real* qkv, int B, int T, int C, int NH, real scale,
+                       unsigned long long seed, real p);
+// dqkv[B, T, 3C] from dout[B, T, C]; dpre is a [B, NH, T, T] work buffer.
+void attention_backward(real* dqkv, real* dpre, const real* dout, const real* att, const real* qkv, int B,
+                        int T, int C, int NH, real scale, unsigned long long seed, real p);
+// Largest T the attention kernels accept (their rows live in shared memory).
+int attention_max_T();
 
 }  // namespace cudak
 }  // namespace nn

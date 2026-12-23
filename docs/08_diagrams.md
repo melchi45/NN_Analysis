@@ -1054,7 +1054,9 @@ flowchart TB
         GELU["GELU"]
         LN["LayerNorm"]
         OPT["AdamW::step<br/>clip_grad_norm"]
-        CPUONLY["CPU only (step 3):<br/>attention core, softmax CE,<br/>Embedding, Dropout, SGD"]
+        ATT["CausalSelfAttention core (step 3)<br/>RoPE, scores, softmax, att v"]
+        S3["Embedding, Dropout,<br/>SoftmaxCrossEntropy (step 3)"]
+        CPUONLY["CPU only:<br/>KV-cache generation, SGD,<br/>MSELoss, classic network"]
     end
 
     subgraph TENSOR["nn::Tensor (include/nn/tensor.h, src/tensor.cpp)"]
@@ -1066,8 +1068,8 @@ flowchart TB
     end
 
     subgraph DEV["Device layer (internal, built only with NN_USE_CUDA)"]
-        DOPS["dev:: (src/device_ops.cpp)<br/>prefer(), linear_forward / backward"]
-        KER["cudak:: (src/cuda_kernels.cu, nvcc)<br/>fill, add, scale, sum_squares, bias_add,<br/>col_sum_add, gelu, layernorm, adamw"]
+        DOPS["dev:: (src/device_ops.cpp)<br/>prefer(), linear_forward / backward,<br/>embedding, softmax_ce (uploads ids / targets)"]
+        KER["cudak:: (src/cuda_kernels.cu, nvcc)<br/>fill, add, scale, sum_squares, bias_add,<br/>col_sum_add, gelu, layernorm, adamw,<br/>dropout, embedding, softmax_ce, rope, attention"]
         CDET["ops::cuda_detail (src/ops_cuda.cpp)<br/>Context + cuBLAS handle, gemm_device,<br/>Pool allocator, copy_to_device / to_host"]
         STEP1["step 1 path: ops::linear_forward /<br/>linear_backward on host pointers"]
     end
@@ -1084,6 +1086,9 @@ flowchart TB
     GELU --> KER
     LN --> KER
     OPT --> KER
+    ATT --> KER
+    S3 --> DOPS
+    S3 --> KER
     DOPS --> CDET
     DOPS --> KER
     CPUONLY -- "data(): download if needed" --> TENSOR
@@ -1104,7 +1109,8 @@ flowchart TB
 - **`dev::` decides and calls cuBLAS.** `src/device_ops.cpp` holds the placement rule `dev::prefer()` and the tensor-level linear layer. The plain `Linear` and the weight-tied output head of `MiniGPT` both call it, so both run their three matrix products (`y`, `dW`, `dx`) through `cuda_detail::gemm_device` without host copies.
 - **`cudak::` kernels.** `src/cuda_kernels.cu` is the only file compiled by nvcc. Each kernel implements the same formula as the CPU loop it replaces, in the same precision (`real` is float in `nn` and double in `nn_f64`). Kernels are launched on the default stream, so they run in call order without explicit synchronization.
 - **`ops::cuda_detail`** (`src/ops_cuda.cpp`) owns the global resources: the cuBLAS handle in `Context`, the caching allocator `Pool`, and the copy functions. These are plain C++ against the CUDA runtime API. Step 1's host-pointer path (`ops::linear_forward` / `linear_backward`) is still there for callers that pass raw pointers, for example the kernel comparisons in `test_cuda`.
-- **The CPU-only box is step 3.** Attention scores and softmax, softmax cross-entropy, embeddings, dropout and SGD still run their CPU loops. Reading their inputs with `data()` downloads them from the GPU when needed, so the results stay correct. The cost of those copies is what step 3 removes.
+- **Step 3 moved the rest of a training step to the GPU.** The attention core (RoPE, scores, causal softmax, attention dropout, weighted sum and their backward pass), the embedding lookup and its accumulating backward pass, dropout and the softmax cross-entropy now have kernels too. `dev::` uploads the token ids and targets (plain `int` arrays, not tensors) and downloads the per-row losses; nothing else crosses the bus during a step.
+- **The CPU-only box** is what is left: generation with the KV cache (its caches are host vectors), `SGD`, `MSELoss` and the classic network. Reading their inputs with `data()` downloads them from the GPU when needed, so the results stay correct.
 
 ---
 
@@ -1116,7 +1122,7 @@ flowchart TB
     EN -- no --> CPU["CPU loop on data()<br/>(OpenMP above 65536 elements)"]
     EN -- yes --> DO{"input already only on the GPU?<br/>dev::device_only(x)"}
     DO -- yes --> GPU["GPU: cuBLAS / cudak kernel<br/>result = Tensor::device(shape)"]
-    DO -- no --> WK{"work >= NN_CUDA_MIN_WORK (2^22)?<br/>Linear: N*I*O<br/>GELU, LayerNorm: 64 * elements"}
+    DO -- no --> WK{"work >= NN_CUDA_MIN_WORK (2^22)?<br/>Linear: N*I*O, attention: B*NH*T*T*hs<br/>GELU, LayerNorm, Dropout, Embedding,<br/>softmax CE: 64 * elements"}
     WK -- yes --> UP["device_read() uploads the input<br/>(it then has state Both)"] --> GPU
     WK -- no --> CPU
     GPU --> OUT(["output tensor has state Device:<br/>the next layer finds it on the GPU"])
@@ -1141,7 +1147,8 @@ stateDiagram-v2
 
 - **"Follow the data".** An operation moves to the GPU if its input is already there, whatever its size. This keeps a chain of GPU operations on the GPU: `ln2 → fc → GELU → fc_proj` runs entirely in GPU memory once `ln2`'s input has been uploaded. Without this rule, a small GELU between two large matrix products would download its input and upload its output again.
 - **The size threshold starts a chain.** When the input is on the host, the operation only moves to the GPU if it is large enough to pay for the upload. The threshold is the one from step 1, `NN_CUDA_MIN_WORK = 2^22` multiply-adds. Element-wise and per-row operations count 64 units per element, so they qualify from 65,536 elements, the same size from which the CPU loops start OpenMP. With `NN_CUDA_MIN_WORK=0` every supported operation runs on the GPU. `test_cuda` uses that setting.
-- **Backward follows its forward pass.** `LayerNorm::backward` uses the GPU exactly when its forward pass did, because `xhat` and `rstd` then exist only on the GPU. `Linear::backward` and `GELU::backward` also go to the GPU when their cached input lives only there.
+- **Backward follows its forward pass.** `LayerNorm::backward`, `CausalSelfAttention::backward`, `Dropout::backward` and `SoftmaxCrossEntropy::backward` use the GPU exactly when their forward pass did, because what they cached (`xhat`, the attention weights, the dropout seed, the probabilities) then exists only on the GPU. `Linear::backward`, `GELU::backward` and `Embedding::backward` also go to the GPU when their cached input or gradient lives only there.
+- **Cheap checks first.** `dev::enabled()` initializes CUDA on its first call (about 130 ms). Every placement test therefore checks `device_only()` and the work size first and asks `enabled()` last, so a small model that never qualifies (the iris MLP) never pays for the initialization.
 - **Lazy, one-directional copies.** Nothing is copied when a value changes. A copy happens only when the other side asks for the value and its copy is stale. A **const** read (`data() const`, `operator[] const`) downloads and leaves both copies valid (`Both`). A **non-const** access returns a writable host pointer, so the device copy must be considered stale (`Host`). That is why CPU code that only reads should use a const reference: it keeps the device copy usable for the next GPU operation.
 - **Thread safety.** CPU loops access tensors from several OpenMP threads. The state is an atomic, and the slow path (`sync_host`, `make_host_only`) takes a mutex and re-checks the state, so only the first thread copies and the others then see `Both`.
 - **Memory is reused, not freed.** When a tensor that has a device block is destroyed, the block goes back to `cuda_detail::Pool` and is kept, keyed by its size rounded up to 256 bytes. A training step allocates the same activation sizes every time, so from the second step on almost every `device_alloc` is served from the pool without calling `cudaMalloc`. If `cudaMalloc` fails, the cached blocks are released and the allocation is retried once.
@@ -1154,68 +1161,60 @@ stateDiagram-v2
 sequenceDiagram
     autonumber
     participant App as gpt_train
-    participant M as MiniGPT (CPU parts)
-    participant L as GPU layers<br/>(ln, Linear, GELU)
-    participant A as attention core (CPU)
-    participant T as Tensor copies
+    participant M as MiniGPT
+    participant D as dev:: (ids, targets, loss)
+    participant L as GPU layers<br/>(ln, Linear, GELU, Dropout)
+    participant A as attention core
     participant G as GPU (cuBLAS + cudak)
     participant O as AdamW / clip_grad_norm
 
     App->>O: zero_grad()
-    O->>G: cudak::fill(grad, 0) for gradients on the GPU
+    O->>G: cudak::fill(grad, 0) for every gradient
     App->>M: forward(ids, B, T)
-    M->>M: wte (+ wpe) embedding on the CPU (state Host)
+    M->>D: wte (+ wpe) embedding_forward
+    D->>G: upload B*T ids, gather rows of the table
+    M->>L: drop_emb (seed from the training Rng)
     loop each block h0 .. h(L-1)
-        M->>L: ln1.forward(x)
-        L->>T: x.device_read() (upload if x is on the host)
-        L->>G: layernorm_forward, then qkv: gemm_device + bias_add
+        M->>L: ln1.forward(x), qkv: gemm_device + bias_add
         L-->>A: qkv_out_ (state Device)
-        A->>T: qkv_out_.data() downloads [B,T,3C]
-        A->>A: RoPE, scores, causal softmax, att v (OpenMP)
-        A->>L: proj.forward(out): upload, gemm_device
-        L-->>M: h (Device)
-        M->>M: dropout (if p > 0, downloads) and residual add_
-        M->>L: ln2, fc, GELU, fc_proj
-        L->>G: 4 kernels / GEMMs, no host copy in between
-        L-->>M: m (Device), residual add_ on the GPU
+        A->>G: rope, attention_forward (one block per query row)
+        A->>L: proj.forward(out), drop_attn, residual add_
+        M->>L: ln2, fc, GELU, fc_proj, drop_mlp, residual add_
     end
     M->>L: ln_f, head (lm_head or tied wte)
-    L->>G: layernorm_forward, gemm_device
     M-->>App: logits (Device)
-    App->>M: SoftmaxCrossEntropy on logits.data() (download [B,T,V])
-    App->>M: backward(dlogits)
+    App->>D: SoftmaxCrossEntropy::forward
+    D->>G: upload targets, softmax_ce_forward
+    G-->>D: N per-row losses (doubles), summed on the host
+    App->>M: backward(ce.backward()) (dlogits on the GPU)
     M->>L: head, ln_f backward: dW += on the GPU
     loop each block h(L-1) .. h0
-        M->>L: fc_proj, GELU, fc, ln2 backward (GPU chain)
-        L->>G: gemm_device (dW, dx), col_sum_add, layernorm param grads
-        M->>L: proj.backward
+        M->>L: drop_mlp, fc_proj, GELU, fc, ln2 backward
+        M->>L: drop_attn, proj.backward
         L-->>A: dout (Device)
-        A->>T: dout.data(), qkv_out_ (download)
-        A->>A: softmax / scores backward (OpenMP), dqkv on the host
-        A->>L: qkv.backward(dqkv): upload, gemm_device
-        M->>L: ln1.backward (GPU), residual add_ on the GPU
+        A->>G: attention_backward (dq per query row, dk / dv per key row), rope inverse
+        A->>L: qkv.backward(dqkv), ln1.backward, residual add_
     end
-    M->>T: wte.backward writes wte.grad.data() (download, Host)
+    M->>D: drop_emb backward, wte / wpe embedding_backward
+    D->>G: upload ids, add rows into wte.grad in order
     App->>O: clip_grad_norm(params, 1.0)
-    O->>G: cudak::sum_squares per GPU gradient (one double to the host each)
+    O->>G: cudak::sum_squares per gradient (one double to the host each)
     O->>G: cudak::scale if the norm is too large
     App->>O: step()
-    O->>G: cudak::adamw(value, grad, m, v) for GPU-resident parameters
-    O->>O: CPU loop for host-only parameters (embeddings)
+    O->>G: cudak::adamw(value, grad, m, v) for every parameter
 ```
 
-**How to read it.** This is the step of 8.10 with the CPU/GPU boundary drawn in. `G` is the GPU, and every arrow into `T` is a point where a tensor may be copied between host and device memory. The numbers give the order; the `loop` frames repeat for every block.
+**How to read it.** This is the step of 8.10 with the CPU/GPU boundary drawn in. `G` is the GPU, and every arrow between `D` and `G` is a copy between host and device memory. The numbers give the order; the `loop` frames repeat for every block.
 
-- **What stays on the GPU between steps.** The weights and biases of every `Linear` and `LayerNorm`, their gradients, and the AdamW moments `m` and `v`. After the first step they are uploaded once. From then on `zero_grad`, the accumulating backward products, gradient clipping and `AdamW::step` all work on device memory, and the parameters are never copied back unless a program reads them (evaluation on the CPU, saving a checkpoint).
-- **What still crosses the bus every step (step 3 will remove it).**
-  - The `qkv` activations go down to the CPU attention core, and the attention output comes back up.
-  - The same happens with the gradients in the backward pass.
-  - The logits are downloaded for the softmax cross-entropy, and the embedding gradient is written on the host.
-  - With `--dropout p > 0`, the dropout layers download their inputs too.
-  - These are activations of size `B·T·C` or `B·T·3C` per block. The weight-size copies of step 1 (`O·I` per product) are gone.
-- **The MLP half of a block is a pure GPU chain:** `ln2 → fc → GELU → fc_proj` and its backward run back to back on the GPU, and the residual `add_` follows its operands to the GPU.
-- **Gradient clipping needs one value per parameter on the host.** The global norm is a sum over all parameters. Each GPU gradient contributes one `double` computed by `cudak::sum_squares` with a fixed number of blocks, so the norm is reproducible from run to run.
-- **Order and synchronization.** All kernels and cuBLAS calls go to the default CUDA stream, so they execute in call order. A host copy (`cudaMemcpy`) waits for the GPU work before it, and so is the only synchronization point. This is why the CPU parts always see finished values without any explicit `cudaDeviceSynchronize`.
+- **Everything stays on the GPU between steps.** Every parameter (the embedding tables included), every gradient and the AdamW moments `m` and `v` are uploaded once, in the first step. From then on they are never copied back unless a program reads them (evaluation, saving a checkpoint).
+- **What crosses the bus in a step.**
+  - Up: the `B·T` token ids (once for `wte`, once for `wpe` without RoPE, again for the backward pass) and the `B·T` targets (forward and backward), all `int` arrays.
+  - Down: `B·T` per-row losses as `double`, and one `double` per parameter tensor for the gradient norm.
+  - No tensor: `test_cuda` checks with `ops::cuda_tensor_downloads()` and `cuda_tensor_uploads()` that steps 2 to 5 of a training run copy no tensor at all.
+- **Attention runs as two kinds of blocks.** The forward kernel and the first backward kernel use one block per query row `(b, h, t)`: the row of scores and weights sits in shared memory, and `dq` is summed over the keys `t2 ≤ t`. The second backward kernel uses one block per key row `(b, h, t2)` and sums `dk` and `dv` over the queries `t ≥ t2` in increasing order. Each output element is written by exactly one thread, so no atomics are needed and the result is the same on every run.
+- **Dropout needs no mask in memory.** A dropout layer draws one 64-bit seed from the training generator and the kernel keeps element *i* when a hash of (seed, *i*) is below 1 − p. The backward pass recomputes the same mask from the seed. Attention dropout does the same for the `[B, NH, T, T]` weights inside the attention kernels.
+- **Gradient clipping needs one value per parameter on the host.** The global norm is a sum over all parameters. Each gradient contributes one `double` computed by `cudak::sum_squares` with a fixed number of blocks, so the norm is reproducible from run to run.
+- **Order and synchronization.** All kernels and cuBLAS calls go to the default CUDA stream, so they execute in call order. A host copy (`cudaMemcpy`) waits for the GPU work before it. Downloading the losses is therefore the one point per step where the CPU waits for the GPU.
 
 ---
 
@@ -1235,7 +1234,7 @@ flowchart TB
     G0 --- G1 --- G2 --- G3 --- G4 --- G5 --- G6
 ```
 
-**Download on demand (snapshot while the attention core reads the GPU output of `qkv`):**
+**Download on demand (snapshot while generation without the KV cache reads the last row of the logits):**
 
 ```mermaid
 flowchart TB
@@ -1243,11 +1242,10 @@ flowchart TB
     D1["#1 nn::ops::cuda_detail::copy_to_host(dst, src, bytes)<br/>src/ops_cuda.cpp"]
     D2["#2 nn::Tensor::make_host_only()<br/>src/tensor.cpp - under the sync mutex, state Device to Host"]
     D3["#3 nn::Tensor::data()  (inline host_writable)<br/>include/nn/tensor.h"]
-    D4["#4 nn::CausalSelfAttention::forward(x)<br/>src/layers/attention.cpp - qkv_out_.data() for RoPE and the scores"]
-    D5["#5 nn::TransformerBlock::forward(x)"]
-    D6["#6 nn::MiniGPT::forward(ids, B, T)"]
-    D7["#7 main()"]
-    D0 --- D1 --- D2 --- D3 --- D4 --- D5 --- D6 --- D7
+    D4["#4 nn::MiniGPT::next_token_logits(context)<br/>src/models/minigpt.cpp - logits.data() for the row of the last position"]
+    D5["#5 nn::generate(model, prompt, ...)<br/>src/models/language_model.cpp - --no-kv-cache"]
+    D6["#6 main()<br/>apps/lm_generate.cpp"]
+    D0 --- D1 --- D2 --- D3 --- D4 --- D5 --- D6
 ```
 
 **Kernel launch (snapshot while `AdamW::step` updates a weight matrix):**
@@ -1264,7 +1262,7 @@ flowchart TB
 **How to read it.** As in 8.13, frame `#0` is the innermost function, the one a debugger would stop in. The frames are what a debugger shows on the CPU thread. The GPU itself has no call stack: a kernel launch (`<<<...>>>`) or a cuBLAS call only queues the work and returns.
 
 - **Compared with 8.13, the GPU path is one frame deeper** (`dev::linear_forward` between the layer and the GEMM) and ends in cuBLAS instead of the OpenMP loop in `ops::linear_forward`. The layer code decides the placement. Everything below it only executes.
-- **A download appears inside ordinary CPU code.** The second stack has no CUDA call in the layer code itself: `CausalSelfAttention::forward` just calls `qkv_out_.data()` as before. The inline check in `Tensor::data()` finds the state `Device` and takes the slow path. This is how all CPU code of the project works unchanged with GPU-resident tensors. It is also why a profiler shows these copies under the CPU layers, and why step 3 targets exactly those layers.
+- **A download appears inside ordinary CPU code.** The second stack has no CUDA call in the model code itself: `next_token_logits` just calls `logits.data()` as before. The inline check in `Tensor::data()` finds the state `Device` and takes the slow path. This is how all CPU code of the project works unchanged with GPU-resident tensors, and why a profiler shows these copies under the CPU code that reads them. Before step 3 the same stack appeared inside `CausalSelfAttention::forward` on every block of every training step; now it only appears where a program really needs host values.
 - **Where errors surface.** A kernel launch is checked right away by `check_launch` (`cudaGetLastError`). An error inside a running kernel is reported by the next synchronizing call, usually the next `cudaMemcpy` in frames like `#0` of the second stack. In both cases the function throws `std::runtime_error` with the CUDA error text. Unlike step 1, step 2 has no silent fallback to the CPU, because a GPU-resident tensor may have no valid host copy to fall back to.
 
 ---

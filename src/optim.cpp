@@ -26,11 +26,13 @@ SGD::SGD(std::vector<Parameter*> params, real lr, real momentum, real weight_dec
 void SGD::step() {
     for (size_t k = 0; k < params_.size(); ++k) {
         Parameter& p = *params_[k];
-        Tensor& d = delta_[k];
+        real* d = delta_[k].data();
+        real* w = p.value.data();
+        const real* gr = p.grad.data();
         for (size_t i = 0; i < p.value.size(); ++i) {
-            const real g = p.grad[i] + weight_decay_ * p.value[i];
+            const real g = gr[i] + weight_decay_ * w[i];
             d[i] = -lr_ * g + momentum_ * d[i];
-            p.value[i] += d[i];
+            w[i] += d[i];
         }
     }
 }
@@ -60,19 +62,23 @@ void AdamW::step() {
 #ifdef NN_USE_CUDA
         // Parameters whose gradient or value lives on the GPU are updated there,
         // so that they stay resident between steps.
-        if (dev::enabled() && (dev::device_only(p.grad) || dev::device_only(p.value))) {
+        if ((dev::device_only(p.grad) || dev::device_only(p.value)) && dev::enabled()) {
             cudak::adamw(p.value.device_write(), p.grad.device_read(), m.device_write(), v.device_write(),
                          p.value.size(), lr_, beta1_, beta2_, bc1, bc2, eps_, wd);
             continue;
         }
 #endif
+        real* mp = m.data();
+        real* vp = v.data();
+        real* w = p.value.data();
+        const real* gr = p.grad.data();
         for (size_t i = 0; i < p.value.size(); ++i) {
-            const real g = p.grad[i];
-            m[i] = beta1_ * m[i] + (real(1) - beta1_) * g;
-            v[i] = beta2_ * v[i] + (real(1) - beta2_) * g * g;
-            const real mhat = static_cast<real>(m[i] / bc1);
-            const real vhat = static_cast<real>(v[i] / bc2);
-            p.value[i] -= lr_ * (mhat / (std::sqrt(vhat) + eps_) + wd * p.value[i]);
+            const real g = gr[i];
+            mp[i] = beta1_ * mp[i] + (real(1) - beta1_) * g;
+            vp[i] = beta2_ * vp[i] + (real(1) - beta2_) * g * g;
+            const real mhat = static_cast<real>(mp[i] / bc1);
+            const real vhat = static_cast<real>(vp[i] / bc2);
+            w[i] -= lr_ * (mhat / (std::sqrt(vhat) + eps_) + wd * w[i]);
         }
     }
 }
@@ -81,24 +87,26 @@ real clip_grad_norm(const std::vector<Parameter*>& params, real max_norm) {
     double sq = 0.0;
     for (const Parameter* p : params) {
 #ifdef NN_USE_CUDA
-        if (dev::enabled() && dev::device_only(p->grad)) {
+        if (dev::device_only(p->grad) && dev::enabled()) {
             sq += cudak::sum_squares(p->grad.device_read(), p->grad.size());
             continue;
         }
 #endif
-        for (size_t i = 0; i < p->grad.size(); ++i) sq += static_cast<double>(p->grad[i]) * p->grad[i];
+        const real* g = p->grad.data();
+        for (size_t i = 0; i < p->grad.size(); ++i) sq += static_cast<double>(g[i]) * g[i];
     }
     const double norm = std::sqrt(sq);
     if (max_norm > 0 && norm > max_norm) {
         const real scale = static_cast<real>(max_norm / (norm + 1e-6));
         for (Parameter* p : params) {
 #ifdef NN_USE_CUDA
-            if (dev::enabled() && dev::device_only(p->grad)) {
+            if (dev::device_only(p->grad) && dev::enabled()) {
                 cudak::scale(p->grad.device_write(), scale, p->grad.size());
                 continue;
             }
 #endif
-            for (size_t i = 0; i < p->grad.size(); ++i) p->grad[i] *= scale;
+            real* g = p->grad.data();
+            for (size_t i = 0; i < p->grad.size(); ++i) g[i] *= scale;
         }
     }
     return static_cast<real>(norm);

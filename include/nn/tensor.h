@@ -90,6 +90,7 @@ public:
     std::string shape_str() const;
 
     void add_(const Tensor& o);  // this += o (same size)
+    void scale_(real s);         // this *= s
 
 private:
     enum : int { kHost = 1, kDevice = 2, kBoth = 3 };

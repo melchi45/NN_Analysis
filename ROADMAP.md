@@ -2,7 +2,7 @@
 
 Status and plan of NN_Analysis. The README keeps the short checklist; this file says where the work stands, what comes next in which order, and how each step is accepted.
 
-Last updated: 2026-12-22.
+Last updated: 2026-12-23.
 
 ## Where it stands
 
@@ -13,7 +13,8 @@ Last updated: 2026-12-22.
 | Tooling (sanitizers, benchmark history, attention maps, steepness port) | done; two owner actions open (see M5) | chapter 7 |
 | CUDA step 1: large linear products with cuBLAS | merged (PR #7) | chapters 5.2, 6.11 |
 | CPU vs. CUDA learning curves | merged (PR #8) | chapter 6.12 |
-| CUDA step 2: tensors with a GPU copy | merged (PR #10); **not measured yet** | chapters 5.2, 8.21–8.24 |
+| CUDA step 2: tensors with a GPU copy | merged (PR #10); measured in 6.13 (this PR): CPU builds not slower | chapters 5.2, 6.13, 8.21–8.24 |
+| CUDA step 3: every activation of a training step on the GPU | this PR (M1 and M2) | chapters 5.2, 6.14, 8.21–8.24 |
 | Chapter 2.2.1: one matrix product = the neurons of chapter 1 | merged (PR #10) | `docs/02_tensor_mlp.md`, `docs/images/neuron_to_matrix*.svg`, chapter 8.25 |
 | M6 step 1: chat format and supervised fine-tuning | merged (PRs #12, #13): 99.9 % exact match on unseen synthetic requests | `include/nn/data/chat.h`, sections 4.19, 5.4, 6.15, 8.26 |
 | CI: CUDA build without a GPU (Ubuntu GCC, Windows MSVC) | merged (PR #14) | chapter 7.1 ⑤ |
@@ -29,23 +30,22 @@ Last updated: 2026-12-22.
 | GPT-2 SFT in Korean (Dolly 15k translated) | merged (PR #24) | section 6.24 |
 | KoGPT2 import (`spbpe` tokenizer, NFKC) and Korean SFT; UTF-8 command lines on Windows | merged (PR #25) | sections 3.3, 3.9, 5.4, 6.25 |
 | Repetition controls (`--repetition-penalty`, `--no-repeat-ngram`) and answer-quality measurement | merged (PR #26) | sections 3.7, 5.4, 6.26, 8.9 |
-| DPO (`DpoLoss`, `dpo_train`, pairs from the model's own mistakes) | this PR | sections 4.20, 5.4, 6.27, 8.27 |
+| DPO (`DpoLoss`, `dpo_train`, pairs from the model's own mistakes) | merged (PR #27) | sections 4.20, 5.4, 6.27, 8.27 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
-**In progress (uncommitted in the working tree, 2026-12-14):** CPU loops in `loss.cpp`, `optim.cpp`, the layers and `minigpt.cpp` read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called only after the cheap checks because its first call initializes CUDA. Since step 2, every `operator[]` checks where the tensor's current copy lives, so this change targets the CPU-path overhead that step 2 introduced.
+**Folded into step 3:** the CPU loops read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called after the cheap checks. 6.13 finds no measurable difference either way.
 
 **Known gaps:**
 
-- Step 2 has no measurement section. The README's step 2 item points at chapter 6.12, whose numbers were taken with step 1.
 - CI builds and tests the CUDA configuration on runners without a GPU (chapter 7.1 ⑤), so the GPU path itself (`test_cuda`) is still checked only on a local GPU.
-- M6 step 1 trains with `SoftmaxCrossEntropy::kIgnore` targets. The GPU softmax cross-entropy planned in M2 must skip those rows and divide by the kept count, or chat training on the GPU will be wrong; `test_gradcheck` and `test_lm` cover the CPU path.
+- Generation with the KV cache still runs on the CPU (6.14); a GPU KV cache is the next step for fast generation from large models.
 - `bench.json` in the working tree is a local `nn_bench --json` run; it is not tracked and not compared with anything yet.
 
 ## Plan
 
 Milestones in the order they should land. Each one is a branch and a PR that builds and passes `ctest` on its own, as the stages did.
 
-### M1. Finish CUDA step 2 (next)
+### M1. Finish CUDA step 2 (done, 2026-12-23)
 
 1. Commit the pointer-hoisting change above after `ctest` passes in both `build-cpu` and `build-cuda`.
 2. CPU regression check: `nn_bench` (CPU build) on `master` before step 2 (`dd26b9d`) and now. Step 2 must not make CPU-only runs slower beyond noise; if it does, fix it before going on.
@@ -54,7 +54,9 @@ Milestones in the order they should land. Each one is a branch and a PR that bui
 
 Exit: 6.13 exists with numbers from one stated setup; CPU throughput within noise of `dd26b9d`.
 
-### M2. CUDA step 3: activations stay on the GPU
+Outcome (6.13): the CPU builds of steps 2 and 3 are as fast as `dd26b9d` or slightly faster, within the ±9 % spread between repeats. Step 2 makes a product 3–10× faster than step 1 (no copies) and the C384 training step 15× the CPU. The pointer change of step 1 above ships with step 3.
+
+### M2. CUDA step 3: activations stay on the GPU (done, 2026-12-23)
 
 Attention (scores, causal softmax and their backward pass), softmax cross-entropy, embeddings (lookup and the accumulating backward pass) and dropout as GPU kernels, so a GPT training step copies only the loss and the token ids across the bus.
 
@@ -64,6 +66,13 @@ Attention (scores, causal softmax and their backward pass), softmax cross-entrop
 - Docs: chapters 5.2, 6.14 (measurement), 8.21–8.23 updated.
 
 Exit: a GPT training step with no host copy of any activation (checked by a test that counts downloads); measured speed-up in 6.14.
+
+Outcome (6.14):
+
+- `test_cuda` counts the tensor copies of a training run: steps 2–5 make none. The GPU softmax cross-entropy honours `kIgnore` (rows masked out by chat training).
+- Dropout: the second branch of the rule above. A hash of (seed, element), with the seed drawn from the training `Rng`; compared with the CPU by statistics, reproducible and resumable on the GPU.
+- Speed: the C384 training step reaches 56× the CPU (step 2: 15×); GPT-2 fine-tuning reaches 3,537 / 3,433 / 2,168 tokens/s at windows of 256 / 512 / 1,024, 5–11× step 2.
+- Generation needed a placement fix (decode rows stay on the host) and is at step 2's speed.
 
 ### M3. CPU performance
 
@@ -94,7 +103,7 @@ From a model that continues text to one that answers requests. Full plan, estima
 
 1. **Done (2026-12-15).** Chat format and supervised fine-tuning in the engine: special tokens (`ChatTokenizer`), JSON Lines conversations, `ChatDataset` with a loss mask (`SoftmaxCrossEntropy::kIgnore`), `gpt_train --chat` / `--init-from`, stop tokens in `generate` / `generate_batch`, `lm_chat`, and the synthetic task generator `chat_tasks`. Exit met: a 0.81 M parameter GPT answers 1,199 of 1,200 unseen test requests exactly, every task ≥ 99.5 % (chapter 6.15). Training on every token (`--loss-on all`) learns the answers 2–3× slower at the start but ends at the same accuracy on these tasks (99.75 %).
 2. Preference tuning with DPO. **Implemented (2026-12-22, chapter 6.27):** `DpoLoss` (gradient-checked), `dpo_train`, `lm_chat --pairs-out`. The objective is learned (79–98 % of unseen pairs ordered correctly), but with pairs made from the model's own mistakes it does not lower the chosen errors. On the synthetic tasks every DPO run ends below SFT alone (best 45.3 % against 48.7 %; SFT continued: 53.5 %). On the Korean assistant, unfinished answers fall from 70 to 54, but repeated phrases stay and move. The exit is not met with these pairs. DPO needs pairs of plausible answers ranked by preference, which come with the domain data of step 3.
-3. Import GPT-2 small (124 M) weights; SFT and DPO on it. Needs byte-level BPE (M4). **Import done (2026-12-16):** `gpt2_import`, token ids, loss and greedy text equal Hugging Face transformers (chapter 6.18). **Fine-tuning checked (2026-12-16, chapter 6.21):** 618 tokens/s on the GPU with windows of 256, 3.6 GB host + 2.8 GB GPU; 300 steps on tiny-shakespeare give 1.538 bits per character (zero-shot 1.870). Windows of 1,024 run at 191 tokens/s: attention and the softmax still run on the CPU (M2). **SFT on the synthetic tasks (2026-12-17, chapter 6.22):** 79.5 % exact match after 2,000 steps against 99.9 % for the 0.81 M character model; reverse and sort stay near 50 % because GPT-2's tokens hide the letters. **SFT on human-written instructions (2026-12-17, chapter 6.23):** on databricks-dolly-15k the model learns the answer format in one epoch (test loss 2.654 nats per answer token), but its facts are often wrong. **The same SFT in Korean (2026-12-22, chapter 6.24):** about 1.8× the loss per answer, 4.4× the tokens and 7.7× the training time; the answers loop or break characters. A Korean assistant needs a model pre-trained on Korean. **KoGPT2 (2026-12-22, chapter 6.25):** imported with its own tokenizer (ids and loss equal transformers); the same SFT gives fluent Korean answers in 77 minutes, 164 nats per answer against GPT-2's 247, facts still often wrong. **Repetition controls (2026-12-22, chapter 6.26):** a repetition penalty of 1.2 with no repeated 4-gram removes every unfinished answer (70 of 500 before) and raises chrF from 14.2 to 15.2; the facts do not change. Next: SFT data from the target domain, then DPO.
+3. Import GPT-2 small (124 M) weights; SFT and DPO on it. Needs byte-level BPE (M4). **Import done (2026-12-16):** `gpt2_import`, token ids, loss and greedy text equal Hugging Face transformers (chapter 6.18). **Fine-tuning checked (2026-12-16, chapter 6.21):** 618 tokens/s on the GPU with windows of 256, 3.6 GB host + 2.8 GB GPU; 300 steps on tiny-shakespeare give 1.538 bits per character (zero-shot 1.870). Windows of 1,024 ran at 191 tokens/s because attention and the softmax still ran on the CPU; with M2 done they run at 2,168 tokens/s (chapter 6.14). **SFT on the synthetic tasks (2026-12-17, chapter 6.22):** 79.5 % exact match after 2,000 steps against 99.9 % for the 0.81 M character model; reverse and sort stay near 50 % because GPT-2's tokens hide the letters. **SFT on human-written instructions (2026-12-17, chapter 6.23):** on databricks-dolly-15k the model learns the answer format in one epoch (test loss 2.654 nats per answer token), but its facts are often wrong. **The same SFT in Korean (2026-12-22, chapter 6.24):** about 1.8× the loss per answer, 4.4× the tokens and 7.7× the training time; the answers loop or break characters. A Korean assistant needs a model pre-trained on Korean. **KoGPT2 (2026-12-22, chapter 6.25):** imported with its own tokenizer (ids and loss equal transformers); the same SFT gives fluent Korean answers in 77 minutes, 164 nats per answer against GPT-2's 247, facts still often wrong. **Repetition controls (2026-12-22, chapter 6.26):** a repetition penalty of 1.2 with no repeated 4-gram removes every unfinished answer (70 of 500 before) and raises chrF from 14.2 to 15.2; the facts do not change. Next: SFT data from the target domain, then DPO.
 4. A 20–30 M parameter base model trained from scratch. Needs M2 and mixed precision (M3).
 5. Evaluation on a fixed request set, growing with each step; retrieval as an option.
 

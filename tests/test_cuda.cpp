@@ -8,6 +8,10 @@
 // GELU / LayerNorm kernels against the CPU loops, and whole training steps
 // (AdamW, gradient clipping) that keep parameters on the GPU.
 //
+// Step 3: attention (with and without RoPE), embeddings, softmax
+// cross-entropy and dropout on the GPU, and a training step whose
+// activations never come back to the host.
+//
 // Exit code 77 (reported as "skipped" by ctest) when no GPU is usable.
 #include <algorithm>
 #include <cmath>
@@ -16,6 +20,9 @@
 #include <vector>
 
 #include "nn/layers/activations.h"
+#include "nn/layers/attention.h"
+#include "nn/layers/dropout.h"
+#include "nn/layers/embedding.h"
 #include "nn/layers/layernorm.h"
 #include "nn/layers/linear.h"
 #include "nn/loss.h"
@@ -234,10 +241,153 @@ void compare_layers(Rng& rng) {
     expect_close("LayerNorm dbeta", gpu.dbeta, cpu.dbeta, N);
 }
 
+// Attention forward/backward: GPU kernels vs CPU loops, odd sizes, with RoPE.
+void compare_attention(bool rope, Rng& rng) {
+    const int B = 2, T = 13, C = 24, NH = 3;
+    Tensor x({B, T, C}), dy({B, T, C});
+    rng.fill_uniform(x, -1, 1);
+    rng.fill_uniform(dy, -1, 1);
+    struct Out {
+        std::vector<real> y, att, dx, grads;
+        bool resident = false;
+    };
+    auto run = [&](bool gpu) {
+        ops::set_cuda_enabled(gpu);
+        Rng init(9);
+        CausalSelfAttention attn(C, NH, init, "attn");
+        attn.configure(0, rope);
+        Out o;
+        Tensor y = attn.forward(x);
+        o.resident = !attn.attention().on_host();
+        o.y = to_vec(y);
+        o.att = to_vec(attn.attention());
+        o.dx = to_vec(attn.backward(dy));
+        for (Parameter* p : attn.parameters()) {
+            const std::vector<real> g = to_vec(p->grad);
+            o.grads.insert(o.grads.end(), g.begin(), g.end());
+        }
+        return o;
+    };
+    const Out cpu = run(false);
+    const Out gpu = run(true);
+    const Out again = run(true);
+    CHECK(gpu.resident);
+    CHECK(again.y == gpu.y && again.dx == gpu.dx && again.grads == gpu.grads);
+    const std::string t = rope ? "attention rope " : "attention ";
+    expect_close(t + "y", gpu.y, cpu.y, C);
+    expect_close(t + "weights", gpu.att, cpu.att, C);
+    expect_close(t + "dx", gpu.dx, cpu.dx, T * C);
+    expect_close(t + "param grads", gpu.grads, cpu.grads, B * T * C);
+}
+
+// Embedding lookup and its gradient with repeated ids; softmax cross-entropy
+// with some rows ignored (kIgnore).
+void compare_embedding_loss(Rng& rng) {
+    const int V = 11, D = 37, N = 50;
+    std::vector<int> ids(N), targets(N);
+    for (int k = 0; k < N; ++k) {
+        ids[static_cast<size_t>(k)] = rng.randint(V);  // 50 ids out of 11: many repeats
+        targets[static_cast<size_t>(k)] = rng.randint(V);
+        // Every 7th row is masked out, as the answer-only loss of chat SFT does.
+        if (k % 7 == 3) targets[static_cast<size_t>(k)] = SoftmaxCrossEntropy::kIgnore;
+    }
+    Tensor dy({5, 10, D}), logits({N, V});
+    rng.fill_uniform(dy, -1, 1);
+    rng.fill_uniform(logits, -4, 4);
+    struct Out {
+        std::vector<real> y, dW, probs, g;
+        double loss = 0;
+        bool resident = false;
+    };
+    auto run = [&](bool gpu) {
+        ops::set_cuda_enabled(gpu);
+        Rng init(4);
+        Embedding emb(V, D, init, 1, "emb");
+        init.fill_uniform(emb.weight.grad, -1, 1);  // existing gradient: accumulation
+        Out o;
+        Tensor y = emb.forward(ids, {5, 10});
+        CHECK(y.dim(0) == 5 && y.dim(1) == 10 && y.dim(2) == D);
+        o.y = to_vec(y);
+        emb.backward(dy);
+        o.resident = !emb.weight.grad.on_host();
+        o.dW = to_vec(emb.weight.grad);
+        SoftmaxCrossEntropy ce;
+        o.loss = ce.forward(logits, targets);
+        Tensor g = ce.backward();
+        if (gpu) o.resident = o.resident && !ce.probs().on_host() && !g.on_host();
+        o.probs = to_vec(ce.probs());
+        o.g = to_vec(g);
+        return o;
+    };
+    const Out cpu = run(false);
+    const Out gpu = run(true);
+    CHECK(gpu.resident);
+    CHECK(gpu.y == cpu.y);    // a copy: exact
+    CHECK(gpu.dW == cpu.dW);  // same additions in the same order: exact
+    std::printf("  %-34s %8zu elems  exact %s\n", "embedding y, dW", cpu.y.size() + cpu.dW.size(),
+                gpu.y == cpu.y && gpu.dW == cpu.dW ? "ok" : "FAIL");
+    expect_close("softmax CE probs", gpu.probs, cpu.probs, 1);
+    expect_close("softmax CE grad", gpu.g, cpu.g, 1);
+    CHECK_NEAR(gpu.loss, cpu.loss, 10 * kRtol);
+    // Out-of-range ids are rejected before anything is uploaded.
+    ops::set_cuda_enabled(true);
+    Rng init(4);
+    Embedding emb(V, D, init, 1, "emb");
+    bool threw = false;
+    try {
+        emb.forward({0, V}, {2});
+    } catch (const std::out_of_range&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+// GPU dropout: every element is 0 or x / (1 - p), about 1 - p of them kept,
+// backward uses the same mask, and a generator with the same seed repeats it.
+void check_dropout(Rng& rng) {
+    ops::set_cuda_enabled(true);
+    const real p = real(0.3);
+    Tensor x({64, 1000}), dy({64, 1000});
+    rng.fill_uniform(x, real(0.5), real(1.5));  // no zeros, so a zero means "dropped"
+    rng.fill_uniform(dy, real(0.5), real(1.5));
+    auto run = [&](uint64_t seed, std::vector<real>& y, std::vector<real>& dx) {
+        Rng r(seed);
+        Dropout d(p);
+        d.set_rng(&r);
+        d.set_training(true);
+        Tensor yt = d.forward(x);
+        CHECK(!yt.on_host());
+        Tensor dxt = d.backward(dy);
+        y = to_vec(yt);
+        dx = to_vec(dxt);
+    };
+    std::vector<real> y1, dx1, y2, dx2, y3, dx3;
+    run(1, y1, dx1);
+    run(1, y2, dx2);
+    run(2, y3, dx3);
+    CHECK(y1 == y2 && dx1 == dx2);
+    CHECK(y1 != y3);
+    size_t kept = 0, bad = 0;
+    const real scale = real(1) / (real(1) - p);
+    for (size_t i = 0; i < y1.size(); ++i) {
+        const bool k = y1[i] != 0;
+        kept += k;
+        if (k != (dx1[i] != 0)) ++bad;  // backward: same mask
+        if (k && std::fabs(y1[i] - x[i] * scale) > 1e-6 * std::fabs(y1[i])) ++bad;
+        if (k && std::fabs(dx1[i] - dy[i] * scale) > 1e-6 * std::fabs(dx1[i])) ++bad;
+    }
+    const double frac = static_cast<double>(kept) / static_cast<double>(y1.size());
+    std::printf("  %-34s %8zu elems  kept %.4f (expect 0.7000) %s\n", "dropout mask", y1.size(), frac,
+                bad || std::fabs(frac - 0.7) > 0.01 ? "FAIL" : "ok");
+    CHECK(bad == 0);
+    CHECK(std::fabs(frac - 0.7) < 0.01);  // 64000 draws: sd 0.0018
+}
+
 // Several AdamW steps with gradient clipping: parameters stay on the GPU and
 // end close to the CPU run; a second GPU run is bit-identical.
 void compare_training(Rng& rng) {
     GPTConfig cfg;
+    cfg.rope = 1;
     cfg.vocab_size = 40;
     cfg.block_size = 16;
     cfg.n_layer = 2;
@@ -253,6 +403,7 @@ void compare_training(Rng& rng) {
         std::vector<real> params;
         std::vector<double> losses;
         bool resident = true;
+        long long copies = 0;
     };
     auto run = [&](bool gpu) {
         ops::set_cuda_enabled(gpu);
@@ -263,15 +414,27 @@ void compare_training(Rng& rng) {
         SoftmaxCrossEntropy ce;
         Out o;
         for (int s = 0; s < steps; ++s) {
+            const long long d0 = ops::cuda_tensor_downloads(), u0 = ops::cuda_tensor_uploads();
             opt.zero_grad();
             Tensor logits = model.forward(xs, B, T);
             o.losses.push_back(ce.forward(logits, ys));
             model.backward(ce.backward());
             clip_grad_norm(params, real(0.5));
             opt.step();
+            // After the first step (which uploads the initial weights) a
+            // whole training step copies no tensor in either direction.
+            if (gpu && s > 0) {
+                o.copies += ops::cuda_tensor_downloads() - d0;
+                o.copies += ops::cuda_tensor_uploads() - u0;
+            }
         }
-        // The block weights were updated on the GPU and never copied back.
-        if (gpu) o.resident = !model.block(0).fc.weight.value.on_host();
+        // The weights (embedding table included) were updated on the GPU and
+        // never copied back; the last step's activations stayed there too.
+        if (gpu) {
+            o.resident = !model.block(0).fc.weight.value.on_host() && !params[0]->value.on_host() &&
+                         !params[0]->grad.on_host() && !ce.probs().on_host() &&
+                         !model.block(0).attn.attention().on_host();
+        }
         for (Parameter* p : params) {
             const std::vector<real> v = to_vec(p->value);
             o.params.insert(o.params.end(), v.begin(), v.end());
@@ -282,6 +445,9 @@ void compare_training(Rng& rng) {
     const Out gpu = run(true);
     const Out again = run(true);
     CHECK(gpu.resident);
+    CHECK(gpu.copies == 0);
+    std::printf("  %-34s %8lld copies %s\n", "tensor copies in steps 2-5", gpu.copies,
+                gpu.copies ? "FAIL" : "ok");
     CHECK(again.params == gpu.params);
     CHECK(again.losses == gpu.losses);
     for (int s = 0; s < steps; ++s) CHECK_NEAR(gpu.losses[s], cpu.losses[s], 1e3 * kRtol);
@@ -292,6 +458,46 @@ void compare_training(Rng& rng) {
         worst = std::max(worst, std::fabs(static_cast<double>(gpu.params[i]) - cpu.params[i]));
     std::printf("  %-34s %8zu elems  max |gpu - cpu| %.3g\n", "AdamW 5 steps params", cpu.params.size(), worst);
     CHECK(worst < 1e-3);
+}
+
+// Training with dropout everywhere on the GPU: two runs from the same seed
+// are bit-identical, and the loss goes down.
+void compare_training_dropout(Rng& rng) {
+    GPTConfig cfg;
+    cfg.vocab_size = 30;
+    cfg.block_size = 16;
+    cfg.n_layer = 2;
+    cfg.n_head = 2;
+    cfg.n_embd = 32;
+    cfg.dropout_permille = 100;
+    const int B = 4, T = 16, steps = 8;
+    std::vector<int> xs(static_cast<size_t>(B) * T), ys(xs.size());
+    for (size_t i = 0; i < xs.size(); ++i) {
+        xs[i] = rng.randint(cfg.vocab_size);
+        ys[i] = rng.randint(cfg.vocab_size);
+    }
+    auto run = [&]() {
+        ops::set_cuda_enabled(true);
+        Rng init(13), drop(17);
+        MiniGPT model(cfg, init);
+        model.set_dropout_rng(&drop);
+        model.set_training(true);
+        AdamW opt(model.parameters(), real(1e-2));
+        SoftmaxCrossEntropy ce;
+        std::vector<double> losses;
+        for (int s = 0; s < steps; ++s) {
+            opt.zero_grad();
+            losses.push_back(ce.forward(model.forward(xs, B, T), ys));
+            model.backward(ce.backward());
+            opt.step();
+        }
+        return losses;
+    };
+    const std::vector<double> a = run(), b = run();
+    CHECK(a == b);
+    CHECK(a.back() < a.front());
+    std::printf("  %-34s loss %.4f -> %.4f  %s\n", "dropout 0.1 training, 8 steps", a.front(), a.back(),
+                a == b ? "reproducible" : "FAIL");
 }
 
 }  // namespace
@@ -322,8 +528,15 @@ int main() {
     std::printf("model: MiniGPT forward + backward\n");
     compare_gpt(rng);
 
+    std::printf("attention, embeddings, loss and dropout (step 3) vs CPU loops\n");
+    compare_attention(false, rng);
+    compare_attention(true, rng);
+    compare_embedding_loss(rng);
+    check_dropout(rng);
+
     std::printf("training: AdamW + clip_grad_norm on resident parameters\n");
     compare_training(rng);
+    compare_training_dropout(rng);
 
 #ifdef NN_REAL_DOUBLE
     std::printf("gradient check of Linear on the GPU path (double)\n");
@@ -342,6 +555,39 @@ int main() {
         test::check_layer("LayerNorm 6 (cuda)", ln, x, r);
         GELU g;
         test::check_layer("GELU (cuda)", g, x, r);
+        CausalSelfAttention attn(8, 2, r, "attn");
+        attn.configure(0, true);
+        Tensor xa({2, 5, 8});
+        r.fill_uniform(xa, -1, 1);
+        test::check_layer("CausalSelfAttention rope (cuda)", attn, xa, r);
+
+        // The whole model with the loss: embeddings, attention, head and
+        // softmax cross-entropy all on the GPU.
+        for (int rope = 0; rope <= 1; ++rope) {
+            GPTConfig c;
+            c.vocab_size = 9;
+            c.block_size = 6;
+            c.n_layer = 2;
+            c.n_head = 2;
+            c.n_embd = 8;
+            c.rope = rope;
+            c.tie_weights = rope;  // the second model also covers tying
+            MiniGPT model(c, r);
+            const int B = 2, T = 5;
+            const std::vector<int> xs = {1, 2, 3, 4, 5, 8, 7, 6, 0, 0};
+            const std::vector<int> ys = {2, 3, 4, 5, 6, 7, 6, 0, 0, 1};
+            SoftmaxCrossEntropy ce;
+            auto f = [&]() { return static_cast<double>(ce.forward(model.forward(xs, B, T), ys)); };
+            model.zero_grad();
+            f();
+            CHECK(!ce.probs().on_host());  // the loss ran on the GPU
+            model.backward(ce.backward());
+            const std::string tag = rope ? "MiniGPT rope tied (cuda) " : "MiniGPT (cuda) ";
+            for (Parameter* p : model.parameters()) {
+                Tensor g = p->grad;
+                test::check_grad(tag + p->name, p->value, g, f);
+            }
+        }
     }
 #endif
 

@@ -368,7 +368,7 @@ Generation multiplies one or a few rows at a time, so its products are small; se
 Interpretation:
 
 - **The backward pass gains most** (up to 27×): it is two products, and the CPU loops reach only about half the forward speed there.
-- **Copies limit the speed-up.** Tensors still live in host memory, so every product copies its operands over PCIe and back. The GPU reaches about 1 TFLOP/s on the largest backward product, far below its peak, and the whole training step gains 5×, not the 15–27× of the products alone: attention, LayerNorm, GELU, the loss and AdamW still run on the CPU (Amdahl's law). Step 2 (device-resident tensors) and step 3 (the remaining kernels on the GPU) address exactly these two limits.
+- **Copies limit the speed-up.** Tensors still live in host memory, so every product copies its operands over PCIe and back. The GPU reaches about 1 TFLOP/s on the largest backward product, far below its peak, and the whole training step gains 5×, not the 15–27× of the products alone: attention, LayerNorm, GELU, the loss and AdamW still run on the CPU (Amdahl's law). Step 2 (device-resident tensors, 6.13) and step 3 (the remaining kernels on the GPU, 6.14) address exactly these two limits: the C384 step goes from 5× to 15× and then 56× the CPU.
 - **Small models do not need the GPU**, and the threshold keeps them on the CPU paths that the rest of this chapter measured. Builds without `NN_USE_CUDA` are unchanged.
 
 ## 6.12 CPU vs. CUDA on the training runs of this chapter
@@ -413,7 +413,136 @@ Observations:
 1. **Same curves against the step.** In the left column the curves lie on top of each other in every setting. The GPU changes only the rounding inside the products. That does not show at six digits, even after 2,000 steps of training.
 2. **The gain grows with the size of the products.** iris and the character MLP stay below the threshold, so they run the CPU loops in both CUDA modes as well. The C=64 GPT gains 1.4×, and the C=128 GPT with 2,048 tokens per step gains 2.1×. In 6.9 the GPU reaches every validation loss in less than half the time (right column). This agrees with 6.11, where larger models gain more: 5× for C=384.
 3. **Small products are slower on the GPU.** Sending every product of the iris MLP to the GPU makes the run 60× slower. In the time plot the GPU curve starts at about 0.3 s, the one-time start-up of the CUDA context and cuBLAS, and each product then costs more in copies and launches than its few hundred multiplications. For the character MLP the "all" mode is slightly faster (1.1×), because its largest product (about 3 M) is already close to the threshold. This is why the threshold exists. The default 2^22 sits between these cases.
-4. **The remaining CPU work caps the gain.** In 6.9 the matrix products are 15–27× faster (6.11), but the whole run is only 2.1× faster. Attention over 128 positions, LayerNorm, GELU, the loss, AdamW and the copies all remain on the CPU. Steps 2 and 3 of the GPU backend (roadmap) target exactly this share.
+4. **The remaining CPU work caps the gain.** In 6.9 the matrix products are 15–27× faster (6.11), but the whole run is only 2.1× faster. Attention over 128 positions, LayerNorm, GELU, the loss, AdamW and the copies all remain on the CPU. Steps 2 and 3 of the GPU backend target exactly this share: the same 300 steps take 19.9 s with step 2 and 5.7 s with step 3, against 127 s on the CPU (6.13, 6.14).
+
+---
+
+## 6.13 CUDA backend, step 2: tensors that keep a GPU copy
+
+Step 2 (5.2, diagrams 8.21–8.24) lets a tensor keep its values in GPU memory between operations. Linear layers, the output head, LayerNorm, GELU, the residual additions and AdamW run on the GPU. Two questions follow: how much faster the GPU path got, and whether CPU-only runs got slower. Since step 2, every host access checks where the tensor's current copy lives, so the CPU path could have become slower.
+
+Setup:
+
+- **Machine.** Windows 11, MSVC 19.44 Release, OpenMP with 20 threads (Intel Xeon w3-2535), NVIDIA RTX 2000 Ada Generation (16 GB, sm_89), CUDA 12.9, driver 581.42.
+- **Versions.** Three versions were built side by side, each as a CPU build and a CUDA build (`-DNN_USE_CUDA=ON`):
+  - **step 1:** `dd26b9d`, the last commit before step 2;
+  - **step 2:** `master` at `c9665fc`;
+  - **step 3:** the branch of 6.14.
+- **Benchmark.** Each number is the median of three `nn_bench --large` runs. The runs went one after another, alternating between the versions, so they did not compete for the machine. The spread of the CPU training numbers between repeats was up to ±9 %.
+
+**CPU builds: no regression.**
+
+| Item (CPU build) | step 1 | step 2 | step 3 |
+|---|---|---|---|
+| Linear 8192×768×3072 forward / backward | 73 / 37 GFLOP/s | 69 / 45 GFLOP/s | 71 / 44 GFLOP/s |
+| GPT L4 C128 T64 B8 training | 5,060 tokens/s | 5,929 tokens/s | 5,637 tokens/s |
+| GPT L4 C384 T128 B16 training | 814 tokens/s | 960 tokens/s | 981 tokens/s |
+| Generation with the KV cache, 63 tokens | 2,977 tokens/s | 3,250 tokens/s | 3,203 tokens/s |
+| Batched generation, 8 prompts | 9,566 tokens/s | 10,535 tokens/s | 10,573 tokens/s |
+| `gpt_train` C128 T128 on tiny-shakespeare, 300 steps | 127.0 s | 123.5 s | 119.7 s |
+
+The CPU builds of steps 2 and 3 are as fast as step 1 or slightly faster, within the spread between repeats. In 5.2's terms, the state check in `data()` and `operator[]` costs nothing measurable. The step 3 branch also reads the host pointer once per loop instead of once per element, and that does not show at this resolution either.
+
+**CUDA builds: step 1 against step 2.** The CPU column is the CPU build of the same version.
+
+| Item | CPU | CUDA step 1 | CUDA step 2 |
+|---|---|---|---|
+| Linear 256×256×256 forward / backward | 52 / 27 GFLOP/s | 119 / 146 GFLOP/s | 317 / 1,545 GFLOP/s |
+| Linear 1024×256×1024 forward / backward | 63 / 32 GFLOP/s | 212 / 525 GFLOP/s | 1,643 / 5,230 GFLOP/s |
+| Linear 8192×768×768 forward / backward | 75 / 37 GFLOP/s | 476 / 787 GFLOP/s | 1,532 / 5,848 GFLOP/s |
+| Linear 8192×768×3072 forward / backward | 73 / 37 GFLOP/s | 688 / 1,103 GFLOP/s | 3,412 / 6,160 GFLOP/s |
+| GPT L4 C128 T64 B8 training | 5,060 tokens/s | 13,063 (2.6×) | 47,877 (8.1×) |
+| GPT L4 C384 T128 B16 training | 814 tokens/s (2.5 s/step) | 3,153 (3.9×) | 14,817 (15.4×, 0.14 s/step) |
+| Generation with the KV cache | 2,977 tokens/s | 3,379 | 3,222 |
+
+Same-length training runs with `gpt_train` on tiny-shakespeare. Times are `elapsed_s` of the log, evaluations included:
+
+| Run | CPU | CUDA step 1 | CUDA step 2 |
+|---|---|---|---|
+| C128 T128 L4 B16, 300 steps | 127.0 s | 92.4 s | 19.9 s |
+| C384 T256 L6 B16, 60 steps | 520.0 s | 213.9 s | 56.1 s |
+
+All six runs of each setting print the same validation loss to six digits (2.36566 and 2.52416), as in 6.12.
+
+Observations:
+
+1. **Without the copies, a product is 3–10× faster.** In step 1 each product copied its operands to the GPU and its result back. Step 2 keeps the weights and the activations of the linear layers there, so the same cuBLAS call reaches 6.2 TFLOP/s on the largest backward product instead of 1.1. That is half the GPU's FP32 peak.
+2. **The whole training step gains less than its products.** The C384 step becomes 4.7× faster than in step 1 and the C128 step 3.7×. Attention, the softmax cross-entropy, the embeddings and dropout still ran on the CPU. Their inputs were downloaded and their outputs uploaded in every block of every step. Step 3 (6.14) removes exactly this share.
+3. **Generation does not change.** A decoding step multiplies one row per sequence, which stays below the threshold of 6.11, so it runs on the CPU in every version.
+
+Reproduce with:
+
+```powershell
+git worktree add --detach ../step1 dd26b9d   # and build build-cpu, build-cuda there
+build-cpu/bin/nn_bench --large --json bench_cpu.json
+build-cuda/bin/nn_bench --large --json bench_cuda.json
+build-cuda/bin/gpt_train --text data/tinyshakespeare.txt --block 128 --layers 4 --heads 4 --embd 128 --batch 16 --steps 300 --eval-every 100 --sample-tokens 0 --seed 1
+build-cuda/bin/gpt_train --text data/tinyshakespeare.txt --block 256 --layers 6 --heads 6 --embd 384 --batch 16 --steps 60 --eval-every 30 --sample-tokens 0 --seed 1
+```
+
+---
+
+## 6.14 CUDA backend, step 3: every activation of a training step on the GPU
+
+Step 3 moves the rest of a GPT training step to the GPU, as kernels in `src/cuda_kernels.cu`:
+
+- attention: RoPE, the scores, the causal softmax, attention dropout, the weighted sum and the backward pass of all of them;
+- the embedding lookup and its accumulating backward pass;
+- the softmax cross-entropy, including the loss mask of chat training (`kIgnore` rows give no loss and no gradient);
+- dropout.
+
+None of them uses atomics, and every reduction runs in a fixed order. Per step only the token ids and the targets go up (plain integer arrays) and the per-row losses come down.
+
+`test_cuda` counts the tensor copies of a `MiniGPT` training run: steps 2–5 make **none**. The first step uploads the initial weights. Setup and versions as in 6.13.
+
+**Correctness** (`test_cuda`, float; `test_cuda_f64` also gradient-checks attention with RoPE and the whole `MiniGPT` on the GPU):
+
+| Kernel | Largest difference from the CPU loop |
+|---|---|
+| Attention y, weights, dx, parameter gradients (with and without RoPE) | ≤ 0.2 % of the tolerance |
+| Embedding lookup and gradient (repeated ids) | exact |
+| Softmax cross-entropy probabilities and gradient (every 7th row ignored) | ≤ 0.2 % of the tolerance |
+| AdamW, 5 training steps of a whole MiniGPT, all parameters | 1.2·10⁻⁵ |
+| Dropout mask, p = 0.3, 64,000 elements | kept 0.697 (expected 0.700); same mask in backward; bit-identical between runs |
+
+Dropout masks come from a hash of (seed, element). The seed is drawn from the training generator, so runs are reproducible and resumable on the GPU. The masks are not the CPU's masks, so a run with dropout is compared with the CPU by statistics, not element by element.
+
+**Speed** (CUDA builds; CPU = CPU build of the same version):
+
+| Item | CPU | CUDA step 2 | CUDA step 3 |
+|---|---|---|---|
+| GPT L4 C128 T64 B8 training | 5,637 tokens/s | 47,877 (10.7 ms/step) | **123,400 (4.1 ms/step)**, 22× the CPU |
+| GPT L4 C384 T128 B16 training | 981 tokens/s | 14,817 (138 ms/step) | **54,910 (37 ms/step)**, 56× the CPU |
+| `gpt_train` C128 T128, 300 steps (6.13) | 119.7 s | 19.9 s | **5.7 s** |
+| `gpt_train` C384 T256 L6, 60 steps (6.13) | 507.3 s | 56.1 s | **12.5 s** |
+| Generation, recompute (63 tokens) | 480 tokens/s | 476 | 1,242 |
+| Generation with the KV cache | 3,203 tokens/s | 3,222 | 3,313 |
+| Batched generation, 8 prompts | 10,573 tokens/s | 10,775 | 11,140 |
+
+The 300-step and 60-step runs print the same validation loss to six digits in all versions and builds (2.36566 and 2.52416).
+
+**GPT-2 small (124 M) fine-tuning**, the runs of 6.21: `gpt_train --init-from gpt2.ckpt --text data/tinyshakespeare.txt`, 8 steps each. About 5 GB of the GPU's memory was used by other programs.
+
+| Batch × window | CUDA step 2 | CUDA step 3 | Speed-up |
+|---|---|---|---|
+| 4 × 256 | 669 tokens/s | 3,537 tokens/s | 5.3× |
+| 8 × 512 | 592 tokens/s | 3,433 tokens/s | 5.8× |
+| 2 × 1,024 | 194 tokens/s | 2,168 tokens/s | **11.2×** |
+
+The losses agree to 4 significant digits. For example, the train loss at step 8 with 4 × 256 is 3.83914 in step 2 and 3.83922 in step 3. The GPU's softmax over 50,257 tokens and its attention sum in a different order than the CPU loops.
+
+Observations:
+
+1. **The GPU now does the whole step.** The C384 step runs 3.7× faster than in step 2, and 56× faster than the CPU instead of 15×. The gain is largest where step 2 left the most work on the CPU: in GPT-2 with 1,024 positions, attention (O(T²) per sequence) and the softmax over 50,257 tokens dominated the step. They now run on the GPU, and the window no longer costs 3× per token: 2,168 tokens/s at 1,024 against 3,537 at 256.
+2. **The 300 steps of 6.12's C128 run take 5.7 s instead of 127 s on the CPU.** At this size, start-up and evaluations are a visible part of the time.
+3. **Generation needed a placement fix.** After training on the GPU, the embedding table lives only there. A one-token decoding step then read it there and put its row on the GPU. The cached attention runs on the CPU (generation keeps its KV cache in host memory), so that row moved between host and GPU in every layer. KV-cache generation fell from 3,222 to 1,431 tokens/s. Decoding steps below the GPU threshold now read the tables once on the host, and generation is back at step 2's speed. Recomputing the whole window (no cache) is a forward pass of a training step, so it gains 2.6×.
+4. **What still runs on the CPU:** generation with the KV cache, SGD, the classic network and `MSELoss`. A GPU KV cache would be the next step for fast generation from large models.
+
+Reproduce the GPT-2 rows with (checkpoint of 6.18):
+
+```powershell
+build-cuda/bin/gpt_train --init-from gpt2.ckpt --text data/tinyshakespeare.txt --batch 2 --block 1024 --steps 8 --eval-every 8 --eval-batches 2 --lr 3e-5 --warmup 2 --sample-tokens 0 --seed 1
+```
 
 ---
 
@@ -668,7 +797,7 @@ Observations:
 
 1. **Full fine-tuning fits.** Weights, gradients and two AdamW moments are 4 × 124 M floats ≈ 2 GB; with a training window of 256 the whole run needs 3.6 GB of host memory and 2.8 GB on the GPU.
 2. **The loss falls quickly.** Most of the gain comes in the first 50 steps (val 4.30 → 3.54): the model already knows English and only has to learn the style and the format of the text.
-3. **Longer windows are slower per token.** 618 tokens/s at 256 positions, 466 at 512, 191 at 1,024. The matrix products run on the GPU, but attention (O(T²) per sequence), the softmax over 50,257 tokens and AdamW still run on the CPU, and the activations cross the bus every step. This is the work of M2 (CUDA step 3).
+3. **Longer windows are slower per token.** 618 tokens/s at 256 positions, 466 at 512, 191 at 1,024. The matrix products run on the GPU, but attention (O(T²) per sequence), the softmax over 50,257 tokens and AdamW still run on the CPU, and the activations cross the bus every step. This was the work of M2: with CUDA step 3 the same runs reach 3,537, 3,433 and 2,168 tokens/s (6.14).
 4. **`lm_eval` used to need far more memory than the model.** With 16 windows of 1,024 tokens per forward pass it kept 16 × 1,024 × 50,257 logits (3.3 GB, on the host and on the GPU), every layer's attention weights (16 × 12 × 1,024² floats, 0.8 GB per layer) and the activations: 13.7 GB of host memory and 10.7 GB on the GPU. With other programs on the GPU it stopped with `bad allocation`. `lm_eval` now lowers the batch until one pass fits `--max-memory` (2 GiB by default, one GPT-2 window): 2.2 GB host and 1.9 GB GPU, 554 tokens/s instead of 337, the same 1.8697 bits per character. Larger batches were not faster for GPT-2 (CUDA: 551 tokens/s with 1 window, 253 with 16; CPU: 144 and 110).
 
 What this means for M6 step 3: SFT of GPT-2 on the chat tasks (`--init-from` adds the chat tokens, 4.19) can start now with windows of 256 tokens. Full 1,024-token windows at a useful speed need M2.

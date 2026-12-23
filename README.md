@@ -90,7 +90,7 @@ Design principles:
 
 ## Roadmap / TODO
 
-[ROADMAP.md](ROADMAP.md) has the current status, the order of the next milestones and how each one is accepted. Next up: measuring CUDA step 2 (chapter 6.13), then CUDA step 3.
+[ROADMAP.md](ROADMAP.md) has the current status, the order of the next milestones and how each one is accepted. CUDA steps 2 and 3 are measured (chapters 6.13, 6.14); the assistant work (M6) waits on the choice of a target domain.
 
 Done:
 - [x] Remove MFC, build with CMake on Windows, Linux and macOS
@@ -141,9 +141,9 @@ Next (performance):
 - [ ] Parallelize the remaining single-threaded parts (AdamW, LayerNorm parameter gradients, embedding backward)
 - [ ] Mixed precision (bf16/fp16) storage
 - [x] Optional CUDA backend, step 1: large linear-layer products with cuBLAS (`-DNN_USE_CUDA=ON`; tensors still in host memory, [chapter 5.2](docs/05_usage.md))
-- [x] CUDA step 2: tensors with a GPU copy; Linear, LayerNorm, GELU, residual adds, gradient clipping and AdamW run on the GPU, so parameters, gradients and optimizer state stay there ([chapter 6.12](docs/06_results.md), diagrams in [chapter 8.21](docs/08_diagrams.md))
-- [ ] Measure CUDA step 2 against step 1 and the CPU (chapter 6.13), and check that CPU-only runs did not get slower ([ROADMAP.md](ROADMAP.md) M1)
-- [ ] CUDA step 3: attention, softmax cross-entropy, embeddings and dropout on the GPU, so that the activations stay there too
+- [x] CUDA step 2: tensors with a GPU copy; Linear, LayerNorm, GELU, residual adds, gradient clipping and AdamW run on the GPU, so parameters, gradients and optimizer state stay there ([chapter 6.13](docs/06_results.md), diagrams in [chapter 8.21](docs/08_diagrams.md))
+- [x] Measure CUDA step 2 against step 1 and the CPU, and check that CPU-only runs did not get slower ([chapter 6.13](docs/06_results.md))
+- [x] CUDA step 3: attention, softmax cross-entropy (with the chat loss mask), embeddings and dropout on the GPU, so a GPT training step copies no tensor between host and GPU: 56× the CPU for C384, GPT-2 fine-tuning with 1,024 positions 11× faster than step 2 ([chapter 6.14](docs/06_results.md))
 
 Next (tooling and quality):
 - [ ] Register the project on Coverity Scan and add the `COVERITY_SCAN_TOKEN` / `COVERITY_SCAN_EMAIL` secrets (repository owner; [chapter 7.2](docs/07_ci.md))

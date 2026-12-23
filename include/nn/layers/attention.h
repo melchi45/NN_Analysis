@@ -13,6 +13,12 @@
 //   rope        rotary position embedding: q and k of position p are rotated
 //               by angles p * theta^(-2i/hs) before the dot product, so the
 //               score depends only on the relative distance between positions
+//
+// CUDA builds: when the qkv product ran on the GPU (or the attention is large
+// enough), RoPE, the scores, the softmax, dropout and the weighted sum run on
+// the GPU too (src/cuda_kernels.cu), and so does backward. Attention dropout
+// then uses the GPU masks described in dropout.h. The KV-cache paths stay on
+// the CPU.
 #pragma once
 
 #include <vector>
@@ -82,6 +88,8 @@ private:
     real rope_theta_ = real(10000);
     Rng* rng_ = nullptr;
     bool drop_applied_ = false;
+    bool on_device_ = false;            // the last forward() ran on the GPU
+    unsigned long long drop_seed_ = 0;  // its dropout mask (GPU hash seed)
     Tensor qkv_out_;    // [B, T, 3C] (q and k rotated when rope)
     Tensor att_;        // [B, NH, T, T] softmax probabilities
     Tensor drop_mask_;  // [B, NH, T, T] when dropout was applied

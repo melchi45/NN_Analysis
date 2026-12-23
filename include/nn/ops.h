@@ -39,6 +39,10 @@ int num_threads();
 //                   on the CPU, where copying to the GPU would cost more than
 //                   it saves). Default 2^22; environment NN_CUDA_MIN_WORK.
 // cuda_gemm_calls(): matrix products run on the GPU so far.
+// cuda_tensor_downloads() / cuda_tensor_uploads(): copies of whole tensors
+//                   between host and GPU so far (Tensor's own copies; token
+//                   ids, targets and the loss are not tensors and not
+//                   counted). Used to check that activations stay on the GPU.
 // backend_info():   one line describing the backend, for program output.
 // cuda_synchronize(): wait until all queued GPU work has finished. GPU
 //                   operations return before the GPU is done, so timing
@@ -51,6 +55,8 @@ bool cuda_enabled();
 void set_cuda_min_work(long long n);
 long long cuda_min_work();
 long long cuda_gemm_calls();
+long long cuda_tensor_downloads();
+long long cuda_tensor_uploads();
 std::string backend_info();
 void cuda_synchronize();
 
