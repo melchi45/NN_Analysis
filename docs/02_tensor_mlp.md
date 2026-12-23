@@ -181,6 +181,24 @@ A product of an $M\times K$ and a $K\times N$ matrix does $2MKN$ floating-point 
 
 Packing costs a copy of the whole weight matrix, which pays off only when many rows share it. Products with fewer than 16 rows (decoding: one row per sequence) skip it and read $B$ in place, 8 columns at a time; the chain of multiply-adds per element is the same, so the bits are too. The CMake option `NN_AVX2` (ON on x86-64) compiles for AVX2 and FMA; on a CPU older than Haswell (2013) the programs stop with an illegal instruction, and `-DNN_AVX2=OFF` builds the portable kernel. Results: chapter 6.28.
 
+### 2.8.1 The loops around the products
+
+Once the products were fast, a CPU training step spent most of its time elsewhere (chapter 6.28, observation 3). Three changes (chapter 6.29) took most of that time away.
+
+**Attention as matrix products.** For one (batch, head) pair with queries $Q$, keys $K$ and values $V$ ($T\times h_s$ each), attention is two products around a softmax:
+
+$$S = Q K^{\top}\ (T\times T\times h_s), \qquad P = \mathrm{softmax}(S / \sqrt{h_s})\ \text{per row, causal}, \qquad O = P V.$$
+
+The loop version computed each score as a dot product and each output row as a weighted sum, one row at a time. Now both go through `gemm` of chapter 2.8, with the strides of the `qkv` tensor, in blocks of 64 query rows. A block $[t_0, t_1)$ needs only the keys before $t_1$, so the products skip the zero upper triangle except inside the block, which is set to zero after the softmax. The backward pass is four products, again only over the lower triangle, with $W$ the weights (times the dropout mask) and $dS$ the softmax gradient times $1/\sqrt{h_s}$:
+
+$$dW = dO\, V^{\top}, \qquad dV \mathrel{+}= W^{\top} dO, \qquad dQ \mathrel{+}= dS\, K, \qquad dK \mathrel{+}= dS^{\top} Q.$$
+
+Decoding with the KV cache (`attend_cached`) calls the same `gemm` for one query row. Each score and each output element is then the same chain of multiply-adds as in the full forward pass: the extra terms of the full pass have weight exactly 0 and add exactly 0. So cached generation still gives the same bits as recomputing (`test_lm`). The forward pass runs the (pair, row block) tasks in parallel. The backward pass runs pairs in parallel, or lets `gemm` split each product when there are fewer pairs than threads and each pair is large.
+
+**Reused buffers.** A `Tensor` keeps its values in a `std::vector`, and every layer returns a new tensor. A large block comes fresh from the operating system, and each of its pages faults on first touch, so a training step paid for faulting in all its activations, gradients and the copies of the layer inputs, every step. Tensor memory now comes from a pool (`src/tensor.cpp`): blocks of 256 KiB and more are kept when they are freed and handed out again for the same size, up to 4 GiB in all. A training step frees and allocates the same shapes every time, so after the first step nearly every allocation is a reuse. Filling a new tensor and copying a large one run on all threads. This was the largest single gain: it doubled the C384 training throughput by itself.
+
+**GELU with a vector `tanh`.** With AVX2, GELU computes $\tanh u = (e^{2u}-1)/(e^{2u}+1)$ eight values at a time, with $e^x$ from the Cephes single-precision polynomial ($2^n$ times a degree-6 polynomial on $[-\ln 2/2, \ln 2/2]$).[^cephes] Against the exact formula in double precision the largest error is $1.5\cdot 10^{-7}$ for the forward pass and $2\cdot 10^{-6}$ (relative) for the backward pass, where $1-\tanh^2$ loses digits as $\tanh$ nears 1 (`test_core`). The last partial block of 8 goes through a padded copy, so a value's result does not depend on its position. The portable build keeps `std::tanh`.
+
 ---
 
 ### Sources
@@ -194,6 +212,7 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^bengio2012]: Y. Bengio, "Practical recommendations for gradient-based training of deep architectures," arXiv:1206.5533, 2012 (mini-batches, finite-difference gradient checking).
 [^goto]: K. Goto and R. A. van de Geijn, "Anatomy of high-performance matrix multiplication," *ACM Transactions on Mathematical Software* 34(3), article 12, 2008.
 [^blis]: F. G. Van Zee and R. A. van de Geijn, "BLIS: A framework for rapidly instantiating BLAS functionality," *ACM Transactions on Mathematical Software* 41(3), article 14, 2015 (the 6 × 16 AVX2 micro-kernel of its Haswell configuration).
+[^cephes]: S. L. Moshier, *Cephes Mathematical Library*, `expf.c` (single-precision exponential: range reduction by $\ln 2$ split into two constants, degree-6 polynomial), https://www.netlib.org/cephes/.
 [^openmp]: OpenMP Architecture Review Board, *OpenMP C and C++ Application Program Interface*, Version 2.0, March 2002.
 [^llmc]: A. Karpathy, *llm.c*, https://github.com/karpathy/llm.c (explicit forward/backward passes of GPT-2 in C; used as inspiration, no code copied).
 [^relu]: V. Nair and G. E. Hinton, "Rectified linear units improve restricted Boltzmann machines," *ICML*, 2010.

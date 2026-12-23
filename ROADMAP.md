@@ -15,7 +15,8 @@ Last updated: 2026-12-23.
 | CPU vs. CUDA learning curves | merged (PR #8) | chapter 6.12 |
 | CUDA step 2: tensors with a GPU copy | merged (PR #10); measured in 6.13 (PR #28): CPU builds not slower | chapters 5.2, 6.13, 8.21–8.24 |
 | CUDA step 3: every activation of a training step on the GPU | PR #28 (M1 and M2) | chapters 5.2, 6.14, 8.21–8.24 |
-| M3, first part: cache-blocked matrix multiplication, AVX2, parallel LayerNorm/embedding/AdamW loops | this PR: products 6–16×, CPU training 3.0–4.4×, KV-cache generation 2.3× | chapters 2.2, 2.7, 2.8, 5.1, 6.28, 8.28 |
+| M3, first part: cache-blocked matrix multiplication, AVX2, parallel LayerNorm/embedding/AdamW loops | merged (PR #29, CI fix PR #30): products 6–16×, CPU training 3.0–4.4×, KV-cache generation 2.3× | chapters 2.2, 2.7, 2.8, 5.1, 6.28, 8.28 |
+| M3, second part: attention as products, reused tensor buffers, AVX2 GELU | this PR: CPU training another 1.7–2.9×, MSVC within 1.1× of GCC | chapters 2.8.1, 6.29, 8.29 |
 | Chapter 2.2.1: one matrix product = the neurons of chapter 1 | merged (PR #10) | `docs/02_tensor_mlp.md`, `docs/images/neuron_to_matrix*.svg`, chapter 8.25 |
 | M6 step 1: chat format and supervised fine-tuning | merged (PRs #12, #13): 99.9 % exact match on unseen synthetic requests | `include/nn/data/chat.h`, sections 4.19, 5.4, 6.15, 8.26 |
 | CI: CUDA build without a GPU (Ubuntu GCC, Windows MSVC) | merged (PR #14) | chapter 7.1 ⑤ |
@@ -80,7 +81,7 @@ Outcome (6.14):
 - **Done (2026-12-23, chapter 6.28).** Cache-blocked matrix multiplication (`src/gemm.cpp`, chapter 2.8): packed panels and a 6 × 16 AVX2 micro-kernel; 83–98 GFLOP/s on one thread (before: 5–20), up to 590 GFLOP/s on 20. Each element is one chain of multiply-adds in a fixed order, so results do not depend on the threads or the batch. No BLAS backend: the kernel is within about 15 % of one core's peak at base clock, so a library would add a dependency for little gain.
 - **Done (2026-12-23, chapter 6.28).** AVX2 + FMA for MSVC and GCC (`NN_AVX2`, ON on x86-64), measured against GCC 15.2: the products run at the same speed with both compilers; GCC trains 1.5–1.6× faster because it vectorizes the other loops better.
 - **Done (2026-12-23, chapter 2.7).** The serial CPU loops (AdamW, SGD, LayerNorm parameter gradients, embedding backward, gradient norm) run on all threads, with results independent of the thread count.
-- Vectorize the loops outside the products (attention scores and weighted sums, softmax, LayerNorm, GELU) so that MSVC catches up with GCC: they now take most of a CPU training step (6.28, observation 3).
+- **Done (2026-12-23, chapter 6.29).** The loops outside the products: attention runs as blocked products (7× faster), large tensor buffers are reused instead of faulted in again every step (the largest gain: 2× by itself), GELU computes `tanh` with AVX2. CPU training 1.7–2.9× faster than after the first part; with 12 threads GCC trains 1.1× faster than MSVC (was 1.55×).
 - Mixed precision (bf16/fp16) storage, after M2 so that the GPU path gets it too
 
 ### M4. Models and training
