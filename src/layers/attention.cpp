@@ -137,20 +137,20 @@ Tensor CausalSelfAttention::forward(const Tensor& x) {
     //   scores = Q K^T (only the columns up to the block's last row: causal),
     //   out = P V, with P the softmax weights (times the dropout mask).
     // Each element is one gemm chain, the same one attend_cached() computes
-    // for a single row, so cached generation gives the same bits. Pairs run
-    // in parallel when there are enough of them; otherwise gemm itself does.
-    const int pairs = B * NH;
-    const bool outer = pairs >= omp_threads() && static_cast<long long>(pairs) * T * T * hs >= 32768;
-#pragma omp parallel for schedule(dynamic) if (outer)
-    for (int bh = 0; bh < pairs; ++bh) {
-        const int b = bh / NH, h = bh % NH;
+    // for a single row, so cached generation gives the same bits. Every
+    // (pair, row block) is independent: they are the parallel tasks.
+    const int pairs = B * NH, nblk = (T + kRowBlock - 1) / kRowBlock;
+#pragma omp parallel for schedule(dynamic) if (static_cast<long long>(pairs) * T * T * hs >= 32768)
+    for (int task = 0; task < pairs * nblk; ++task) {
+        const int bh = task / nblk, b = bh / NH, h = bh % NH;
         const real* Qb = Q + static_cast<size_t>(b) * T * ld + h * hs;
         const size_t abase = static_cast<size_t>(bh) * T * T;
         real* A = att_.data() + abase;
         const real* Mk = drop_applied_ ? drop_mask_.data() + abase : nullptr;
         real* Ob = out.data() + static_cast<size_t>(b) * T * C + h * hs;
         std::vector<real>& pbuf = scratch(0);
-        for (int t0 = 0; t0 < T; t0 += kRowBlock) {
+        {
+            const int t0 = (task % nblk) * kRowBlock;
             const int rows = std::min(kRowBlock, T - t0), t1 = t0 + rows;
             gemm::gemm(rows, t1, hs, Qb + t0 * ld, ld, 1, Qb + C, 1, ld, A + static_cast<size_t>(t0) * T, T);
             for (int t = t0; t < t1; ++t) {
@@ -287,9 +287,13 @@ Tensor CausalSelfAttention::backward(const Tensor& dy) {
     //   dW = dO V^T, then the softmax backward dS = att * (dW*mask - rowdot) * scale,
     //   dV += W^T dO,  dQ += dS K,  dK += dS^T Q.
     // All four products skip the zero upper triangle. A pair writes only its
-    // own head's columns of dqkv for batch b, so pairs run in parallel.
+    // own head's columns of dqkv for batch b, so pairs run in parallel. With
+    // fewer pairs than threads and large pairs, gemm splits each product
+    // instead; small pairs stay one task each (waking every thread for a
+    // small product costs more than it saves).
     const int pairs = B * NH;
-    const bool outer = pairs >= omp_threads() && static_cast<long long>(pairs) * T * T * hs >= 32768;
+    const bool outer = (pairs >= omp_threads() || static_cast<long long>(T) * T * hs < (1LL << 20)) &&
+                       static_cast<long long>(pairs) * T * T * hs >= 32768;
 #pragma omp parallel for schedule(dynamic) if (outer)
     for (int bh = 0; bh < pairs; ++bh) {
         const int b = bh / NH, h = bh % NH;
