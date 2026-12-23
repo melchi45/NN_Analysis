@@ -29,6 +29,24 @@ if(NN_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+# AVX2 + FMA on x86-64: the CPU matrix multiplication (src/gemm.cpp) uses a
+# 6x16 AVX2 micro-kernel, and the compilers vectorize the other loops 8 wide.
+# MSVC otherwise targets SSE2 only. Turn it off for CPUs older than Haswell
+# (2013) / Excavator (2015), which stop with an illegal instruction.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|x64)$")
+  set(NN_AVX2_DEFAULT ON)
+else()
+  set(NN_AVX2_DEFAULT OFF)
+endif()
+option(NN_AVX2 "Compile for AVX2 + FMA (x86-64)" ${NN_AVX2_DEFAULT})
+if(NN_AVX2)
+  if(MSVC)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/arch:AVX2>)
+  else()
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-mavx2> $<$<COMPILE_LANGUAGE:CXX>:-mfma>)
+  endif()
+endif()
+
 # Put every executable in <build>/bin so the apps are easy to find.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 foreach(cfg Debug Release RelWithDebInfo MinSizeRel)
@@ -72,6 +90,7 @@ endif()
 set(NN_SOURCES
   src/tensor.cpp
   src/ops.cpp
+  src/gemm.cpp
   src/module.cpp
   src/loss.cpp
   src/optim.cpp
@@ -127,6 +146,7 @@ endfunction()
 
 nn_add_library(nn)
 
+message(STATUS "NN_Analysis: AVX2 + FMA ${NN_AVX2}")
 if(OpenMP_CXX_FOUND)
   message(STATUS "NN_Analysis: OpenMP enabled")
 else()

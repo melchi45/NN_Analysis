@@ -44,9 +44,10 @@ $$
 
 $G^\top X$ collects the weight gradients $\delta_k a_j$ of chapter 1 for all $k, j$ and all samples at once. $GW$ collects the hidden-layer errors $\sum_k w_{kj}\delta_k$. **The equations are the same; only the unit of computation changed.**
 
-Implementation: `src/ops.cpp`
-- `linear_forward`: every row $n$ is independent, so the loop over rows is parallelized with OpenMP. The dot product uses 8 independent accumulators, so the compiler can vectorize it with SIMD without `-ffast-math`.[^ieee754]
-- `linear_backward`: $dX$ is parallelized over rows and $dW$ over output neurons $o$. Each thread writes only its own rows, so there are no race conditions.
+Implementation: `src/ops.cpp`, `src/gemm.cpp`
+- All three products go through one cache-blocked matrix multiplication, $C \mathrel{+}= AB$, that reads $A$ and $B$ through strides: $XW^\top$, $GW$ and $G^\top X$ are the same routine with different strides, so nothing is transposed in memory first. Section 2.8 explains the blocking.
+- Each element of the result is one chain of multiply-adds in a fixed order, $c \leftarrow c + a_p b_p$ for $p = 0, 1, \dots$, starting from the bias (or from the gradient already accumulated). A row therefore gives the same bits whether it is multiplied alone (decoding one token) or together with thousands of others (training, batched prefill), and whatever the number of threads.[^ieee754]
+- $\partial L / \partial b$ is a column sum of $G$; each thread owns 64 columns and adds the rows in order.
 - With `-DNN_USE_CUDA=ON`, large products ($N \cdot I \cdot O \ge 2^{22}$) run the same three equations as cuBLAS GEMMs instead (`src/ops_cuda.cpp`); the comment at the top of that file maps each equation to its column-major call. Measurements are in chapter 6.11.
 - Work below $N\cdot I\cdot O < 2^{15}$ is not parallelized, because opening a parallel region costs more than the computation (tiny networks such as iris).
 
@@ -163,6 +164,22 @@ Putting `#pragma omp parallel for` before a loop splits its independent iteratio
 - MSVC only supports OpenMP 2.0[^openmp], so loop variables are always signed `int` and `collapse` is not used.
 - Cygwin's libgomp has a very large delay per parallel region, so the default is OFF on Cygwin.
 - The number of threads is controlled with the environment variable `OMP_NUM_THREADS`.
+- Every parallel loop gives the same result for any number of threads: a thread owns whole output elements, columns or rows, and sums are never split by thread. The parameter gradients of LayerNorm (64 columns per thread), the embedding backward pass (one task per token id, its rows added in their original order), AdamW and SGD (element-wise) and the gradient norm (fixed blocks of $2^{14}$ elements, added in order) follow this rule.
+
+---
+
+## 2.8 Cache-blocked matrix multiplication
+
+A product of an $M\times K$ and a $K\times N$ matrix does $2MKN$ floating-point operations on only $MK + KN$ inputs, so each input can be used many times. A plain triple loop does not use that: it streams one operand from main memory again for every row. Until M3 the CPU path computed each output as a dot product of two rows and reached 50–70 GFLOP/s on 20 threads, about 5 % of what the processor can do (chapter 6.5).
+
+`src/gemm.cpp` follows the layout of Goto and van de Geijn and of BLIS:[^goto][^blis]
+
+1. **Pack B.** A $K_c \times N$ slice of $B$ ($K_c = 256$) is copied into panels of $NR$ columns, stored so that the micro-kernel reads them in order. A $K_c\times NR$ panel (16 KB) fits in the L1 cache.
+2. **Pack A.** Each task copies an $M_c \times K_c$ block of $A$ ($M_c = 96$, 96 KB, fits in L2) into panels of $MR$ rows.
+3. **Micro-kernel.** An $MR \times NR$ tile of $C$ stays in registers while $p$ runs over the $K_c$ columns: per step, one row of the $B$ panel and $MR$ values of $A$ give $MR \cdot NR$ multiply-adds. With AVX2 the tile is $6\times 16$: 12 registers of 8 floats hold the tile, 2 hold the row of $B$, 1 a broadcast value of $A$, out of 16. Without AVX2 (other CPUs, the double-precision test build) the same loop in plain C++ uses a $4\times 8$ tile that compilers vectorize with SSE2 or NEON.
+4. **Threads.** The tasks are $M_c \times N_t$ tiles of $C$ ($N_t$ up to 256 columns, narrower when there are few rows so that every thread gets one). A tile of $C$ belongs to one thread, and the $K_c$ slices are added in order, so the sums do not depend on the threads.
+
+Packing costs a copy of the whole weight matrix, which pays off only when many rows share it. Products with fewer than 16 rows (decoding: one row per sequence) skip it and read $B$ in place, 8 columns at a time; the chain of multiply-adds per element is the same, so the bits are too. The CMake option `NN_AVX2` (ON on x86-64) compiles for AVX2 and FMA; on a CPU older than Haswell (2013) the programs stop with an illegal instruction, and `-DNN_AVX2=OFF` builds the portable kernel. Results: chapter 6.28.
 
 ---
 
@@ -175,6 +192,8 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^boxmuller]: G. E. P. Box and M. E. Muller, "A note on the generation of random normal deviates," *Annals of Mathematical Statistics* 29(2), 610–611, 1958.
 [^shuffle]: R. Durstenfeld, "Algorithm 235: Random permutation," *Communications of the ACM* 7(7), 420, 1964 (Fisher–Yates shuffle).
 [^bengio2012]: Y. Bengio, "Practical recommendations for gradient-based training of deep architectures," arXiv:1206.5533, 2012 (mini-batches, finite-difference gradient checking).
+[^goto]: K. Goto and R. A. van de Geijn, "Anatomy of high-performance matrix multiplication," *ACM Transactions on Mathematical Software* 34(3), article 12, 2008.
+[^blis]: F. G. Van Zee and R. A. van de Geijn, "BLIS: A framework for rapidly instantiating BLAS functionality," *ACM Transactions on Mathematical Software* 41(3), article 14, 2015 (the 6 × 16 AVX2 micro-kernel of its Haswell configuration).
 [^openmp]: OpenMP Architecture Review Board, *OpenMP C and C++ Application Program Interface*, Version 2.0, March 2002.
 [^llmc]: A. Karpathy, *llm.c*, https://github.com/karpathy/llm.c (explicit forward/backward passes of GPT-2 in C; used as inspiration, no code copied).
 [^relu]: V. Nair and G. E. Hinton, "Rectified linear units improve restricted Boltzmann machines," *ICML*, 2010.

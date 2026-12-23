@@ -95,15 +95,21 @@ Tensor LayerNorm::backward(const Tensor& dy) {
             d[c] = static_cast<real>(rs * (dn - m1 - xh[c] * m2));
         }
     }
-    // Parameter gradients summed over rows (serial: avoids write races)
+    // Parameter gradients summed over rows. Each thread owns a block of 64
+    // columns and adds the rows in order: no write races, and the same sums
+    // whatever the number of threads.
     real* dgamma = gamma.grad.data();
     real* dbeta = beta.grad.data();
-    for (int n = 0; n < N; ++n) {
-        const real* g = dydata + static_cast<size_t>(n) * C;
-        const real* xh = xhdata + static_cast<size_t>(n) * C;
-        for (int c = 0; c < C; ++c) {
-            dgamma[c] += g[c] * xh[c];
-            dbeta[c] += g[c];
+#pragma omp parallel for schedule(static) if (static_cast<long long>(N) * C >= 65536)
+    for (int cb = 0; cb < C; cb += 64) {
+        const int ce = C < cb + 64 ? C : cb + 64;
+        for (int n = 0; n < N; ++n) {
+            const real* g = dydata + static_cast<size_t>(n) * C;
+            const real* xh = xhdata + static_cast<size_t>(n) * C;
+            for (int c = cb; c < ce; ++c) {
+                dgamma[c] += g[c] * xh[c];
+                dbeta[c] += g[c];
+            }
         }
     }
     return dx;

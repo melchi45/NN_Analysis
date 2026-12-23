@@ -10,6 +10,8 @@
 #include <omp.h>
 #endif
 
+#include "gemm.h"
+
 #ifdef NN_USE_CUDA
 #include "ops_cuda.h"
 #endif
@@ -102,7 +104,7 @@ void cuda_synchronize() {
 
 std::string backend_info() {
     std::ostringstream os;
-    os << "CPU " << num_threads() << " thread(s)";
+    os << "CPU " << num_threads() << " thread(s), gemm " << gemm::kernel_name();
 #ifdef NN_USE_CUDA
     if (!cuda_settings().enabled)
         os << "; CUDA off (NN_CUDA=0)";
@@ -134,60 +136,46 @@ void linear_backward(real* dx, real* dW, real* db, const real* dy, const real* x
 
 namespace {
 
+// Both directions go through the cache-blocked gemm (src/gemm.cpp). Each
+// output element is one chain of fused multiply-adds in a fixed order, so a
+// row gives the same bits whether it is multiplied alone (decoding) or with
+// thousands of others (training, batched prefill).
 void cpu_linear_forward(real* y, const real* x, const real* W, const real* b, int N, int I, int O) {
-    // Each output row is independent -> parallel over rows.
-    // (MSVC only supports OpenMP 2.0: signed int loop variables, no collapse.)
-    const bool par = static_cast<long long>(N) * I * O >= kParallelWork;
-    (void)par;
-#pragma omp parallel for schedule(static) if (par)
+    // y = b + x W^T: B(i, o) = W[o * I + i]
     for (int n = 0; n < N; ++n) {
-        const real* xr = x + static_cast<size_t>(n) * I;
         real* yr = y + static_cast<size_t>(n) * O;
-        for (int o = 0; o < O; ++o) {
-            const real* wr = W + static_cast<size_t>(o) * I;
-            // 8 independent partial sums: lets the compiler use SIMD without
-            // -ffast-math (a single running sum forces strict sequential order).
-            real acc[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-            int i = 0;
-            for (; i + 8 <= I; i += 8)
-                for (int k = 0; k < 8; ++k) acc[k] += xr[i + k] * wr[i + k];
-            real s = b ? b[o] : real(0);
-            for (; i < I; ++i) s += xr[i] * wr[i];
-            yr[o] = s + ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
-        }
+        if (b)
+            std::copy(b, b + O, yr);
+        else
+            std::fill(yr, yr + O, real(0));
     }
+    gemm::gemm(N, O, I, x, I, 1, W, 1, I, y, O);
 }
 
 void cpu_linear_backward(real* dx, real* dW, real* db, const real* dy, const real* x, const real* W,
                          int N, int I, int O) {
-    const bool par = static_cast<long long>(N) * I * O >= kParallelWork;
-    (void)par;
     if (dx) {
-#pragma omp parallel for schedule(static) if (par)
-        for (int n = 0; n < N; ++n) {
-            real* dxr = dx + static_cast<size_t>(n) * I;
-            const real* dyr = dy + static_cast<size_t>(n) * O;
-            std::fill(dxr, dxr + I, real(0));
-            for (int o = 0; o < O; ++o) {
-                const real d = dyr[o];
-                const real* wr = W + static_cast<size_t>(o) * I;
-                for (int i = 0; i < I; ++i) dxr[i] += d * wr[i];
-            }
-        }
+        // dx = dy W
+        std::fill(dx, dx + static_cast<size_t>(N) * I, real(0));
+        gemm::gemm(N, I, O, dy, O, 1, W, I, 1, dx, I);
     }
-    // Each weight row o is written by exactly one thread -> no races.
+    // dW += dy^T x: A(o, n) = dy[n * O + o]
+    gemm::gemm(O, I, N, dy, 1, O, x, I, 1, dW, I);
+    if (db) {
+        // Column sums of dy, 64 columns per thread at a time (MSVC only
+        // supports OpenMP 2.0: signed int loop variables, no collapse).
+        const bool par = static_cast<long long>(N) * O >= kParallelWork;
+        (void)par;
 #pragma omp parallel for schedule(static) if (par)
-    for (int o = 0; o < O; ++o) {
-        real* dwr = dW + static_cast<size_t>(o) * I;
-        real bsum = 0;
-        for (int n = 0; n < N; ++n) {
-            const real d = dy[static_cast<size_t>(n) * O + o];
-            if (d == real(0)) continue;
-            const real* xr = x + static_cast<size_t>(n) * I;
-            for (int i = 0; i < I; ++i) dwr[i] += d * xr[i];
-            bsum += d;
+        for (int ob = 0; ob < O; ob += 64) {
+            const int oe = std::min(O, ob + 64);
+            real acc[64] = {};
+            for (int n = 0; n < N; ++n) {
+                const real* dyr = dy + static_cast<size_t>(n) * O;
+                for (int o = ob; o < oe; ++o) acc[o - ob] += dyr[o];
+            }
+            for (int o = ob; o < oe; ++o) db[o] += acc[o - ob];
         }
-        if (db) db[o] += bsum;
     }
 }
 
