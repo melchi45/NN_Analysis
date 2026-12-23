@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798006496604,
+  "lastUpdate": 1798009031691,
   "repoUrl": "https://github.com/melchi45/NN_Analysis",
   "entries": {
     "nn_bench throughput": [
@@ -1995,6 +1995,95 @@ window.BENCHMARK_DATA = {
           {
             "name": "gpt L4 C128 T64 B8 prefill 8 prompts (batched)",
             "value": 64668.1,
+            "unit": "tokens/s"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "melchi45@gmail.com",
+            "name": "Youngho Kim",
+            "username": "melchi45"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "65e95128c05fdcda0ac962d905b571afe1ce6990",
+          "message": "Merge pull request #30 from melchi45/fix/m3-ci\n\nFix the CI after M3: chat SFT test robust to rounding; no contraction in gemm.cpp",
+          "timestamp": "2026-12-23T15:56:07+09:00",
+          "tree_id": "0ec5ce49850fa5090dd9bd4dd3ca1740d069681d",
+          "url": "https://github.com/melchi45/NN_Analysis/commit/65e95128c05fdcda0ac962d905b571afe1ce6990"
+        },
+        "date": 1798009031056,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "linear 256x256x256 forward",
+            "value": 139.71,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 256x256x256 backward",
+            "value": 153.378,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 forward",
+            "value": 184.89,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 backward",
+            "value": 173.628,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 forward",
+            "value": 182.157,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 backward",
+            "value": 189.943,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 train throughput",
+            "value": 16162.2,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (recompute)",
+            "value": 723.512,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (KV cache)",
+            "value": 5952.36,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (one by one)",
+            "value": 5926.17,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (batched)",
+            "value": 12945.5,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 prefill 8 prompts (one by one)",
+            "value": 21448,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 prefill 8 prompts (batched)",
+            "value": 42179.9,
             "unit": "tokens/s"
           }
         ]
