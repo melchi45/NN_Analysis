@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
@@ -47,8 +48,68 @@ size_t shape_numel(const std::vector<int>& shape) {
     return shape.empty() ? 0 : n;
 }
 
+namespace detail {
+namespace {
+constexpr size_t kPoolMin = size_t(1) << 18;      // smaller blocks: plain new/delete
+constexpr size_t kPoolCap = size_t(4) << 30;      // most bytes kept for reuse
+constexpr std::align_val_t kAlign{64};
+
+struct Pool {
+    std::mutex m;
+    std::multimap<size_t, void*> free_blocks;
+    size_t cached = 0;
+};
+Pool& pool() {
+    static Pool* p = new Pool;  // never destroyed: tensors may outlive statics
+    return *p;
+}
+size_t rounded(size_t bytes) { return (bytes + 4095) & ~size_t(4095); }
+}  // namespace
+
+void* pool_alloc(size_t bytes) {
+    if (bytes < kPoolMin) return ::operator new(bytes, kAlign);
+    const size_t sz = rounded(bytes);
+    {
+        Pool& p = pool();
+        std::lock_guard<std::mutex> lock(p.m);
+        auto it = p.free_blocks.find(sz);
+        if (it != p.free_blocks.end()) {
+            void* b = it->second;
+            p.free_blocks.erase(it);
+            p.cached -= sz;
+            return b;
+        }
+    }
+    return ::operator new(sz, kAlign);
+}
+
+void pool_free(void* ptr, size_t bytes) noexcept {
+    if (!ptr) return;
+    if (bytes < kPoolMin) {
+        ::operator delete(ptr, kAlign);
+        return;
+    }
+    const size_t sz = rounded(bytes);
+    {
+        Pool& p = pool();
+        std::lock_guard<std::mutex> lock(p.m);
+        if (p.cached + sz <= kPoolCap) {
+            p.free_blocks.emplace(sz, ptr);
+            p.cached += sz;
+            return;
+        }
+    }
+    ::operator delete(ptr, kAlign);
+}
+}  // namespace detail
+
 Tensor::Tensor(std::vector<int> shape, real fill)
-    : shape_(std::move(shape)), numel_(shape_numel(shape_)), data_(numel_, fill) {}
+    : shape_(std::move(shape)), numel_(shape_numel(shape_)), data_(numel_) {
+    real* d = data_.data();
+    const long long n = static_cast<long long>(numel_);
+#pragma omp parallel for schedule(static) if (n >= (1LL << 18))
+    for (long long i = 0; i < n; ++i) d[i] = fill;
+}
 
 Tensor Tensor::device(std::vector<int> shape) {
     Tensor t;
@@ -67,10 +128,24 @@ void Tensor::copy_from(const Tensor& o) {
     shape_ = o.shape_;
     numel_ = o.numel_;
     const int st = o.state_.load(std::memory_order_acquire);
-    if (st & kHost)
-        data_ = o.data_;
-    else
+    if (st & kHost) {
+        // Large copies (the inputs layers keep for backward) in parallel.
+        const size_t n = o.data_.size();
+        if (data_.size() != n) {
+            decltype(data_) fresh(n);
+            data_.swap(fresh);
+        }
+        const real* src = o.data_.data();
+        real* dst = data_.data();
+        const long long chunks = static_cast<long long>((n + 65535) / 65536);
+#pragma omp parallel for schedule(static) if (chunks >= 4)
+        for (long long c = 0; c < chunks; ++c) {
+            const size_t i0 = static_cast<size_t>(c) * 65536;
+            std::memcpy(dst + i0, src + i0, std::min<size_t>(65536, n - i0) * sizeof(real));
+        }
+    } else {
         data_.clear();
+    }
 #ifdef NN_USE_CUDA
     if ((st & kDevice) && numel_) {
         ensure_device_alloc();
