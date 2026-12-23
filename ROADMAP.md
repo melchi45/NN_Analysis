@@ -13,8 +13,9 @@ Last updated: 2026-12-23.
 | Tooling (sanitizers, benchmark history, attention maps, steepness port) | done; two owner actions open (see M5) | chapter 7 |
 | CUDA step 1: large linear products with cuBLAS | merged (PR #7) | chapters 5.2, 6.11 |
 | CPU vs. CUDA learning curves | merged (PR #8) | chapter 6.12 |
-| CUDA step 2: tensors with a GPU copy | merged (PR #10); measured in 6.13 (this PR): CPU builds not slower | chapters 5.2, 6.13, 8.21–8.24 |
-| CUDA step 3: every activation of a training step on the GPU | this PR (M1 and M2) | chapters 5.2, 6.14, 8.21–8.24 |
+| CUDA step 2: tensors with a GPU copy | merged (PR #10); measured in 6.13 (PR #28): CPU builds not slower | chapters 5.2, 6.13, 8.21–8.24 |
+| CUDA step 3: every activation of a training step on the GPU | PR #28 (M1 and M2) | chapters 5.2, 6.14, 8.21–8.24 |
+| M3, first part: cache-blocked matrix multiplication, AVX2, parallel LayerNorm/embedding/AdamW loops | this PR: products 6–16×, CPU training 3.0–4.4×, KV-cache generation 2.3× | chapters 2.2, 2.7, 2.8, 5.1, 6.28, 8.28 |
 | Chapter 2.2.1: one matrix product = the neurons of chapter 1 | merged (PR #10) | `docs/02_tensor_mlp.md`, `docs/images/neuron_to_matrix*.svg`, chapter 8.25 |
 | M6 step 1: chat format and supervised fine-tuning | merged (PRs #12, #13): 99.9 % exact match on unseen synthetic requests | `include/nn/data/chat.h`, sections 4.19, 5.4, 6.15, 8.26 |
 | CI: CUDA build without a GPU (Ubuntu GCC, Windows MSVC) | merged (PR #14) | chapter 7.1 ⑤ |
@@ -76,9 +77,10 @@ Outcome (6.14):
 
 ### M3. CPU performance
 
-- Cache-blocked matrix multiplication; optional BLAS backend
-- `/arch:AVX2` for MSVC, measured against GCC
-- Parallelize the remaining single-threaded CPU parts (AdamW, LayerNorm parameter gradients, embedding backward). These run on the GPU after step 2/3 only for large tensors, so the CPU path still needs them.
+- **Done (2026-12-23, chapter 6.28).** Cache-blocked matrix multiplication (`src/gemm.cpp`, chapter 2.8): packed panels and a 6 × 16 AVX2 micro-kernel; 83–98 GFLOP/s on one thread (before: 5–20), up to 590 GFLOP/s on 20. Each element is one chain of multiply-adds in a fixed order, so results do not depend on the threads or the batch. No BLAS backend: the kernel is within about 15 % of one core's peak at base clock, so a library would add a dependency for little gain.
+- **Done (2026-12-23, chapter 6.28).** AVX2 + FMA for MSVC and GCC (`NN_AVX2`, ON on x86-64), measured against GCC 15.2: the products run at the same speed with both compilers; GCC trains 1.5–1.6× faster because it vectorizes the other loops better.
+- **Done (2026-12-23, chapter 2.7).** The serial CPU loops (AdamW, SGD, LayerNorm parameter gradients, embedding backward, gradient norm) run on all threads, with results independent of the thread count.
+- Vectorize the loops outside the products (attention scores and weighted sums, softmax, LayerNorm, GELU) so that MSVC catches up with GCC: they now take most of a CPU training step (6.28, observation 3).
 - Mixed precision (bf16/fp16) storage, after M2 so that the GPU path gets it too
 
 ### M4. Models and training

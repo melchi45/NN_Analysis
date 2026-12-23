@@ -33,6 +33,7 @@ All executables are placed in `build/bin/`.
 | Option | Default | Description |
 |---|---|---|
 | `NN_USE_OPENMP` | ON (OFF on Cygwin) | OpenMP parallelization |
+| `NN_AVX2` | ON on x86-64 | compile for AVX2 + FMA: the CPU matrix multiplication uses its 6 × 16 AVX2 micro-kernel (chapter 2.8). CPUs older than Haswell (2013) stop with an illegal instruction; build them with `-DNN_AVX2=OFF` |
 | `NN_BUILD_TESTS` | ON | build the tests and the `nn_f64` (double) library |
 | `NN_SANITIZE` | OFF | GCC/Clang only: build everything with AddressSanitizer + UndefinedBehaviorSanitizer (use with `-DNN_USE_OPENMP=OFF`, see chapter 7.1) |
 | `NN_USE_CUDA` | OFF | run large linear-layer matrix products on an NVIDIA GPU with cuBLAS (see below) |

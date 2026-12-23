@@ -31,6 +31,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.25 | One cell of Y is one neuron on one sample | flowchart | Why does one matrix product replace the neuron-by-neuron loops of chapter 1? |
 | 8.26 | Chat fine-tuning and answering | flowchart | Which tokens are trained in a conversation, and how does an answer end? |
 | 8.27 | DPO preference tuning | flowchart | Where do the pairs come from, what is frozen, and how does one DPO step get its gradient? |
+| 8.28 | The cache-blocked matrix multiplication on the CPU | flowchart | How do the packing, the blocks and the micro-kernel fit into the caches, and why are the sums the same for any number of threads? |
 
 ---
 
@@ -1354,6 +1355,35 @@ flowchart TD
 - **Pairs (top).** The model answers requests whose reference answers are known. Each wrong answer becomes a rejected answer next to the reference. The pairs therefore show the model its own typical mistakes.
 - **The step.** Chosen and rejected rows go through the model as one batch. The DPO weight σ(−z) is large for pairs the model still orders wrongly and small for the rest. Rows in which the two answers agree get gradients that cancel.
 - **Diagnostics.** A rising margin means the objective is working. A falling `chosen` means the model makes both answers less likely; `--sft-weight` counters that (chapter 6.27).
+
+---
+
+## 8.28 Flow: the cache-blocked matrix multiplication on the CPU
+
+```mermaid
+flowchart TD
+    L["ops::linear_forward / linear_backward<br/>XWᵀ, GW, GᵀX as C += A·B with strides"] --> R{"rows M < 16?"}
+    R -- "yes (decoding)" --> FR["few_rows: B read in place,<br/>8 columns at a time; tasks of 64 columns"]
+    R -- no --> JC["for each slice of N (4096 columns)"]
+    JC --> PC["for each K slice of 256, in order"]
+    PC --> PB["pack B: K_c × NR panels<br/>(all threads, then a barrier)"]
+    PB --> T["parallel over tasks: M_c × N_t tiles of C<br/>(N_t ≤ 256, narrower when M is small)"]
+    subgraph TASK["one task (one thread)"]
+        direction TB
+        PA["pack A: M_c × K_c block into MR-row panels<br/>(96 × 256 floats, in L2)"] --> JR["for each B panel (16 KB, in L1)"]
+        JR --> IR["for each A panel"]
+        IR --> MK["micro-kernel: MR × NR tile of C in registers<br/>AVX2: 6 × 16, 12 accumulators, FMA<br/>portable: 4 × 8"]
+    end
+    T --> PA
+    MK --> PC
+    FR --> OUT["each element of C: c ← c + a_p·b_p for p = 0 … K−1<br/>same order on both paths, any thread count"]
+    MK --> OUT
+```
+
+**How to read it.** The loops are those of Goto and van de Geijn and of BLIS (chapter 2.8). From the top down, each level keeps a smaller block in a faster memory: a K slice of B in the L2/L3 cache shared by the threads, a block of A in each core's L2, a panel of B in L1, and a tile of C in registers.
+
+- **The two paths.** With fewer than 16 rows, packing would copy the whole weight matrix for a handful of products, so `few_rows` reads B where it is. It still adds the products of each element in the same order, so a decoded row has the same bits as the same row inside a training batch (the batched-prefill test checks this).
+- **Threads.** A tile of C belongs to one task, and the K slices are added in order. No sum is ever split between threads, so the result does not depend on `OMP_NUM_THREADS`.
 
 ---
 
