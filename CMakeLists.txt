@@ -119,6 +119,15 @@ set(NN_SOURCES
   src/models/gpt2_import.cpp
 )
 
+# The products of src/gemm.cpp add each element's terms in a fixed order on
+# two paths (packed and few rows), which must give the same bits. The AVX2
+# kernel fuses with explicit intrinsics; the portable kernel must not let the
+# compiler fuse a multiply and an add on one path and not the other (Clang
+# fuses by default, -ffp-contract=on), so contraction is off in this file.
+if(NOT MSVC)
+  set_source_files_properties(src/gemm.cpp PROPERTIES COMPILE_OPTIONS -ffp-contract=off)
+endif()
+
 function(nn_add_library target)
   add_library(${target} STATIC ${NN_SOURCES})
   target_include_directories(${target} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
