@@ -22,6 +22,7 @@
 // it decodes to its text, but encode() treats that text as ordinary bytes.
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -36,6 +37,13 @@ namespace nn {
 // give `text` back. A byte that is not valid UTF-8 counts as a symbol
 // (neither letter, number nor space), like punctuation.
 std::vector<std::string> gpt2_split(const std::string& text);
+
+// Where gpt2_split may cut a long text into segments that split the same way
+// on their own: 0, then about every `target` bytes the next position after a
+// newline that stands between two printable ASCII characters, then the text
+// size. Encoding and training run on these segments, so the whole text is
+// never decoded at once and the segments can go to different threads.
+std::vector<size_t> gpt2_segments(const std::string& text, size_t target = size_t(1) << 20);
 
 class ByteBpeTokenizer : public Tokenizer {
 public:
@@ -67,14 +75,15 @@ public:
 
 private:
     void build_index();
-    std::vector<int> encode_chunk(const std::string& chunk) const;
+    using ChunkCache = std::unordered_map<std::string, std::vector<int>>;
+    std::vector<int> encode_chunk(const std::string& chunk, ChunkCache& cache) const;
 
     std::vector<std::pair<int, int>> merges_;      // merge k creates id 256 + k
     std::vector<int> byte_ids_;                    // byte -> id; empty: the identity
     std::vector<std::string> specials_;            // ids after the merges
     std::vector<std::string> pieces_;              // bytes of every token
     std::unordered_map<uint64_t, int> rank_;       // pair (a, b) -> merge index
-    mutable std::unordered_map<std::string, std::vector<int>> cache_;  // chunk -> ids
+    mutable ChunkCache cache_;                     // chunk -> ids (encode of small texts)
 };
 
 // Number of characters a piece of bytes stands for: the bytes that start a

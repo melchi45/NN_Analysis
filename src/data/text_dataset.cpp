@@ -2,14 +2,16 @@
 
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace nn {
 
 TextDataset::TextDataset(std::vector<int> tokens, double val_fraction) {
     const size_t n_val = static_cast<size_t>(static_cast<double>(tokens.size()) * val_fraction);
     const size_t n_train = tokens.size() - n_val;
-    train_.assign(tokens.begin(), tokens.begin() + static_cast<std::ptrdiff_t>(n_train));
     val_.assign(tokens.begin() + static_cast<std::ptrdiff_t>(n_train), tokens.end());
+    tokens.resize(n_train);
+    train_ = std::move(tokens);  // no second copy of a large corpus
 }
 
 void TextDataset::sequence_batch(Split split, int B, int T, Rng& rng, std::vector<int>& x,

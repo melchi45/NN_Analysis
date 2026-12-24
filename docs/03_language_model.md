@@ -110,7 +110,10 @@ On tiny-shakespeare, a 512-token vocabulary encodes 2.217 characters per token (
 
 Training counts each distinct chunk once with its frequency. The pair counts are updated incrementally: a merge recounts only the chunks that contain the merged pair, and a heap gives the most frequent pair (ties: smallest a, then smallest b). A test checks that this gives exactly the merges of recounting every pair at every step. Encoding merges, inside each chunk, the adjacent pair that was learned first, until no pair has a merge, as GPT-2 does.
 
-On tiny-shakespeare, training takes 0.14 s for 512 tokens and 0.18 s for 8,192, against 7.7 s for 2,048 with `BpeTokenizer` (chapter 6.17). 
+On tiny-shakespeare, training takes 0.14 s for 512 tokens and 0.18 s for 8,192, against 7.7 s for 2,048 with `BpeTokenizer` (chapter 6.17).
+
+**Large texts in segments.** Splitting a whole text at once first decodes every character into a record of 24 bytes, so a corpus of 2.2 GB would need about 53 GB. `gpt2_segments` therefore cuts the text about every MiB, at a newline that stands between two printable ASCII characters (`"end.\nOnce"`). There the newline is a chunk of its own, and the pattern looks at most two characters ahead, never across it. So each segment splits exactly as it would inside the whole text, and a test checks this on text cut every 64 bytes. Training counts the chunks of groups of segments on all threads and adds the counts. Encoding gives each group a cache of its own and joins the groups' ids in order. Both give the same result as a single pass, which a test checks on a 5 MB text. On the 2.2 GB TinyStories corpus, training 8,192 tokens takes 7 s and encoding takes 14 s on 20 threads (chapter 6.31).
+
 **What bytes cost in other languages.** GPT-2's merges were learned on English web text. On the Dolly conversations of chapter 6.23, its tokens cover 4.31 characters of English but only 0.49 characters of Korean, so a Korean conversation takes about 4.4 times as many tokens for the same content. A Hangul syllable is three UTF-8 bytes, usually two or three tokens. A model can then write a wrong byte in the middle of a syllable and produce invalid UTF-8 (chapter 6.24).
 
 **GPT-2's own vocabulary.** `ByteBpeTokenizer::from_gpt2` loads GPT-2's `vocab.json` and `merges.txt` (`gpt2_import` does this, chapter 6.18). GPT-2 writes every token as printable characters: the printable bytes `!`–`~`, 0xA1–0xAC and 0xAE–0xFF stand for themselves, and the n-th remaining byte is the character U+0100 + n, so a space is `Ġ` (U+0120) and `"Ġthe"` is the token " the". Its 256 byte tokens are numbered in that order (`!` is 0, a space is 220), not by byte value, so the tokenizer keeps a byte → id table; merge k still creates id 256 + k (checked while loading), and id 50256, `<|endoftext|>`, follows as a special token that decodes to its text. On tiny-shakespeare (338,025 tokens) and on mixed Korean, emoji and white-space text the ids equal those of Hugging Face's GPT-2 tokenizer exactly (`tools/gpt2_reference.py`).
@@ -153,7 +156,7 @@ From a text $t_1 t_2 \dots t_M$:
 - **Window** (CharMLP): input $t_{i..i+n-1}$, target $t_{i+n}$ → `TextDataset::window_batch`
 - **Sequence** (GPT): input $t_{i..i+T-1}$, targets $t_{i+1..i+T}$; one sequence trains $T$ predictions at once → `TextDataset::sequence_batch`
 
-The last 10% of the text is held out **for validation** and never used for training. The training loss alone cannot tell memorization from generalization.
+The last 10% of the text is held out **for validation** and never used for training. A corpus that comes with its own validation file gives it with `--val-text`; the tokenizer is then built from the training text only. The training loss alone cannot tell memorization from generalization.
 
 ---
 

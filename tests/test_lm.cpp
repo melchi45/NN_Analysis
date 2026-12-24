@@ -573,6 +573,50 @@ static void TestByteBpe(const std::string& dir) {
     }
     CHECK(by_chunk == ids);
 
+    // Long texts go in segments (gpt2_segments). Cutting there changes no
+    // chunk, and the parallel encoding and training of a text of several MB
+    // equal the single pass.
+    {
+        const std::vector<std::string> words = {"Once", "upon", "a", "time", "Tom's", "dog", "isn't", "42", "3.14",
+                                                ko, "\"hi\"", "!!", "...", "you'll", "x\xFFy"};
+        const std::vector<std::string> gaps = {" ", " ", " ", "  ", ". ", ", ", ".\n", "\n", " \n", "  \n", "\n\n",
+                                               "\t\n", ".\n\n", "!\n"};
+        Rng r(11);
+        std::string big;
+        while (big.size() < (size_t(5) << 20)) {
+            big += words[static_cast<size_t>(r.randint(static_cast<int>(words.size())))];
+            big += gaps[static_cast<size_t>(r.randint(static_cast<int>(gaps.size())))];
+        }
+        const std::string small = big.substr(0, 20000);
+        const std::vector<size_t> cut = gpt2_segments(small, 64);
+        CHECK(cut.size() > 20 && cut.front() == 0 && cut.back() == small.size());
+        std::vector<std::string> joined_chunks;
+        for (size_t k = 0; k + 1 < cut.size(); ++k)
+            for (const std::string& c : gpt2_split(small.substr(cut[k], cut[k + 1] - cut[k])))
+                joined_chunks.push_back(c);
+        CHECK(joined_chunks == gpt2_split(small));  // < 1 MB: gpt2_split runs it in one piece
+
+        const ByteBpeTokenizer t = ByteBpeTokenizer::train(small, 400);
+        const std::vector<int> big_ids = t.encode(big);  // >= 4 MB: segment groups on all threads
+        std::vector<int> ref_ids;
+        const std::vector<size_t> bc = gpt2_segments(big);
+        for (size_t k = 0; k + 1 < bc.size(); ++k) {  // each piece < 4 MB: the single pass
+            const std::vector<int> part = t.encode(big.substr(bc[k], bc[k + 1] - bc[k]));
+            ref_ids.insert(ref_ids.end(), part.begin(), part.end());
+        }
+        CHECK(bc.size() > 4);
+        CHECK(big_ids == ref_ids);
+        CHECK(t.decode(big_ids) == big);
+
+        const ByteBpeTokenizer tb = ByteBpeTokenizer::train(big, 300);  // chunks counted on all threads
+        const std::vector<std::pair<int, int>> ref_big = NaiveByteBpeMerges(big, 300);
+        bool same_big = static_cast<int>(ref_big.size()) == tb.num_merges();
+        for (int k = 0; same_big && k < tb.num_merges(); ++k) same_big = tb.merge(k) == ref_big[static_cast<size_t>(k)];
+        CHECK(same_big);
+        std::printf("  %zu bytes in %zu segments -> %zu tokens; parallel encoding and training equal the single pass\n",
+                    big.size(), bc.size() - 1, big_ids.size());
+    }
+
     // Any text round-trips, also characters never seen in training and bad bytes.
     for (const std::string& s : {std::string("\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E and \xF0\x9F\x98\x80"), bad,
                                  std::string(""), std::string("   ")}) {

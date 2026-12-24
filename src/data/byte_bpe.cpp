@@ -3,12 +3,14 @@
 #include <algorithm>
 #include <istream>
 #include <map>
+#include <utility>
 #include <ostream>
 #include <queue>
 #include <stdexcept>
 #include <unordered_set>
 
 #include "nn/data/json.h"
+#include "nn/ops.h"
 #include "nn/serialize.h"
 
 namespace nn {
@@ -39,11 +41,12 @@ struct Sym {
 
 // Decodes UTF-8 without replacing anything: an invalid byte becomes a
 // one-byte symbol of class kOther, so the chunks still cover every byte.
-std::vector<Sym> Decode(const std::string& s) {
+std::vector<Sym> Decode(const std::string& s, size_t from, size_t to) {
     std::vector<Sym> out;
+    out.reserve(to - from);
     const auto* b = reinterpret_cast<const unsigned char*>(s.data());
-    const size_t n = s.size();
-    for (size_t i = 0; i < n;) {
+    const size_t n = to;
+    for (size_t i = from; i < n;) {
         uint32_t cp = b[i];
         size_t len = 1;
         if (cp >= 0x80) {
@@ -103,15 +106,15 @@ std::vector<int> Bytes(const std::string& s) {
     return ids;
 }
 
-}  // namespace
-
-std::vector<std::string> gpt2_split(const std::string& text) {
-    const std::vector<Sym> sy = Decode(text);
+// GPT-2's pattern on the bytes [from, to) of text: calls emit(pos, len) for
+// each chunk in order.
+template <class F>
+void SplitRange(const std::string& text, size_t from, size_t to, F&& emit_chunk) {
+    const std::vector<Sym> sy = Decode(text, from, to);
     const size_t n = sy.size();
-    std::vector<std::string> chunks;
     auto emit = [&](size_t i, size_t j) {  // symbols [i, j)
-        const size_t from = sy[i].pos, to = sy[j - 1].pos + sy[j - 1].len;
-        chunks.push_back(text.substr(from, to - from));
+        const size_t a = sy[i].pos, z = sy[j - 1].pos + sy[j - 1].len;
+        emit_chunk(a, z - a);
     };
     auto is = [&](size_t k, Class c) { return k < n && sy[k].cls == c; };
     auto cp = [&](size_t k) { return k < n ? sy[k].cp : 0u; };
@@ -147,8 +150,56 @@ std::vector<std::string> gpt2_split(const std::string& text) {
         emit(i, j);
         i = j;
     }
+}
+
+bool PlainAscii(unsigned char c) { return c > 0x20 && c < 0x7F; }
+
+}  // namespace
+
+std::vector<size_t> gpt2_segments(const std::string& text, size_t target) {
+    std::vector<size_t> cut{0};
+    const size_t n = text.size();
+    if (target < 1) target = 1;
+    size_t p = target;
+    while (p < n) {
+        // A newline between two printable ASCII characters ("end.\nOnce"):
+        // the newline is a chunk of its own, and nothing before or after
+        // looks across it, so the pattern splits both sides the same way
+        // whether or not the text is cut there.
+        while (p < n && !(p >= 2 && text[p - 1] == '\n' && PlainAscii(static_cast<unsigned char>(text[p - 2])) &&
+                          PlainAscii(static_cast<unsigned char>(text[p]))))
+            ++p;
+        if (p >= n) break;
+        cut.push_back(p);
+        p += target;
+    }
+    cut.push_back(n);
+    return cut;
+}
+
+std::vector<std::string> gpt2_split(const std::string& text) {
+    std::vector<std::string> chunks;
+    const std::vector<size_t> cut = gpt2_segments(text);
+    for (size_t k = 0; k + 1 < cut.size(); ++k)
+        SplitRange(text, cut[k], cut[k + 1], [&](size_t a, size_t len) { chunks.push_back(text.substr(a, len)); });
     return chunks;
 }
+
+namespace {
+
+// Segments grouped into about 8 pieces of work per thread, so a group
+// amortizes its own cache or counts while the threads stay balanced.
+std::vector<size_t> Groups(const std::vector<size_t>& cut) {
+    const size_t segs = cut.size() - 1;
+    const size_t want = static_cast<size_t>(std::max(1, ops::num_threads())) * 8;
+    const size_t per = std::max<size_t>(1, (segs + want - 1) / want);
+    std::vector<size_t> g;
+    for (size_t k = 0; k < segs; k += per) g.push_back(k);
+    g.push_back(segs);
+    return g;
+}
+
+}  // namespace
 
 size_t utf8_char_starts(const std::string& bytes) {
     size_t n = 0;
@@ -162,10 +213,35 @@ ByteBpeTokenizer ByteBpeTokenizer::train(const std::string& text, int vocab_size
         throw std::invalid_argument("ByteBpeTokenizer: vocab_size must be in [256, 65536]");
 
     // Distinct chunks with their frequencies, in byte order (deterministic).
-    std::map<std::string, long long> freq_of;
-    for (const std::string& c : gpt2_split(text)) ++freq_of[c];
+    // Large texts are counted in segments on all threads; the counts are sums,
+    // so the result does not depend on the threads.
+    using Counts = std::unordered_map<std::string, long long>;
+    const std::vector<size_t> cut = gpt2_segments(text);
+    const std::vector<size_t> grp = Groups(cut);
+    const int ng = static_cast<int>(grp.size()) - 1;
+    std::vector<Counts> part(static_cast<size_t>(ng));
+#pragma omp parallel for schedule(dynamic) if (text.size() >= (size_t(1) << 22))
+    for (int g = 0; g < ng; ++g) {
+        Counts& c = part[static_cast<size_t>(g)];
+        for (size_t k = grp[static_cast<size_t>(g)]; k < grp[static_cast<size_t>(g) + 1]; ++k)
+            SplitRange(text, cut[k], cut[k + 1], [&](size_t a, size_t len) { ++c[text.substr(a, len)]; });
+    }
+    Counts all;
+    for (Counts& c : part) {
+        if (all.empty()) {
+            all.swap(c);
+            continue;
+        }
+        for (auto& kv : c) all[kv.first] += kv.second;
+        Counts().swap(c);
+    }
+    std::vector<std::pair<std::string, long long>> freq_of(all.begin(), all.end());
+    Counts().swap(all);
+    std::sort(freq_of.begin(), freq_of.end());
     std::vector<std::vector<int>> words;
     std::vector<long long> freq;
+    words.reserve(freq_of.size());
+    freq.reserve(freq_of.size());
     for (const auto& kv : freq_of) {
         words.push_back(Bytes(kv.first));
         freq.push_back(kv.second);
@@ -272,9 +348,9 @@ void ByteBpeTokenizer::build_index() {
     for (const std::string& sp : specials_) pieces_.push_back(sp);
 }
 
-std::vector<int> ByteBpeTokenizer::encode_chunk(const std::string& chunk) const {
-    auto hit = cache_.find(chunk);
-    if (hit != cache_.end()) return hit->second;
+std::vector<int> ByteBpeTokenizer::encode_chunk(const std::string& chunk, ChunkCache& cache) const {
+    auto hit = cache.find(chunk);
+    if (hit != cache.end()) return hit->second;
     std::vector<int> s = Bytes(chunk);
     if (!byte_ids_.empty())
         for (int& x : s) x = byte_ids_[static_cast<size_t>(x)];
@@ -289,16 +365,46 @@ std::vector<int> ByteBpeTokenizer::encode_chunk(const std::string& chunk) const 
         const auto& m = merges_[static_cast<size_t>(best)];
         MergePair(s, m.first, m.second, kBase + best);
     }
-    if (cache_.size() >= 100000) cache_.clear();  // bound the memory on large texts
-    cache_.emplace(chunk, s);
+    if (cache.size() >= 100000) cache.clear();  // bound the memory on large texts
+    cache.emplace(chunk, s);
     return s;
 }
 
 std::vector<int> ByteBpeTokenizer::encode(const std::string& text, bool) const {
+    const std::vector<size_t> cut = gpt2_segments(text);
+    if (text.size() < (size_t(1) << 22)) {  // small: one pass with the tokenizer's own cache
+        std::vector<int> ids;
+        for (size_t k = 0; k + 1 < cut.size(); ++k)
+            SplitRange(text, cut[k], cut[k + 1], [&](size_t a, size_t len) {
+                const std::vector<int> part = encode_chunk(text.substr(a, len), cache_);
+                ids.insert(ids.end(), part.begin(), part.end());
+            });
+        return ids;
+    }
+    // Large: groups of segments on all threads, each with a cache of its own,
+    // joined in order. Each chunk is encoded the same way wherever it is, so
+    // the ids equal those of the single pass.
+    const std::vector<size_t> grp = Groups(cut);
+    const int ng = static_cast<int>(grp.size()) - 1;
+    std::vector<std::vector<int>> part(static_cast<size_t>(ng));
+#pragma omp parallel for schedule(dynamic)
+    for (int g = 0; g < ng; ++g) {
+        ChunkCache cache;
+        std::vector<int>& out = part[static_cast<size_t>(g)];
+        out.reserve((cut[grp[static_cast<size_t>(g) + 1]] - cut[grp[static_cast<size_t>(g)]]) / 3);
+        for (size_t k = grp[static_cast<size_t>(g)]; k < grp[static_cast<size_t>(g) + 1]; ++k)
+            SplitRange(text, cut[k], cut[k + 1], [&](size_t a, size_t len) {
+                const std::vector<int> ids = encode_chunk(text.substr(a, len), cache);
+                out.insert(out.end(), ids.begin(), ids.end());
+            });
+    }
+    size_t total = 0;
+    for (const auto& v : part) total += v.size();
     std::vector<int> ids;
-    for (const std::string& c : gpt2_split(text)) {
-        const std::vector<int> part = encode_chunk(c);
-        ids.insert(ids.end(), part.begin(), part.end());
+    ids.reserve(total);
+    for (auto& v : part) {
+        ids.insert(ids.end(), v.begin(), v.end());
+        std::vector<int>().swap(v);
     }
     return ids;
 }
