@@ -147,6 +147,25 @@ real clip_grad_norm(const std::vector<Parameter*>& params, real max_norm) {
     return static_cast<real>(norm);
 }
 
+void LossScaler::unscale(const std::vector<Parameter*>& params) const {
+    const real inv = static_cast<real>(1.0 / scale_);
+    for (Parameter* p : params) p->grad.scale_(inv);
+}
+
+bool LossScaler::update(bool finite) {
+    if (!finite) {
+        scale_ = scale_ > 1.0 ? scale_ * 0.5 : 1.0;
+        good_ = 0;
+        ++skipped_;
+        return false;
+    }
+    if (++good_ >= interval_) {
+        if (scale_ < 1e30) scale_ *= 2.0;
+        good_ = 0;
+    }
+    return true;
+}
+
 real cosine_lr(long long step, long long warmup, long long total, real max_lr, real min_lr) {
     if (warmup > 0 && step < warmup) return max_lr * static_cast<real>(step + 1) / static_cast<real>(warmup);
     if (step >= total) return min_lr;

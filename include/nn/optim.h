@@ -67,6 +67,37 @@ private:
 // Returns the norm before clipping.
 real clip_grad_norm(const std::vector<Parameter*>& params, real max_norm);
 
+// Dynamic loss scaling for fp16 products (Micikevicius et al., 2018).
+// fp16 has no values below 2^-24, so small gradients would become 0 in the
+// rounded dy of the backward products. Training multiplies the loss gradient
+// by scale() before backward, and unscale() divides the parameter gradients
+// by it afterwards. If the gradients are not finite (the scaled values
+// overflowed fp16), the step is skipped and the scale halved; after
+// `growth_interval` good steps in a row it is doubled.
+class LossScaler {
+public:
+    explicit LossScaler(double scale = 65536.0, int growth_interval = 2000)
+        : scale_(scale), interval_(growth_interval) {}
+    real scale() const { return static_cast<real>(scale_); }
+    void unscale(const std::vector<Parameter*>& params) const;
+    // Call with whether the gradients were finite (e.g. the norm returned
+    // by clip_grad_norm); returns that value: true means apply the step.
+    bool update(bool finite);
+
+    double value() const { return scale_; }
+    int good_steps() const { return good_; }
+    long long skipped() const { return skipped_; }
+    void restore(double scale, int good_steps, long long skipped) {
+        scale_ = scale, good_ = good_steps, skipped_ = skipped;
+    }
+
+private:
+    double scale_;
+    int interval_;
+    int good_ = 0;
+    long long skipped_ = 0;
+};
+
 // Cosine learning-rate schedule with linear warmup.
 real cosine_lr(long long step, long long warmup, long long total, real max_lr, real min_lr);
 

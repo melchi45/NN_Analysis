@@ -1251,6 +1251,63 @@ The threads do not change the bits: the 30-step `gpt_train` of 6.28 prints the s
 
 Reproduce: the commands of 6.28 (`nn_bench --large`, `OMP_NUM_THREADS=12 nn_bench --large`, `OMP_NUM_THREADS=1 nn_bench` and the two `gpt_train` runs of 6.13), with a build of master at `65e9512` for comparison.
 
+## 6.30 Mixed precision (M3, third part): bf16 and fp16 products
+
+The last item of M3 (chapter 2.8.2): with `--precision bf16` or `fp16` the linear layers multiply 16-bit inputs and weights with float sums, and keep their input for backward in 16 bits. Weights, gradients and AdamW stay float, and fp16 scales the loss.
+
+**Setup.** Windows 11, Xeon w3-2535 (20 threads), MSVC 19.44 Release; NVIDIA RTX 2000 Ada Generation (16 GB, sm_89), CUDA 12.9. The CPU numbers come from the CPU build. The GPU numbers come from the CUDA build, where only products of at least $2^{22}$ multiply-adds and their activations run on the GPU, as in 6.13. Each `nn_bench --large` number is the median of three runs, alternating fp32, bf16 and fp16. `gpt_train` throughputs are one run each, and peak GPU memory is the most memory held by tensors at once (the caching allocator's count, now printed by `gpt_train`).
+
+**Speed on the GPU:**
+
+| Item | fp32 | bf16 | fp16 |
+|---|---|---|---|
+| Linear 8192×768×768, backward | 5,146 GFLOP/s | 18,011 | 17,250 |
+| Linear 8192×768×3072, backward | 5,423 GFLOP/s | 19,918 | 20,007 |
+| GPT L4 C128 T64 B8 training (`nn_bench`) | 111,659 tokens/s | 117,920 (1.06×) | 117,497 |
+| GPT L4 C384 T128 B16 training (`nn_bench`) | 48,421 tokens/s | **67,041** (1.38×) | 66,960 |
+| `gpt_train` C384 L6 T256 B16, 1000 steps | 25,463 tokens/s | **32,494** (1.28×) | 32,318 |
+| `gpt_train` C768 L8 H12 T256 B16 (57 M parameters), 20 steps | 7,704 tokens/s | **11,951** (1.55×) | 12,074 |
+| Peak GPU memory, C384 L6 T256 B16 | 977 MiB | 852 (−13 %) | 852 |
+| Peak GPU memory, C768 L8 T256 B16 | 2,971 MiB | 2,639 (−11 %) | 2,639 |
+
+The `nn_bench` forward numbers are not comparable: in fp32 each call uploads a fresh copy of the host input, while the 16-bit path converts the input's cached GPU copy. During training the activations stay on the GPU in both cases.
+
+**Speed on the CPU (20 threads):**
+
+| Item | fp32 | bf16 | fp16 |
+|---|---|---|---|
+| Linear 1024×512×512, forward / backward | 546 / 546 GFLOP/s | 502 / 459 | 560 / 520 |
+| Linear 8192×768×3072, forward / backward | 577 / 657 GFLOP/s | 613 / 531 | 609 / 558 |
+| GPT L4 C128 T64 B8 training | 25,137 tokens/s | 26,325 | 27,372 |
+| GPT L4 C384 T128 B16 training | 7,935 tokens/s | 8,266 | 8,044 |
+| Peak working set, `gpt_train` C768 L8 T256 B16 | 3,468 MB | 3,183 (−8 %) | — |
+| Generation with the KV cache (one run) | 5,816 tokens/s | 2,309 | 2,268 |
+| Batched generation, 8 prompts (one run) | 12,624 tokens/s | 9,228 | 8,944 |
+
+**Loss.** tiny-shakespeare, character tokenizer, C384 L6 H6 T256 B16, 1000 steps on the GPU, two seeds. The first column is the best validation estimate that `gpt_train` prints. The others are the exact loss of `lm_eval --val-fraction 0.1` on the saved checkpoint, scored with fp32 products and, in the last column, with the products of training:
+
+| Training precision | seed | best val (estimate) | exact, fp32 | exact, training precision |
+|---|---|---|---|---|
+| fp32 | 1 | 1.5963 | 1.6297 | — |
+| bf16 | 1 | 1.6062 | 1.6397 | 1.6396 |
+| fp16 | 1 | 1.6016 | 1.6372 | 1.6372 |
+| fp32 | 2 | 1.5922 | 1.6283 | — |
+| bf16 | 2 | 1.5888 | 1.6278 | 1.6278 |
+| fp16 | 2 | 1.5894 | 1.6257 | 1.6257 |
+
+No fp16 run overflowed (the loss scale stayed at 65536, no step skipped). The 300-step runs of `gpt_sample_text` end at 2.3000 (fp32), 2.3001 (bf16) and 2.3000 (fp16).
+
+### Observations
+
+1. **The tensor cores give the speed.** In bf16 and fp16 the GPU's large products run 3.5–3.7× faster than in fp32. A training step gains less, because attention, softmax, LayerNorm and the optimizer stay float: 1.06× for the small C128 model, 1.3–1.4× at C384 and 1.55× at C768, where the products take a larger share of the step. fp16 and bf16 run at the same speed.
+2. **Memory falls by 11–13 %, not by half.** Only the inputs that the linear layers keep for backward are halved. The attention weights ($B \cdot H \cdot T^2$ floats per layer), the LayerNorm and GELU inputs and the float weights with their AdamW moments are unchanged. Halving them too would need 16-bit storage in those layers as well.
+3. **The loss is the same within run-to-run variation.** Across precisions, the exact held-out losses differ by −0.003 to +0.010 nats, which is the size of the difference between two seeds of the same 16-bit run (0.012 for bf16). Scoring a trained model with 16-bit products instead of fp32 changes its loss by at most 0.0001. bf16 keeps only 8 significant bits per operand, but every sum is float, and the rounding errors of different terms are independent and largely cancel.
+4. **On the CPU it saves memory, not time.** AVX2 has no 16-bit arithmetic, so the CPU converts while it packs the operands (chapter 2.8.2), and the micro-kernel is the same. Large forward products run at the same speed; backward products are 10–20 % slower because the 16-bit gradient is converted again for each panel. Whole training steps are within run-to-run variation of fp32 (±5 %). In single runs of `gpt_train` at C384 T256 they were 10 % slower.
+5. **Decoding gets slower.** One generated token multiplies one row by every weight matrix, so the 16-bit path converts every weight twice per token (rounding, then unpacking): KV-cache generation runs at 40 % of the fp32 speed. `gpt_train` therefore decodes its final sample and the `--chat` score in fp32. A cache of the rounded weights would remove this, but it needs to know when the weights change.
+6. **The checks.** On the CPU, a 16-bit linear layer gives bit for bit the float result on the rounded operands, for large products and for the few-rows path of decoding. The software rounding agrees with the F16C instructions on all $2^{16}$ fp16 values and a million float bit patterns, and ties go to even. The GPU's conversion kernels round to the same bits as the CPU. Its 16-bit products agree with the CPU's to a relative error of $6\cdot 10^{-7}$ (`test_cuda`). An interrupted and resumed fp16 run whose loss scale starts at $10^{12}$ (20 skipped steps) ends with the same weights as an uninterrupted one (`gpt_resume_fp16_bit_identical`).
+
+Reproduce: `nn_bench --large --precision P` with the CPU and the CUDA build (`NN_CUDA=0` for the CPU column); `gpt_train --text data/tinyshakespeare.txt --block 256 --layers 6 --heads 6 --embd 384 --batch 16 --steps 1000 --eval-every 100 --precision P --seed S`; `lm_eval --ckpt CKPT --text data/tinyshakespeare.txt --val-fraction 0.1 --precision P`.
+
 ---
 
 ### Sources

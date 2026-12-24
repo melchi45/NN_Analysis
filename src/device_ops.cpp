@@ -47,6 +47,36 @@ Tensor linear_backward(const Tensor& dy, const Tensor& x, const Tensor& W, Tenso
 }
 
 namespace {
+int half_code(Precision p) { return p == Precision::bf16 ? 1 : 2; }
+}  // namespace
+
+Tensor linear_forward_half(HalfTensor& x, HalfTensor& W, const Tensor* b, int O) {
+    const int I = x.cols(), N = x.rows();
+    std::vector<int> shape = x.shape();
+    shape.back() = O;
+    Tensor y = Tensor::device(shape);
+    real* yp = y.device_out();
+    ops::cuda_detail::gemm_device_half(true, false, O, N, I, W.device(), I, x.device(), I, yp, O, false,
+                                       half_code(x.format()));
+    if (b) cudak::bias_add(yp, b->device_read(), N, O);
+    return y;
+}
+
+Tensor linear_backward_half(const Tensor& dy, HalfTensor& x, HalfTensor& W, Tensor& dW, Tensor* db) {
+    const int I = x.cols(), N = x.rows(), O = dy.cols();
+    HalfTensor dyh;
+    dyh.assign(dy, x.format(), true);
+    const int code = half_code(x.format());
+    ops::cuda_detail::gemm_device_half(false, true, I, O, N, x.device(), I, dyh.device(), O, dW.device_write(), I,
+                                       true, code);
+    if (db) cudak::col_sum_add(db->device_write(), dy.device_read(), N, O);
+    Tensor dx = Tensor::device(x.shape());
+    ops::cuda_detail::gemm_device_half(false, false, I, N, O, W.device(), I, dyh.device(), O, dx.device_out(), I,
+                                       false, code);
+    return dx;
+}
+
+namespace {
 
 // A host vector of ints copied to a block of the caching allocator. The block
 // goes back to the cache when this object dies; kernels that still read it

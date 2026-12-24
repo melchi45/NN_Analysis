@@ -29,6 +29,7 @@
 #include "nn/models/minigpt.h"
 #include "nn/ops.h"
 #include "nn/optim.h"
+#include "nn/precision.h"
 #include "test_util.h"
 
 using namespace nn;
@@ -153,6 +154,76 @@ void compare_gpt(Rng& rng) {
 }
 
 std::vector<real> to_vec(const Tensor& t) { return std::vector<real>(t.data(), t.data() + t.size()); }
+
+#ifndef NN_REAL_DOUBLE
+// Mixed precision on the GPU (cublasGemmEx with 16-bit operands) against the
+// CPU's 16-bit path. Both sum the exact products of the same 16-bit values in
+// float, so they differ only by the order of the sums (and the tensor cores'
+// accumulation), not by the rounding of the operands.
+double rel_l2(const std::vector<real>& a, const std::vector<real>& b) {
+    double num = 0, den = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        num += (static_cast<double>(a[i]) - b[i]) * (static_cast<double>(a[i]) - b[i]);
+        den += static_cast<double>(b[i]) * b[i];
+    }
+    return den > 0 ? std::sqrt(num / den) : std::sqrt(num);
+}
+
+void compare_half(Precision p, Rng& rng) {
+    // The conversion kernels round like the CPU functions.
+    {
+        Tensor t({1001});
+        rng.fill_uniform(t, -70000, 70000);  // fp16 overflows above 65520
+        for (int i = 0; i < 100; ++i) t[static_cast<size_t>(i)] *= real(1e-6);  // fp16 subnormals
+        HalfTensor host, dev;
+        ops::set_cuda_enabled(true);
+        host.assign(t, p, false);
+        dev.assign(t, p, true);
+        CHECK(dev.on_device());
+        const Tensor a = host.expand(), b = dev.expand();
+        int diff = 0;
+        for (size_t i = 0; i < a.size(); ++i) diff += !(a[i] == b[i] || (std::isnan(a[i]) && std::isnan(b[i])));
+        std::printf("  %-34s %8zu elems  %d differ %s\n", (std::string(precision_name(p)) + " rounding").c_str(),
+                    a.size(), diff, diff ? "FAIL" : "ok");
+        CHECK(diff == 0);
+    }
+    const int N = 300, I = 129, O = 513;
+    Tensor x({N, I}), dy({N, O});
+    rng.fill_uniform(x, -1, 1);
+    rng.fill_uniform(dy, -1, 1);
+    struct Out {
+        std::vector<real> y, dx, dW, db;
+    };
+    auto run = [&](bool gpu) {
+        ops::set_cuda_enabled(gpu);
+        set_matmul_precision(p);
+        Rng r(9);
+        Linear lin(I, O, r);
+        r.fill_uniform(lin.bias.value, -1, 1);
+        r.fill_uniform(lin.weight.grad, -1, 1);  // accumulation
+        Out o;
+        Tensor y = lin.forward(x);
+        if (gpu) CHECK(!y.on_host());
+        o.y = to_vec(y);
+        o.dx = to_vec(lin.backward(dy));
+        o.dW = to_vec(lin.weight.grad);
+        o.db = to_vec(lin.bias.grad);
+        set_matmul_precision(Precision::fp32);
+        return o;
+    };
+    const Out cpu = run(false);
+    const long long calls0 = ops::cuda_gemm_calls();
+    const Out gpu = run(true);
+    CHECK(ops::cuda_gemm_calls() >= calls0 + 3);
+    const Out again = run(true);
+    CHECK(again.y == gpu.y && again.dx == gpu.dx && again.dW == gpu.dW);
+    const double e[4] = {rel_l2(gpu.y, cpu.y), rel_l2(gpu.dx, cpu.dx), rel_l2(gpu.dW, cpu.dW), rel_l2(gpu.db, cpu.db)};
+    std::printf("  %-34s relative L2 y %.1e dx %.1e dW %.1e db %.1e %s\n",
+                (std::string("Linear ") + precision_name(p)).c_str(), e[0], e[1], e[2], e[3],
+                (e[0] < 1e-5 && e[1] < 1e-5 && e[2] < 1e-5 && e[3] < 1e-5) ? "ok" : "FAIL");
+    for (double v : e) CHECK(v < 1e-5);
+}
+#endif
 
 // Tensor keeps its host and device copies coherent.
 void check_coherence(Rng& rng) {
@@ -533,6 +604,12 @@ int main() {
     compare_attention(true, rng);
     compare_embedding_loss(rng);
     check_dropout(rng);
+
+#ifndef NN_REAL_DOUBLE
+    std::printf("mixed precision: 16-bit products on the GPU vs the CPU\n");
+    compare_half(Precision::bf16, rng);
+    compare_half(Precision::fp16, rng);
+#endif
 
     std::printf("training: AdamW + clip_grad_norm on resident parameters\n");
     compare_training(rng);

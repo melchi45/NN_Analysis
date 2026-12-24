@@ -35,6 +35,7 @@ void* device_alloc(size_t bytes);
 void device_free(void* p, size_t bytes);
 size_t device_bytes_in_use();
 size_t device_bytes_cached();
+size_t device_bytes_peak();  // largest device_bytes_in_use() so far
 
 void copy_to_device(void* dst, const void* src, size_t bytes);
 void copy_to_host(void* dst, const void* src, size_t bytes);
@@ -44,6 +45,12 @@ void copy_on_device(void* dst, const void* src, size_t bytes);
 // cuBLAS; ta / tb transpose A / B.
 void gemm_device(bool ta, bool tb, int m, int n, int k, const real* A, int lda, const real* B, int ldb,
                  real* C, int ldc, bool accumulate);
+
+// The same with 16-bit A and B (fmt 1 = bf16, 2 = fp16) and float C, summed
+// in float (cublasGemmEx, tensor cores where the GPU has them). Float builds
+// only.
+void gemm_device_half(bool ta, bool tb, int m, int n, int k, const void* A, int lda, const void* B, int ldb,
+                      real* C, int ldc, bool accumulate, int fmt);
 
 }  // namespace cuda_detail
 }  // namespace ops

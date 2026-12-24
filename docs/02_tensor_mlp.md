@@ -199,6 +199,30 @@ Decoding with the KV cache (`attend_cached`) calls the same `gemm` for one query
 
 **GELU with a vector `tanh`.** With AVX2, GELU computes $\tanh u = (e^{2u}-1)/(e^{2u}+1)$ eight values at a time, with $e^x$ from the Cephes single-precision polynomial ($2^n$ times a degree-6 polynomial on $[-\ln 2/2, \ln 2/2]$).[^cephes] Against the exact formula in double precision the largest error is $1.5\cdot 10^{-7}$ for the forward pass and $2\cdot 10^{-6}$ (relative) for the backward pass, where $1-\tanh^2$ loses digits as $\tanh$ nears 1 (`test_core`). The last partial block of 8 goes through a padded copy, so a value's result does not depend on its position. The portable build keeps `std::tanh`.
 
+### 2.8.2 Mixed precision: 16-bit operands, float sums
+
+A float has 1 sign bit, 8 exponent bits and 23 stored mantissa bits. Two 16-bit formats keep fewer of them:[^ieee754][^bf16]
+
+| Format | Exponent bits | Mantissa bits | Largest value | Smallest normal | Relative spacing $2^{-m}$ |
+|---|---|---|---|---|---|
+| float (fp32) | 8 | 23 | $3.4\cdot 10^{38}$ | $1.2\cdot 10^{-38}$ | $1.2\cdot 10^{-7}$ |
+| bf16 | 8 | 7 | $3.4\cdot 10^{38}$ | $1.2\cdot 10^{-38}$ | $7.8\cdot 10^{-3}$ |
+| fp16 | 5 | 10 | 65504 | $6.1\cdot 10^{-5}$ (subnormals to $6.0\cdot 10^{-8}$) | $9.8\cdot 10^{-4}$ |
+
+bf16 is the top half of a float: rounding a float to bf16 keeps its exponent and rounds off 16 mantissa bits, so it has the range of float and about 3 significant digits. fp16 has 3 more mantissa bits but a much smaller range: values above 65504 become infinite, and below $2^{-24}$ they become 0.
+
+**What is stored in 16 bits.** With `--precision bf16` or `fp16` (`set_matmul_precision`, `nn/precision.h`), each `Linear` layer rounds its input $X$ and its weights $W$ to the format before the product. It keeps the rounded input for backward, in half the memory of the float copy that it keeps otherwise. Backward rounds the incoming gradient $dY$ in the same way before the two products:
+
+$$Y = \tilde X \tilde W^{\top} + b, \qquad dX = \widetilde{dY}\, \tilde W, \qquad dW \mathrel{+}= \widetilde{dY}^{\top} \tilde X, \qquad db \mathrel{+}= \textstyle\sum_n dY_n,$$
+
+where a tilde marks a value rounded to nearest, ties to even. The sums inside every product stay float: a sum of $K$ terms in 16 bits would lose the small terms once the total is large. The weights themselves, their gradients and the AdamW moments stay float ("master weights"), because an update $\eta\,\Delta w$ is usually far below the spacing of bf16 near $w$ and would round away.[^mixed] Everything outside the linear layers (attention, softmax, LayerNorm, GELU, the loss) runs in float as before.
+
+**Loss scaling for fp16.** Gradients of the loss are small: with $B\cdot T = 4096$ rows, every row of $dY$ at the output already carries a factor $1/4096$, and they get smaller through the layers. In fp16, values below $2^{-24} \approx 6\cdot 10^{-8}$ round to 0 and are lost. Training therefore multiplies the gradient of the loss by a scale $S$ before backward and divides the parameter gradients by $S$ afterwards, before clipping. This changes nothing in exact arithmetic, but it moves the small values of $dY$ into the range of fp16. If $S$ is too large, a value of $S\,dY$ overflows to infinity, and the gradient norm becomes infinite or NaN. Then the step is skipped and $S$ is halved; after 2000 good steps in a row it is doubled again (`LossScaler`, `nn/optim.h`; start value `--loss-scale`, 65536). bf16 has the range of float and needs no scaling.
+
+**On the CPU.** AVX2 has no 16-bit arithmetic, so the CPU converts. `gemm_ex` (`src/gemm.cpp`) reads 16-bit operands and converts them to float while it packs the panels of chapter 2.8, 8 values at a time with AVX2 (bf16 by a shift, fp16 with the F16C instructions). The micro-kernel and the order of the sums do not change, so a bf16 product is bit for bit the float product of the rounded values (`test_core`). The gradient $dY$ is rounded once into a 16-bit buffer and then read by both products. So the CPU gains memory, not speed.
+
+**On the GPU.** cuBLAS multiplies 16-bit operands with float sums on the tensor cores (`cublasGemmEx`, `CUBLAS_COMPUTE_32F`). Two small kernels convert between float and 16 bits; they round exactly like the CPU functions. A step stays on the GPU as before. The rounded weights are made again for each product and freed right after, so only one layer's 16-bit weights exist at a time. Checkpoints and training states keep float weights; a state also records the precision and the fp16 loss scale, so `--resume` continues bit for bit. Results: chapter 6.30.
+
 ---
 
 ### Sources
@@ -213,6 +237,8 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^goto]: K. Goto and R. A. van de Geijn, "Anatomy of high-performance matrix multiplication," *ACM Transactions on Mathematical Software* 34(3), article 12, 2008.
 [^blis]: F. G. Van Zee and R. A. van de Geijn, "BLIS: A framework for rapidly instantiating BLAS functionality," *ACM Transactions on Mathematical Software* 41(3), article 14, 2015 (the 6 × 16 AVX2 micro-kernel of its Haswell configuration).
 [^cephes]: S. L. Moshier, *Cephes Mathematical Library*, `expf.c` (single-precision exponential: range reduction by $\ln 2$ split into two constants, degree-6 polynomial), https://www.netlib.org/cephes/.
+[^bf16]: D. Kalamkar et al., "A study of BFLOAT16 for deep learning training," arXiv:1905.12322, 2019.
+[^mixed]: P. Micikevicius et al., "Mixed precision training," *ICLR*, 2018, arXiv:1710.03740 (float master weights, 16-bit products with float sums, loss scaling).
 [^openmp]: OpenMP Architecture Review Board, *OpenMP C and C++ Application Program Interface*, Version 2.0, March 2002.
 [^llmc]: A. Karpathy, *llm.c*, https://github.com/karpathy/llm.c (explicit forward/backward passes of GPT-2 in C; used as inspiration, no code copied).
 [^relu]: V. Nair and G. E. Hinton, "Rectified linear units improve restricted Boltzmann machines," *ICML*, 2010.

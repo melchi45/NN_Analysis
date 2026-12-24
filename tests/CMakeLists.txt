@@ -77,6 +77,17 @@ add_test(NAME lm_generate_gpt
   COMMAND lm_generate --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt --tokens 50 --top-k 5)
 set_tests_properties(lm_generate_gpt PROPERTIES DEPENDS gpt_sample_text)
 
+# Mixed precision: the same model with bf16 and fp16 products must learn as well.
+foreach(prec bf16 fp16)
+  add_test(NAME gpt_sample_text_${prec}
+    COMMAND gpt_train --text ${PROJECT_SOURCE_DIR}/data/sample.txt
+            --block 32 --layers 2 --heads 2 --embd 32 --batch 8 --steps 300
+            --lr 0.003 --warmup 30 --eval-every 100 --eval-batches 4
+            --sample-tokens 80 --target-val-loss 2.6 --seed 1 --precision ${prec}
+            --save ${CMAKE_CURRENT_BINARY_DIR}/gpt_${prec}.ckpt
+            --log ${CMAKE_CURRENT_BINARY_DIR}/gpt_${prec}.csv)
+endforeach()
+
 # lm_eval: exact held-out loss of both checkpoints on the training split.
 add_test(NAME lm_eval_gpt
   COMMAND lm_eval --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt
@@ -157,6 +168,14 @@ add_test(NAME bench_quick COMMAND nn_bench --quick --json ${CMAKE_CURRENT_BINARY
 add_test(NAME gpt_resume_bit_identical
   COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:gpt_train> -DNAME=gpt -DSTOP=60 -DSAVE=1
           "-DARGS=--text|${PROJECT_SOURCE_DIR}/data/sample.txt|--block|16|--layers|1|--heads|2|--embd|16|--batch|4|--steps|120|--warmup|10|--eval-every|20|--eval-batches|2|--grad-accum|2|--tie-weights|--dropout|0.1|--rope|--sample-tokens|0|--seed|3"
+          "-DFINAL=best val loss [0-9.]+ at step [0-9]+"
+          -DWORK=${CMAKE_CURRENT_BINARY_DIR}
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/resume_check.cmake)
+# fp16 with a loss scale far too large: the first steps overflow and are
+# skipped; the scaler's state must survive the interruption.
+add_test(NAME gpt_resume_fp16_bit_identical
+  COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:gpt_train> -DNAME=gpt_fp16 -DSTOP=60 -DSAVE=1
+          "-DARGS=--text|${PROJECT_SOURCE_DIR}/data/sample.txt|--block|16|--layers|1|--heads|2|--embd|16|--batch|4|--steps|120|--warmup|10|--eval-every|20|--eval-batches|2|--precision|fp16|--loss-scale|1e12|--sample-tokens|0|--seed|3"
           "-DFINAL=best val loss [0-9.]+ at step [0-9]+"
           -DWORK=${CMAKE_CURRENT_BINARY_DIR}
           -P ${CMAKE_CURRENT_SOURCE_DIR}/resume_check.cmake)

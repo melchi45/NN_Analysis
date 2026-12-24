@@ -8,6 +8,8 @@
 // are used, so every result is reproducible from run to run.
 #include "cuda_kernels.h"
 
+#include <cuda_bf16.h>
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <cmath>
@@ -73,6 +75,21 @@ __global__ void k_sum_squares(double* partial, const real* a, size_t n) {
         s += static_cast<double>(a[i]) * a[i];
     s = block_sum(s, sh);
     if (threadIdx.x == 0) partial[blockIdx.x] = s;
+}
+
+__global__ void k_to_half(uint16_t* dst, const real* src, size_t n, int fmt) {
+    for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < n;
+         i += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const float f = static_cast<float>(src[i]);
+        dst[i] = fmt == 1 ? __bfloat16_as_ushort(__float2bfloat16_rn(f)) : __half_as_ushort(__float2half_rn(f));
+    }
+}
+
+__global__ void k_from_half(real* dst, const uint16_t* src, size_t n, int fmt) {
+    for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < n;
+         i += static_cast<size_t>(gridDim.x) * blockDim.x)
+        dst[i] = static_cast<real>(fmt == 1 ? __bfloat162float(__ushort_as_bfloat16(src[i]))
+                                            : __half2float(__ushort_as_half(src[i])));
 }
 
 __global__ void k_bias_add(real* y, const real* b, size_t total, int O) {
@@ -451,6 +468,18 @@ void fill(real* a, real v, size_t n) {
     if (!n) return;
     k_fill<<<blocks_for(n), kThreads>>>(a, v, n);
     check_launch("fill");
+}
+
+void to_half(uint16_t* dst, const real* src, size_t n, int fmt) {
+    if (!n) return;
+    k_to_half<<<blocks_for(n), kThreads>>>(dst, src, n, fmt);
+    check_launch("to_half");
+}
+
+void from_half(real* dst, const uint16_t* src, size_t n, int fmt) {
+    if (!n) return;
+    k_from_half<<<blocks_for(n), kThreads>>>(dst, src, n, fmt);
+    check_launch("from_half");
 }
 
 void add(real* a, const real* b, size_t n) {

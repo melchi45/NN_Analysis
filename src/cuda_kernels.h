@@ -8,6 +8,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 
 #include "nn/tensor.h"
 
@@ -35,6 +36,11 @@ void layernorm_param_grad(real* dgamma, real* dbeta, const real* dy, const real*
 // AdamW update of one parameter tensor (src/optim.cpp).
 void adamw(real* p, const real* g, real* m, real* v, size_t n, real lr, real beta1, real beta2,
            double bc1, double bc2, real eps, real wd);
+
+// Mixed precision (nn/precision.h): fmt 1 = bf16, 2 = fp16; rounding to
+// nearest, ties to even, as the CPU functions to_half / from_half.
+void to_half(uint16_t* dst, const real* src, size_t n, int fmt);
+void from_half(real* dst, const uint16_t* src, size_t n, int fmt);
 
 // --- Step 3 -----------------------------------------------------------------
 //

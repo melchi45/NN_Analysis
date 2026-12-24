@@ -9,6 +9,9 @@
 
 #include <string>
 
+#include <cstdint>
+
+#include "nn/precision.h"
 #include "nn/tensor.h"
 
 namespace nn {
@@ -22,6 +25,17 @@ void linear_forward(real* y, const real* x, const real* W, const real* b, int N,
 // db[O]   += sum_n dy[n,:]               (accumulated, skipped if db is null)
 void linear_backward(real* dx, real* dW, real* db, const real* dy, const real* x, const real* W,
                      int N, int I, int O);
+
+// Mixed precision on the CPU (p is bf16 or fp16): x and W hold 16-bit values
+// of format p; the products sum in float. Backward rounds dy to p as it reads
+// it and does not compute db (Linear sums the unrounded dy).
+//   y[N,O]   = x W^T + b
+//   dx[N,I]  = dy W          (overwritten, skipped if dx is null)
+//   dW[O,I] += dy^T x
+void linear_forward_half(real* y, const uint16_t* x, const uint16_t* W, const real* b, int N, int I, int O,
+                         Precision p);
+void linear_backward_half(real* dx, real* dW, const real* dy, const uint16_t* x, const uint16_t* W, int N, int I,
+                          int O, Precision p);
 
 // Numerically stable softmax of one row: out = softmax(in / temperature)
 void softmax_row(const real* in, real* out, int n, real temperature = real(1));
@@ -57,6 +71,7 @@ long long cuda_min_work();
 long long cuda_gemm_calls();
 long long cuda_tensor_downloads();
 long long cuda_tensor_uploads();
+long long cuda_peak_bytes();  // most GPU memory held by tensors at one time so far (0 without CUDA)
 std::string backend_info();
 void cuda_synchronize();
 

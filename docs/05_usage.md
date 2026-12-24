@@ -178,6 +178,8 @@ It also accepts `--tokenizer bpe --vocab N`, `--grad-accum N` and `--state FILE`
 | `--target-val-loss` | (none) | exit code 1 if the best validation loss is above this value |
 | `--tie-weights` | off | share `wte` with the output head (section 4.12) |
 | `--grad-accum` | 1 | micro-batches per optimizer step; effective batch = `batch × grad-accum` (section 4.13) |
+| `--precision` | fp32 | `bf16` or `fp16`: the linear layers multiply 16-bit inputs and weights with float sums and keep 16-bit inputs for backward; weights, gradients and AdamW stay float (chapter 2.8.2) |
+| `--loss-scale` | 65536 | with `--precision fp16`: start value of the dynamic loss scale (halved after an overflow, which skips that step; doubled after 2000 good steps) |
 | `--state` | (none) | save the full training state (weights, AdamW, RNG, progress) at every evaluation |
 | `--resume` | off | continue from `--state FILE`; the result is bit-identical to an uninterrupted run |
 | `--stop-after` | (none) | stop at the first evaluation at or after this step (for time-limited sessions) |
@@ -210,6 +212,16 @@ Use the same model and training options in both sessions. The state file stores 
 # 4 x 16 = 64 sequences per update, with the memory of 16
 ./build/bin/gpt_train --batch 16 --grad-accum 4 --lr 0.002
 ```
+
+#### Mixed precision
+```bash
+# bf16 products: on the GPU about 1.2-1.6x faster, 11-13 % less GPU memory (chapter 6.30)
+./build-cuda/bin/gpt_train --text data/tinyshakespeare.txt --block 256 --layers 6 --heads 6 --embd 384 \
+    --batch 16 --precision bf16
+# fp16 needs loss scaling; the end of the run prints the final scale and the skipped steps
+./build-cuda/bin/gpt_train --text data/tinyshakespeare.txt --precision fp16
+```
+`--precision` applies to the training and the evaluations; the final sample and the `--chat` score decode in fp32 (16-bit products make decoding slower on the CPU, chapter 6.30). A state saved with `--state` records it, and `--resume` refuses another precision. Checkpoints keep float weights and load at any precision. The environment variable `NN_PRECISION` sets the default for programs without the option.
 
 #### Chat fine-tuning (SFT)
 ```bash
@@ -252,6 +264,7 @@ python tools/plot_attention.py att.json att.png --layers 0,3   # needs matplotli
 - Character MLP checkpoints score each token from the n tokens before it, padded on the left as in generation.
 - Characters that the checkpoint's tokenizer does not know are skipped, with a warning that says how many.
 - `--dump-tokens F` writes the token ids of the whole text to F, one per line (used to compare the GPT-2 tokenizer with the reference, chapter 6.18).
+- `--precision bf16` or `fp16` scores with 16-bit products in the linear layers (chapter 2.8.2), to see what the rounding costs a trained model (chapter 6.30).
 - `--batch N` windows go through the model at once, but never more than fit `--max-memory G` GiB (default 2): one forward pass keeps the logits, every layer's attention weights and the block activations, about 1.6 GiB per 1,024-token window of GPT-2 small, so GPT-2 is scored one window at a time. The output line `batch` shows the number used. The result does not depend on it.
 
 ### gpt2_import
@@ -328,6 +341,7 @@ Writes `PREFIX_train.jsonl`, `PREFIX_val.jsonl` and `PREFIX_test.jsonl`. Every (
 ./build/bin/nn_bench --json bench.json          # full (each item repeated for >= 1 s)
 ./build/bin/nn_bench --quick --json bench.json  # quick run (CI smoke test)
 ./build-cuda/bin/nn_bench --large               # adds GPT-2-sized layers and a C=384 GPT step
+./build-cuda/bin/nn_bench --large --precision bf16   # every linear layer with bf16 products
 ```
 
 ## 5.5 Data formats

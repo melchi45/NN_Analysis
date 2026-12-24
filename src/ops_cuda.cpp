@@ -258,7 +258,7 @@ size_t round_bytes(size_t n) { return (n + 255) & ~static_cast<size_t>(255); }
 struct Pool {
     std::mutex mu;
     std::map<size_t, std::vector<void*>> free_blocks;  // rounded size -> blocks
-    size_t in_use = 0, cached = 0;
+    size_t in_use = 0, cached = 0, peak = 0;
 
     void release_cached_locked() {
         for (auto& kv : free_blocks)
@@ -290,6 +290,7 @@ void* device_alloc(size_t bytes) {
         it->second.pop_back();
         p.cached -= n;
         p.in_use += n;
+        if (p.in_use > p.peak) p.peak = p.in_use;
         return ptr;
     }
     void* ptr = nullptr;
@@ -302,6 +303,7 @@ void* device_alloc(size_t bytes) {
         if (e != cudaSuccess) throw_cuda("cudaMalloc", e);
     }
     p.in_use += n;
+    if (p.in_use > p.peak) p.peak = p.in_use;
     return ptr;
 }
 
@@ -319,6 +321,12 @@ size_t device_bytes_in_use() {
     Pool& p = pool();
     std::lock_guard<std::mutex> lock(p.mu);
     return p.in_use;
+}
+
+size_t device_bytes_peak() {
+    Pool& p = pool();
+    std::lock_guard<std::mutex> lock(p.mu);
+    return p.peak;
 }
 
 size_t device_bytes_cached() {
@@ -368,6 +376,27 @@ void gemm_device(bool ta, bool tb, int m, int n, int k, const real* A, int lda, 
     if (s != CUBLAS_STATUS_SUCCESS)
         throw std::runtime_error("nn: cuBLAS GEMM failed, status " + std::to_string(static_cast<int>(s)));
     ++c.calls;
+}
+
+void gemm_device_half(bool ta, bool tb, int m, int n, int k, const void* A, int lda, const void* B, int ldb,
+                      real* C, int ldc, bool accumulate, int fmt) {
+#ifdef NN_REAL_DOUBLE
+    (void)ta, (void)tb, (void)m, (void)n, (void)k, (void)A, (void)lda, (void)B, (void)ldb, (void)C, (void)ldc,
+        (void)accumulate, (void)fmt;
+    throw std::runtime_error("nn: 16-bit products need a float build");
+#else
+    Context& c = ctx();
+    std::lock_guard<std::mutex> lock(c.mu);
+    if (!init_locked(c)) throw std::runtime_error("nn: CUDA is not available for gemm_device_half");
+    const float one = 1.0f, beta = accumulate ? 1.0f : 0.0f;
+    const cudaDataType_t t = fmt == 1 ? CUDA_R_16BF : CUDA_R_16F;
+    const cublasStatus_t s = cublasGemmEx(c.handle, ta ? CUBLAS_OP_T : CUBLAS_OP_N, tb ? CUBLAS_OP_T : CUBLAS_OP_N,
+                                          m, n, k, &one, A, t, lda, B, t, ldb, &beta, C, CUDA_R_32F, ldc,
+                                          CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+    if (s != CUBLAS_STATUS_SUCCESS)
+        throw std::runtime_error("nn: cuBLAS GemmEx failed, status " + std::to_string(static_cast<int>(s)));
+    ++c.calls;
+#endif
 }
 
 }  // namespace cuda_detail
