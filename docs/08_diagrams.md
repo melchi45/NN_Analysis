@@ -33,6 +33,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.27 | DPO preference tuning | flowchart | Where do the pairs come from, what is frozen, and how does one DPO step get its gradient? |
 | 8.28 | The cache-blocked matrix multiplication on the CPU | flowchart | How do the packing, the blocks and the micro-kernel fit into the caches, and why are the sums the same for any number of threads? |
 | 8.29 | Causal attention as blocked matrix products on the CPU | flowchart | How does attention use the blocked products, skip the masked triangle, and still give cached decoding the same bits? |
+| 8.30 | One Linear layer with 16-bit products | flowchart | What is rounded to bf16 / fp16, what stays float, and how does fp16 loss scaling skip an overflow? |
 
 ---
 
@@ -1416,6 +1417,41 @@ flowchart TD
 - **Causal blocks.** A block of query rows ends at $t_1$, so it needs only the keys before $t_1$. Every product skips the zero upper triangle except inside the block, where the softmax writes the zeros.
 - **Same bits when decoding.** A cached decoding step runs the same `gemm` on one row. Each score and output element is the same chain of multiply-adds; the full pass only adds terms of weight exactly 0. The batched-prefill and KV-cache tests of `test_lm` check this.
 - **Tasks.** In the forward pass every (pair, row block) is independent. In the backward pass a pair writes $dK$ and $dV$ rows that every later query touches, so a pair is one task; when there are fewer pairs than threads and each is large, `gemm` splits each product over the threads instead. Results do not depend on the thread count either way.
+
+## 8.30 Flow: one Linear layer with 16-bit products (mixed precision)
+
+```mermaid
+flowchart TD
+    MW["master weights W, b: float<br/>(AdamW moments and gradients: float)"]
+    X["input X: float"] --> RX["round X to bf16 / fp16<br/>(nearest, ties to even)"]
+    MW --> RW["round W (again for every product,<br/>freed right after)"]
+    RX --> KEEP["keep X̃ for backward:<br/>half the memory of a float copy"]
+    RX --> FWD["Y = X̃ W̃ᵀ + b<br/>products of 16-bit values, float sums"]
+    RW --> FWD
+    FWD --> Y["output Y: float → GELU, attention, LayerNorm in float"]
+    DY["gradient dY: float<br/>(fp16: times the loss scale S)"] --> RDY["round dY once"]
+    RDY --> DX["dX = dỸ W̃ (float sums)"]
+    RDY --> DW["dW += dỸᵀ X̃ (float sums)"]
+    KEEP --> DW
+    RW --> DX
+    DY --> DB["db += column sums of dY (float)"]
+    DW --> UNS{"fp16: divide all gradients by S;<br/>norm finite?"}
+    UNS -- yes --> STEP["clip, AdamW step on the float weights"]
+    UNS -- "no (overflow)" --> SKIP["skip the step, S ÷ 2"]
+    STEP --> MW
+    subgraph WHERE["where the product runs"]
+        direction LR
+        CPU["CPU: gemm_ex converts while packing<br/>(AVX2 shift / F16C), same micro-kernel:<br/>bit-identical to float on rounded values"]
+        GPU["GPU: cublasGemmEx, 16-bit A and B,<br/>CUBLAS_COMPUTE_32F on the tensor cores"]
+    end
+    FWD -.-> WHERE
+```
+
+**How to read it.** Only the inputs of the three products of a linear layer are 16-bit; every sum and everything else stays float (chapter 2.8.2).
+
+- **Master weights.** AdamW updates float weights. Each product rounds them again, so an update far below the spacing of bf16 still accumulates in the float copy and shows up once it crosses a rounding boundary.
+- **What memory it saves.** The layer keeps the rounded input $\tilde X$ instead of a float copy; the rounded weights live only during a product. Attention weights, LayerNorm and GELU inputs stay float, so a whole training step needs about 11–13 % less GPU memory (chapter 6.30), not half.
+- **Loss scaling.** Only fp16 needs the scale $S$: small gradients would fall below $2^{-24}$. An overflow shows up as an infinite or NaN gradient norm; that step is skipped and $S$ halved, so the weights never see it.
 
 ---
 

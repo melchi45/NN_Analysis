@@ -140,7 +140,7 @@ Next (performance):
 - [x] `/arch:AVX2` for MSVC (`NN_AVX2`, also for GCC), measured against GCC 15.2 ([chapter 6.28](docs/06_results.md))
 - [x] Parallelize the remaining single-threaded parts (AdamW, LayerNorm parameter gradients, embedding backward), independent of the thread count ([chapter 2.7](docs/02_tensor_mlp.md))
 - [x] Attention as matrix products, reused tensor buffers, AVX2 GELU: CPU training another 1.7–2.9×, MSVC within 1.1× of GCC ([chapter 2.8.1](docs/02_tensor_mlp.md), [chapter 6.29](docs/06_results.md))
-- [ ] Mixed precision (bf16/fp16) storage
+- [x] Mixed precision (`--precision bf16|fp16`): 16-bit products with float sums and float master weights, fp16 loss scaling; on the GPU 1.2–1.6× faster training with 11–13 % less memory ([chapter 2.8.2](docs/02_tensor_mlp.md), [chapter 6.30](docs/06_results.md))
 - [x] Optional CUDA backend, step 1: large linear-layer products with cuBLAS (`-DNN_USE_CUDA=ON`; tensors still in host memory, [chapter 5.2](docs/05_usage.md))
 - [x] CUDA step 2: tensors with a GPU copy; Linear, LayerNorm, GELU, residual adds, gradient clipping and AdamW run on the GPU, so parameters, gradients and optimizer state stay there ([chapter 6.13](docs/06_results.md), diagrams in [chapter 8.21](docs/08_diagrams.md))
 - [x] Measure CUDA step 2 against step 1 and the CPU, and check that CPU-only runs did not get slower ([chapter 6.13](docs/06_results.md))
