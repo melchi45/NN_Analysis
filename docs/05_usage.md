@@ -165,6 +165,7 @@ It also accepts `--tokenizer bpe --vocab N`, `--grad-accum N` and `--state FILE`
 
 | Option | Default | Description |
 |---|---|---|
+| `--text` / `--val-text` | data/sample.txt / (none) | training text; validation text. Without `--val-text` the last 10 % of `--text` is held out (section 3.5) |
 | `--block` | 64 | context length T (maximum number of positions); with `--init-from` only the training window, at most the checkpoint's block size, which the model keeps (6.21) |
 | `--layers` / `--heads` / `--embd` | 4 / 4 / 64 | number of blocks L, heads H, embedding size C (C must be divisible by H) |
 | `--batch` | 16 | sequences per step B (B·T tokens per step) |
@@ -222,6 +223,16 @@ Use the same model and training options in both sessions. The state file stores 
 ./build-cuda/bin/gpt_train --text data/tinyshakespeare.txt --precision fp16
 ```
 `--precision` applies to the training and the evaluations; the final sample and the `--chat` score decode in fp32 (16-bit products make decoding slower on the CPU, chapter 6.30). A state saved with `--state` records it, and `--resume` refuses another precision. Checkpoints keep float weights and load at any precision. The environment variable `NN_PRECISION` sets the default for programs without the option.
+
+#### A large corpus (TinyStories)
+```bash
+# 29.4 M parameters from scratch on 2.2 GB of text; about 4.5 hours on an RTX 2000 Ada (chapter 6.31)
+./build-cuda/bin/gpt_train --text TinyStoriesV2-GPT4-train.txt --val-text TinyStoriesV2-GPT4-valid.txt \
+    --tokenizer bytebpe --vocab 8192 --block 256 --batch 32 --embd 512 --layers 8 --heads 8 \
+    --rope --tie-weights --precision bf16 --steps 30000 --warmup 1000 --eval-every 1000 \
+    --eval-batches 20 --save ts30m.ckpt --state ts30m.state --prompt "Once upon a time"
+```
+The text is read whole (files of any size), the tokenizer is trained and the text encoded on all threads in segments (section 3.3), and then the text is freed: the tokens of 2.2 GB take 2.2 GB as 32-bit ids, and the run peaks at 4.6 GB of host memory. Every start, also with `--resume`, trains the same tokenizer again and encodes the text again (about 20 s here). TinyStories (Eldan and Li, 2023) is licensed CDLA-Sharing-1.0 and is not part of this repository; download `TinyStoriesV2-GPT4-train.txt` and `-valid.txt` from the dataset `roneneldan/TinyStories` on Hugging Face.
 
 #### Chat fine-tuning (SFT)
 ```bash

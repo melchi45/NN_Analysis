@@ -19,9 +19,13 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "nn/args.h"
 #include "nn/data/bpe_tokenizer.h"
+#include "nn/data/byte_bpe.h"
 #include "nn/data/chat.h"
 #include "nn/data/sp_bpe.h"
 #include "nn/data/text_dataset.h"
@@ -41,6 +45,7 @@ void PrintUsage() {
     std::cout <<
         "usage: gpt_train [options]\n"
         "  --text FILE          UTF-8 training text             [data/sample.txt]\n"
+        "  --val-text FILE      held-out text for validation      [last 10% of --text]\n"
         "  --chat FILE          train on JSON Lines conversations instead of --text\n"
         "  --chat-val FILE      validation conversations [last 10% of --chat]\n"
         "  --loss-on K          chat: answer (mask the prompt) | all  [answer]\n"
@@ -147,6 +152,7 @@ int main(int argc, char** argv) {
 
     // ----- data -------------------------------------------------------------
     std::string text;                                 // --text
+    std::string val_text;                             // --val-text
     std::vector<Conversation> chat_train, chat_val;  // --chat
     try {
         if (chat) {
@@ -165,6 +171,7 @@ int main(int argc, char** argv) {
             text = chat_corpus_text(all);  // what a new tokenizer is built from
         } else {
             text = read_text_file(args.str("text", "data/sample.txt"));
+            if (args.has("val-text")) val_text = read_text_file(args.str("val-text", ""));
         }
     } catch (const std::exception& e) {
         std::cerr << e.what() << "\n";
@@ -212,7 +219,25 @@ int main(int argc, char** argv) {
         return 2;
     }
     const ChatTokenizer* ctok = dynamic_cast<const ChatTokenizer*>(tok.get());
-    const double cpt = chars_per_token(*tok, text);
+    // Plain text is encoded once here; characters per token come from that
+    // count (a second encoding of a large corpus would cost as much again).
+    const auto t_enc = std::chrono::steady_clock::now();
+    std::vector<int> train_ids, val_ids;
+    double cpt = 1.0;
+    const size_t text_bytes = text.size();
+    if (chat) {
+        cpt = chars_per_token(*tok, text);
+    } else {
+        train_ids = tok->encode(text, init);  // a loaded tokenizer may not know every character
+        if (!train_ids.empty()) cpt = static_cast<double>(utf8_char_starts(text)) / static_cast<double>(train_ids.size());
+        std::string().swap(text);  // not needed any more: frees a large corpus
+        if (!val_text.empty()) {
+            val_ids = tok->encode(val_text, true);
+            std::string().swap(val_text);
+        }
+        const double enc_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_enc).count();
+        if (enc_s >= 1.0) std::printf("text encoded in %.1f s\n", enc_s);
+    }
 
     if (!init) {
         GPTConfig c;
@@ -247,7 +272,8 @@ int main(int argc, char** argv) {
         chat_train_eval.reset(new ChatDataset(*ctok, chat_train, T, false));
         chat_val_ds.reset(new ChatDataset(*ctok, chat_val, T, false));
     } else {
-        ds.reset(new TextDataset(tok->encode(text, init), 0.1));  // a loaded tokenizer may not know every character
+        ds.reset(val_ids.empty() ? new TextDataset(std::move(train_ids), 0.1)
+                                 : new TextDataset(std::move(train_ids), std::move(val_ids)));
     }
     const int accum = std::max(1, args.i("grad-accum", 1));
     const int steps = args.i("steps", 2000);
@@ -269,7 +295,7 @@ int main(int argc, char** argv) {
                     chat_ds->truncated(), chat_val_ds->truncated(), ops::num_threads());
     } else {
         std::printf("text %zu bytes; tokenizer %s, vocabulary %d, %.3f characters/token; tokens train %zu / val %zu; threads %d\n",
-                    text.size(), tok->kind().c_str(), tok->vocab_size(), cpt, ds->train_size(), ds->val_size(),
+                    text_bytes, tok->kind().c_str(), tok->vocab_size(), cpt, ds->train_size(), ds->val_size(),
                     ops::num_threads());
     }
     std::printf("model gpt: block %d, layers %d, heads %d, embd %d, tied %d, dropout %.3f, rope %d, parameters %zu\n",

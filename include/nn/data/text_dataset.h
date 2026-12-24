@@ -3,6 +3,7 @@
 //   x = t[i .. i+T),  y = t[i+1 .. i+T+1)
 #pragma once
 
+#include <utility>
 #include <vector>
 
 #include "nn/random.h"
@@ -13,6 +14,8 @@ class TextDataset {
 public:
     // The last `val_fraction` of the tokens is held out for validation.
     TextDataset(std::vector<int> tokens, double val_fraction = 0.1);
+    // Separate training and validation tokens (a held-out file).
+    TextDataset(std::vector<int> train, std::vector<int> val) : train_(std::move(train)), val_(std::move(val)) {}
 
     enum Split { kTrain, kVal };
 

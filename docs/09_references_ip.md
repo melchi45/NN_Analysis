@@ -75,6 +75,7 @@ This chapter collects the sources behind the methods used in this repository. Th
 | [Box & Muller 1958] | G. E. P. Box and M. E. Muller, "A note on the generation of random normal deviates," *Annals of Mathematical Statistics*, 29(2), 610–611, 1958. | normal sampling in `nn::Rng::normal` |
 | [Durstenfeld 1964] | R. Durstenfeld, "Algorithm 235: Random permutation," *Communications of the ACM*, 7(7), 420, 1964. | Fisher–Yates shuffle in `shuffled_indices` |
 | [Micikevicius et al. 2018] | P. Micikevicius et al., "Mixed precision training," *ICLR*, 2018, arXiv:1710.03740. | `--precision`: float master weights, 16-bit products with float sums, dynamic loss scaling (`LossScaler`, chapter 2.8.2) |
+| [Eldan and Li 2023] | R. Eldan and Y. Li, "TinyStories: How small can language models be and still speak coherent English?," arXiv:2305.07759, 2023. | Corpus of simple stories for the base model trained from scratch (chapter 6.31) |
 | [Kalamkar et al. 2019] | D. Kalamkar et al., "A study of BFLOAT16 for deep learning training," arXiv:1905.12322, 2019. | the bf16 format and its rounding (chapter 2.8.2) |
 
 ---
@@ -119,6 +120,7 @@ This chapter collects the sources behind the methods used in this repository. Th
 | `data/sample.txt` | Original text written for this project ("The Little Book of Learning Machines"). | Covered by the repository license. |
 | databricks-dolly-15k (optional, not bundled) | Databricks, https://huggingface.co/datasets/databricks/databricks-dolly-15k, **CC BY-SA 3.0** (some answers draw on Wikipedia, also CC BY-SA 3.0). | Downloaded (13,085,339 bytes) for the SFT experiment of chapter 6.23 and converted by `tools/dolly_to_chat.py`; not committed. Results derived from it are attributed in 6.23. |
 | databricks-dolly-15k-ko (optional, not bundled) | nlpai-lab, https://huggingface.co/datasets/nlpai-lab/databricks-dolly-15k-ko, Korean translation of databricks-dolly-15k by the DeepL API, **CC BY-SA 3.0**; gated (access after accepting the dataset's conditions). | Downloaded by the owner (15,212,862 bytes) for chapter 6.24; not committed. |
+| TinyStories V2 (optional, not bundled) | R. Eldan and Y. Li, https://huggingface.co/datasets/roneneldan/TinyStories, stories generated with GPT-4, **CDLA-Sharing-1.0**. | `TinyStoriesV2-GPT4-train.txt` (2,227,753,162 bytes) and `-valid.txt` (22,502,601 bytes) downloaded for chapter 6.31, SHA-256 checked against the dataset; not committed. CDLA-Sharing allows training on the data; a shared copy of the data must keep the licence. |
 | tiny-shakespeare (optional, not bundled) | Works of William Shakespeare (public domain); file distributed with [char-rnn] under the MIT License. | Downloaded (1,115,394 bytes) for the experiments in chapter 6.9; not committed to the repository. |
 
 ---

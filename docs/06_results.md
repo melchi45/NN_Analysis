@@ -202,6 +202,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | + | KV cache, weight tying, gradient accumulation, resumable training (6.8) | 24× faster generation; exact equivalence checks pass |
 | + | dropout, RoPE, sliding KV cache, BPE, batched generation; tiny-shakespeare (6.9) | 1.1 MB text: val 1.60 nats/char (perplexity 5.0) with BPE + RoPE + dropout; no overfitting |
 | M6 | chat format, loss mask, supervised fine-tuning (6.15) | 0.81 M parameters answer 99.9 % of unseen synthetic requests exactly (6 tasks) |
+| M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
 
@@ -1308,6 +1309,92 @@ No fp16 run overflowed (the loss scale stayed at 65536, no step skipped). The 30
 
 Reproduce: `nn_bench --large --precision P` with the CPU and the CUDA build (`NN_CUDA=0` for the CPU column); `gpt_train --text data/tinyshakespeare.txt --block 256 --layers 6 --heads 6 --embd 384 --batch 16 --steps 1000 --eval-every 100 --precision P --seed S`; `lm_eval --ckpt CKPT --text data/tinyshakespeare.txt --val-fraction 0.1 --precision P`.
 
+## 6.31 A 29 M base model trained from scratch on TinyStories (M6 step 4)
+
+Step 4 of M6: instead of importing GPT-2, train a base model of our own from random weights. TinyStories[^tinystories] is a corpus of short stories in simple English, written by GPT-3.5 and GPT-4 for models of a few million parameters. Version 2 (stories by GPT-4 only) has 2.2 GB of training text and 22.5 MB of validation text. At this size the BPE trainer and the encoder have to work in segments on all threads (section 3.3).
+
+**Setup.** Windows 11, Xeon w3-2535 (20 threads), MSVC 19.44 Release, CUDA 12.9 build on an NVIDIA RTX 2000 Ada Generation (16 GB).
+
+- **Model:** 8 layers, 512 channels, 8 heads, context 256, RoPE, tied input and output embeddings, and a byte-level BPE vocabulary of 8,192 trained on the training file: **29,414,400 parameters**.
+- **Training:** bf16 products (6.30), batch 32 (8,192 tokens per step), AdamW with lr $10^{-3}$, 1,000 warm-up steps, cosine decay to $10^{-4}$, 30,000 steps, seed 1.
+- **Validation:** `--val-text` keeps the whole validation file as the held-out set. Every 1,000 steps the loss is estimated on 20 random batches of it and on 20 of the training text.
+
+```
+gpt_train --text TinyStoriesV2-GPT4-train.txt --val-text TinyStoriesV2-GPT4-valid.txt \
+  --tokenizer bytebpe --vocab 8192 --block 256 --batch 32 --embd 512 --layers 8 --heads 8 \
+  --rope --tie-weights --precision bf16 --steps 30000 --warmup 1000 --lr 0.001 \
+  --eval-every 1000 --eval-batches 20 --save ts30m.ckpt --log ts30m.csv
+```
+
+**Preparing the data:**
+
+| Item | Value |
+|---|---|
+| Training the tokenizer (8,192 tokens, 2.2 GB) | 6.9 s |
+| Encoding the training and validation text | 13.9 s |
+| Characters per token | 4.065 |
+| Tokens, train / validation | 547,834,116 / 5,533,050 |
+| Peak host memory | 4.6 GB |
+
+Before this change the run could not start, for two reasons. Reading stopped at 2,147,483,647 bytes, because an MSVC string stream holds at most `INT_MAX` bytes. And splitting the whole text into characters at once would have needed about 53 GB.
+
+**Choosing the batch** (short probes on the validation file, bf16):
+
+| Batch × context | tokens/s | Peak GPU memory |
+|---|---|---|
+| 16 × 512 | 10,948 | 4,129 MiB |
+| **32 × 256** (used) | 15,117 | 3,617 MiB |
+| 64 × 256 | 15,302 | 6,786 MiB |
+
+**Loss during training** (estimates on 20 batches each):
+
+| Step | Tokens seen | lr | Train | Val |
+|---|---|---|---|---|
+| 0 | 0 | 0 | 9.1053 | 9.1059 |
+| 1,000 | 8.2 M | 0.00100 | 2.2527 | 2.2632 |
+| 2,000 | 16.4 M | 0.00100 | 1.9099 | 1.9159 |
+| 5,000 | 41 M | 0.00096 | 1.6584 | 1.6630 |
+| 10,000 | 82 M | 0.00080 | 1.5278 | 1.5305 |
+| 15,000 | 123 M | 0.00057 | 1.4495 | 1.4573 |
+| 20,000 | 164 M | 0.00034 | 1.3737 | 1.3862 |
+| 25,000 | 205 M | 0.00016 | 1.3130 | 1.3252 |
+| 30,000 | 246 M | 0.00010 | 1.2801 | **1.2943** |
+
+**Exact held-out loss.** `lm_eval` scores every token of the validation file (5,533,049 tokens):
+
+| Context window | Loss (nats/token) | Perplexity | Bits per character | Time |
+|---|---|---|---|---|
+| windows of 256, one after another | **1.2968** | 3.658 | 0.4602 | 451 s |
+| windows of 256 moved by 128 (`--stride 128`) | 1.1912 | 3.291 | 0.4227 | 675 s |
+
+**Cost:**
+
+- 17,453 s (4.85 hours) of training at 14,846 tokens/s on average, plus 21 s to prepare the data.
+- 246 M tokens, 8.4 tokens per parameter (the compute-optimal ratio is about 20[^chinchilla]).
+- About $6 \cdot N \cdot D = 4.3 \cdot 10^{16}$ floating-point operations,[^kaplan] or 2.5 TFLOP/s sustained.
+- Peak GPU memory 3,617 MiB.
+
+**Samples** (`lm_generate`, temperature 0.8, top-p 0.95, seed 1, prompts in bold, cut at the first `<|endoftext|>`):
+
+> **Lily wanted to fly.** She said, "I want to fly like the bird. Can I try?" The bird said, "I will help you. We will be fast." So, the bird started to fly with Lily.
+> But, the bird did not see a big rock in the road. The bird hit the rock and fell down. The bird was sad. Lily saw the bird fall and came to help. She said, "I will get help." Lily got a ladder and climbed up. She was safe now. The bird said, "Thank you, Lily." Lily smiled and they became good friends.
+
+> **The little dog was sad because** he lost his toy. Tom wanted to help the dog find it. They looked everywhere in the big house. At last, they found the toy under the couch. The dog was so happy to have his toy back. Tom felt good that he could help his friend.
+
+The end-of-training sample of `gpt_train` (prompt "Once upon a time") tells a whole story: a boy throws his ball into a tree, cannot get it back, and a bird brings it down.
+
+### Observations
+
+1. **The model writes coherent simple stories.** Names stay consistent within a story, dialogue is punctuated correctly, and a story has a beginning, a problem and an end, followed by `<|endoftext|>` and a new story. The logic is not always right: in the first sample the bird hits a rock "in the road" while flying, and Lily climbs a ladder to be safe. The TinyStories paper describes the same picture for models of this size: fluent grammar comes first, and consistency of the plot improves with more parameters.
+2. **The loss was still falling when training stopped.** In the last 5,000 steps the validation estimate fell by 0.031 nats, with the learning rate already near its minimum. With 8.4 tokens per parameter the run is below the compute-optimal ratio, so a longer run, or the same compute on a smaller model, would give a lower loss.
+3. **The validation estimate is accurate.** The estimate on 20 random batches (1.2943) is 0.0025 nats below the exact loss over all 5.5 M tokens (1.2968). Both score windows of 256 in which a token sees, on average, 128 tokens before it.
+4. **Longer context lowers the loss by 0.106 nats.** With windows moved by 128, every scored token sees at least 128 tokens before it, and the loss falls from 1.2968 to 1.1912 (perplexity 3.66 → 3.29). The first tokens of a story-sized window carry most of the loss: a model that sees the story so far predicts its names and plot. The stride-128 run took 675 s, part of it beside the CPU test suite.
+5. **Train and validation stay close.** Batches start at random positions, so after 246 M tokens about 36 % of the training tokens have been seen at least once and 7.5 % twice or more ($1 - e^{-0.45}$ and $1 - e^{-0.45}(1 + 0.45)$). The gap between the training and validation estimates grows from 0.003 at step 10,000 to 0.014 at step 30,000. This is small, and it is not the overfitting of 6.4, where the model saw an 8k-character text about 245 times.
+6. **The cost estimate of the plan holds.** The assistant plan assumed 2–3 TFLOP/s sustained and 5–8 hours for 300 M tokens. The measured rate of 2.5 TFLOP/s (counting $6N$ per token, without attention) gives 5.9 hours for 300 M tokens. bf16 is what makes this possible: in fp32 the same step runs about 1.3–1.5× slower (6.30).
+7. **Data preparation is not the cost.** Training the tokenizer and encoding 2.2 GB took 21 s, against almost 5 hours of training. Every start, `--resume` included, repeats these 21 s.
+
+Reproduce: the command above; `lm_eval --ckpt ts30m.ckpt --text TinyStoriesV2-GPT4-valid.txt --batch 32 [--stride 128]`; `lm_generate --ckpt ts30m.ckpt --prompts "Once upon a time|Lily wanted to fly|The little dog was sad because" --tokens 200 --temperature 0.8 --top-p 0.95`.
+
 ---
 
 ### Sources
@@ -1321,6 +1408,7 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^elhage]: N. Elhage et al., "A mathematical framework for transformer circuits," *Transformer Circuits Thread*, 2021, https://transformer-circuits.pub/2021/framework/index.html (attention heads as information-moving lookups).
 [^kaplan]: J. Kaplan et al., "Scaling laws for neural language models," arXiv:2001.08361, 2020 (training compute ≈ 6 × parameters × tokens).
 [^kogpt2]: SK Telecom, *KoGPT2* (skt/kogpt2-base-v2), https://github.com/SKT-AI/KoGPT2, https://huggingface.co/skt/kogpt2-base-v2 (CC BY-NC-SA 4.0; files read December 2026).
+[^tinystories]: R. Eldan and Y. Li, "TinyStories: How small can language models be and still speak coherent English?," arXiv:2305.07759, 2023. Data set: roneneldan/TinyStories, https://huggingface.co/datasets/roneneldan/TinyStories, files `TinyStoriesV2-GPT4-train.txt` (2,227,753,162 bytes) and `TinyStoriesV2-GPT4-valid.txt` (22,502,601 bytes), CDLA-Sharing-1.0, downloaded December 2026; not part of this repository.
 [^chinchilla]: J. Hoffmann et al., "Training compute-optimal large language models," arXiv:2203.15556, 2022.
 [^holtzman]: A. Holtzman, J. Buys, L. Du, M. Forbes and Y. Choi, "The curious case of neural text degeneration," *ICLR*, 2020. arXiv:1904.09751 (nucleus sampling).
 [^dolly]: M. Conover et al., *Free Dolly: Introducing the world's first truly open instruction-tuned LLM*, Databricks, 2023. Data set: databricks/databricks-dolly-15k, https://huggingface.co/datasets/databricks/databricks-dolly-15k (CC BY-SA 3.0; file `databricks-dolly-15k.jsonl`, 13,085,339 bytes, read December 2026).

@@ -140,9 +140,20 @@ CharTokenizer CharTokenizer::load(std::istream& in) {
 std::string read_text_file(const std::string& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot open " + path);
-    std::ostringstream ss;
-    ss << in.rdbuf();
-    std::string s = ss.str();
+    // Sized read in pieces: MSVC's ostringstream stops at 2^31 - 1 bytes,
+    // which cut a 2.2 GB corpus short.
+    in.seekg(0, std::ios::end);
+    const std::streamoff size = in.tellg();
+    in.seekg(0, std::ios::beg);
+    if (size < 0) throw std::runtime_error("cannot read " + path);
+    std::string s(static_cast<size_t>(size), '\0');
+    const size_t piece = size_t(1) << 26;
+    for (size_t at = 0; at < s.size();) {
+        const size_t n = std::min(piece, s.size() - at);
+        in.read(&s[at], static_cast<std::streamsize>(n));
+        if (static_cast<size_t>(in.gcount()) != n) throw std::runtime_error("cannot read " + path);
+        at += n;
+    }
     // Normalize CRLF -> LF so Windows and Unix checkouts give the same tokens
     s.erase(std::remove(s.begin(), s.end(), '\r'), s.end());
     // Strip UTF-8 BOM

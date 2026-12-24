@@ -88,6 +88,17 @@ foreach(prec bf16 fp16)
             --log ${CMAKE_CURRENT_BINARY_DIR}/gpt_${prec}.csv)
 endforeach()
 
+# A separate validation file (--val-text) with the byte-level BPE.
+add_test(NAME gpt_val_text_bytebpe
+  COMMAND gpt_train --text ${PROJECT_SOURCE_DIR}/data/sample.txt
+          --val-text ${PROJECT_SOURCE_DIR}/data/sample.txt --tokenizer bytebpe --vocab 320
+          --block 32 --layers 2 --heads 2 --embd 32 --batch 8 --steps 100 --warmup 10
+          --eval-every 50 --eval-batches 2 --sample-tokens 20 --seed 1
+          --save ${CMAKE_CURRENT_BINARY_DIR}/gpt_valtext.ckpt
+          --log ${CMAKE_CURRENT_BINARY_DIR}/gpt_valtext.csv)
+set_tests_properties(gpt_val_text_bytebpe PROPERTIES
+  PASS_REGULAR_EXPRESSION "tokenizer bytebpe, vocabulary 320, [0-9.]+ characters/token; tokens train [0-9]+ / val [0-9]+")
+
 # lm_eval: exact held-out loss of both checkpoints on the training split.
 add_test(NAME lm_eval_gpt
   COMMAND lm_eval --ckpt ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt

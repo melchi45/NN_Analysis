@@ -72,6 +72,8 @@ Needs M2 (activations on the GPU) and preferably mixed precision from M3; byte-l
 
 Exit: base model and SFT model with measured validation loss, an evaluation on a fixed set of 100 requests (phase 5), and the cost (hours, tokens) in chapter 6.
 
+**Base model done (2026-12-24, chapter 6.31).** 29.4 M parameters (8 layers, 512 channels, context 256 instead of 512: batch 32 × 256 ran 1.4× faster than 16 × 512), trained in bf16 on TinyStories V2: 246 M tokens in 4.85 hours (2.5 TFLOP/s sustained, inside the 2–3 TFLOP/s assumed above), exact held-out loss 1.297 nats/token. It writes coherent simple English stories. The SFT model and the 100-request evaluation wait on the target domain.
+
 ### Phase 4. Import pre-trained GPT-2 weights
 
 Training a model that already knows English costs far more than this PC offers, but GPT-2 small (124 M parameters, MIT licence) has the same architecture as `MiniGPT`: pre-LayerNorm blocks, learned positions, GELU with the tanh approximation, biases, tied output weights.
