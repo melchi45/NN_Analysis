@@ -1,7 +1,12 @@
 #include "gemm.h"
 
 #include <algorithm>
+#include <cstdint>
+#include <stdexcept>
+#include <type_traits>
 #include <vector>
+
+#include "nn/precision.h"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -108,6 +113,23 @@ void kernel(int kc, const real* A, const real* B, real* C, long long ldc) {
 }
 #endif
 
+// Operand readers: element i of an operand, converted to real. The packing
+// and few-rows code below read every operand through one of these.
+struct LdF {
+    const real* p;
+    real operator[](long long i) const { return p[i]; }
+    LdF off(long long k) const { return {p + k}; }
+};
+struct LdBF {
+    const uint16_t* p;
+    real operator[](long long i) const { return static_cast<real>(bf16_to_float(p[i])); }
+    LdBF off(long long k) const { return {p + k}; }
+};
+struct LdHF {
+    const uint16_t* p;
+    real operator[](long long i) const { return static_cast<real>(fp16_to_float(p[i])); }
+    LdHF off(long long k) const { return {p + k}; }
+};
 // One tile; a partial tile at the right or bottom edge goes through a padded copy.
 void tile(int kc, const real* A, const real* B, real* C, long long ldc, int mr, int nr) {
     if (mr == MR && nr == NR) {
@@ -122,21 +144,54 @@ void tile(int kc, const real* A, const real* B, real* C, long long ldc, int mr, 
         for (int j = 0; j < nr; ++j) C[i * ldc + j] = t[i * NR + j];
 }
 
+// n values src[0], src[stride], ... converted into out. Runs of 16-bit
+// values that lie next to each other are converted 8 at a time.
+template <class L>
+inline void load_run(real* out, L src, long long stride, int n) {
+    for (int i = 0; i < n; ++i) out[i] = src[i * stride];
+}
+#ifdef NN_GEMM_AVX2
+inline void load_run(real* out, LdBF src, long long stride, int n) {
+    int i = 0;
+    if (stride == 1)
+        for (; i + 8 <= n; i += 8) {
+            const __m128i h = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src.p + i));
+            _mm256_storeu_ps(out + i, _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(h), 16)));
+        }
+    for (; i < n; ++i) out[i] = src[i * stride];
+}
+#ifdef NN_F16C
+inline void load_run(real* out, LdHF src, long long stride, int n) {
+    int i = 0;
+    if (stride == 1)
+        for (; i + 8 <= n; i += 8)
+            _mm256_storeu_ps(out + i, _mm256_cvtph_ps(_mm_loadu_si128(reinterpret_cast<const __m128i*>(src.p + i))));
+    for (; i < n; ++i) out[i] = src[i * stride];
+}
+#endif
+#endif
+
 // B[pc.., jc + jp*NR ..] -> panel jp: kc rows of NR values, zero-padded.
-void pack_b_panel(real* dst, const real* B, long long rsb, long long csb, int kc, int nr) {
+template <class L>
+void pack_b_panel(real* dst, L B, long long rsb, long long csb, int kc, int nr) {
     if (csb == 1) {
         for (int p = 0; p < kc; ++p) {
-            const real* src = B + p * rsb;
+            const L src = B.off(p * rsb);
             real* d = dst + p * NR;
-            int j = 0;
-            for (; j < nr; ++j) d[j] = src[j];
-            for (; j < NR; ++j) d[j] = 0;
+            load_run(d, src, 1, nr);
+            for (int j = nr; j < NR; ++j) d[j] = 0;
         }
     } else {
         for (int j = 0; j < NR; ++j) {
             if (j < nr) {
-                const real* src = B + j * csb;
-                for (int p = 0; p < kc; ++p) dst[p * NR + j] = src[p * rsb];
+                const L src = B.off(j * csb);
+                if constexpr (std::is_same<L, LdF>::value) {
+                    for (int p = 0; p < kc; ++p) dst[p * NR + j] = src[p * rsb];
+                } else {
+                    real run[KC];
+                    load_run(run, src, rsb, kc);
+                    for (int p = 0; p < kc; ++p) dst[p * NR + j] = run[p];
+                }
             } else {
                 for (int p = 0; p < kc; ++p) dst[p * NR + j] = 0;
             }
@@ -145,20 +200,26 @@ void pack_b_panel(real* dst, const real* B, long long rsb, long long csb, int kc
 }
 
 // A[ic + ip*MR .., pc..] -> panel ip: kc columns of MR values, zero-padded.
-void pack_a_panel(real* dst, const real* A, long long rsa, long long csa, int kc, int mr) {
+template <class L>
+void pack_a_panel(real* dst, L A, long long rsa, long long csa, int kc, int mr) {
     if (rsa == 1) {
         for (int p = 0; p < kc; ++p) {
-            const real* src = A + p * csa;
+            const L src = A.off(p * csa);
             real* d = dst + p * MR;
-            int i = 0;
-            for (; i < mr; ++i) d[i] = src[i];
-            for (; i < MR; ++i) d[i] = 0;
+            load_run(d, src, 1, mr);
+            for (int i = mr; i < MR; ++i) d[i] = 0;
         }
     } else {
         for (int i = 0; i < MR; ++i) {
             if (i < mr) {
-                const real* src = A + i * rsa;
-                for (int p = 0; p < kc; ++p) dst[p * MR + i] = src[p * csa];
+                const L src = A.off(i * rsa);
+                if constexpr (std::is_same<L, LdF>::value) {
+                    for (int p = 0; p < kc; ++p) dst[p * MR + i] = src[p * csa];
+                } else {
+                    real run[KC];
+                    load_run(run, src, csa, kc);
+                    for (int p = 0; p < kc; ++p) dst[p * MR + i] = run[p];
+                }
             } else {
                 for (int p = 0; p < kc; ++p) dst[p * MR + i] = 0;
             }
@@ -284,6 +345,39 @@ void few_rows(int M, int N, int K, const real* A, long long rsa, long long csa, 
     }
 }
 
+// Few rows with converted operands: A (M x K, small) and each task's block of
+// B columns are converted into float scratch first, then multiplied by the
+// float code above, which gives the same chains, so the same bits.
+template <class LA, class LB>
+void few_rows_conv(int M, int N, int K, LA A, long long rsa, long long csa, LB B, long long rsb, long long csb,
+                   real* C, long long ldc, bool par) {
+    (void)par;
+    std::vector<real> a(static_cast<size_t>(M) * K);
+    for (int i = 0; i < M; ++i)
+        for (int p = 0; p < K; ++p) a[static_cast<size_t>(i) * K + p] = A[i * rsa + p * csa];
+    constexpr int W = 64;  // columns per task, as in few_rows
+    const int tasks = (N + W - 1) / W;
+#pragma omp parallel for schedule(static) if (par)
+    for (int t = 0; t < tasks; ++t) {
+        const int j0 = t * W, w = std::min(N, j0 + W) - j0;
+        std::vector<real>& b = b_buffer();
+        b.resize(static_cast<size_t>(K) * w);
+        // Converted in the order B lies in memory (8 at a time when it is
+        // contiguous), and kept in that orientation.
+        if (rsb == 1) {  // column j of B is contiguous (W in y = x W^T)
+            for (int j = 0; j < w; ++j) load_run(b.data() + static_cast<size_t>(j) * K, B.off((j0 + j) * csb), 1, K);
+            few_rows(M, w, K, a.data(), K, 1, b.data(), 1, K, C + j0, ldc, false);
+        } else {
+            for (int p = 0; p < K; ++p) load_run(b.data() + static_cast<size_t>(p) * w, B.off(p * rsb + j0 * csb), csb, w);
+            few_rows(M, w, K, a.data(), K, 1, b.data(), w, 1, C + j0, ldc, false);
+        }
+    }
+}
+
+template <class LA, class LB>
+void gemm_t(int M, int N, int K, LA A, long long rsa, long long csa, LB B, long long rsb, long long csb, real* C,
+            long long ldc);
+
 }  // namespace
 
 const char* kernel_name() {
@@ -298,11 +392,33 @@ const char* kernel_name() {
 
 void gemm(int M, int N, int K, const real* A, long long rsa, long long csa, const real* B, long long rsb,
           long long csb, real* C, long long ldc) {
+    gemm_t(M, N, K, LdF{A}, rsa, csa, LdF{B}, rsb, csb, C, ldc);
+}
+
+namespace {
+
+template <class LA>
+void gemm_b(int M, int N, int K, LA A, long long rsa, long long csa, const void* B, Elem eb, long long rsb,
+            long long csb, real* C, long long ldc) {
+    switch (eb) {
+        case Elem::f32: return gemm_t(M, N, K, A, rsa, csa, LdF{static_cast<const real*>(B)}, rsb, csb, C, ldc);
+        case Elem::bf16: return gemm_t(M, N, K, A, rsa, csa, LdBF{static_cast<const uint16_t*>(B)}, rsb, csb, C, ldc);
+        case Elem::fp16: return gemm_t(M, N, K, A, rsa, csa, LdHF{static_cast<const uint16_t*>(B)}, rsb, csb, C, ldc);
+    }
+    throw std::invalid_argument("gemm_ex: unknown operand format");
+}
+
+template <class LA, class LB>
+void gemm_t(int M, int N, int K, LA A, long long rsa, long long csa, LB B, long long rsb, long long csb, real* C,
+            long long ldc) {
     if (M <= 0 || N <= 0 || K <= 0) return;
     const bool par = static_cast<long long>(M) * N * K >= kParallelWork;
     (void)par;
     if (M < kFewRows) {
-        few_rows(M, N, K, A, rsa, csa, B, rsb, csb, C, ldc, par);
+        if constexpr (std::is_same<LA, LdF>::value && std::is_same<LB, LdF>::value)
+            few_rows(M, N, K, A.p, rsa, csa, B.p, rsb, csb, C, ldc, par);
+        else
+            few_rows_conv(M, N, K, A, rsa, csa, B, rsb, csb, C, ldc, par);
         return;
     }
     std::vector<real>& bp = b_buffer();
@@ -315,10 +431,10 @@ void gemm(int M, int N, int K, const real* A, long long rsa, long long csa, cons
             const int kc = std::min(KC, K - pc);
             bp.resize(static_cast<size_t>(npanels) * kc * NR);
             real* bpd = bp.data();
-            const real* Bblock = B + pc * rsb + jc * csb;
+            const LB Bblock = B.off(pc * rsb + jc * csb);
 #pragma omp parallel for schedule(static) if (par)
             for (int jp = 0; jp < npanels; ++jp)
-                pack_b_panel(bpd + static_cast<size_t>(jp) * kc * NR, Bblock + static_cast<long long>(jp) * NR * csb,
+                pack_b_panel(bpd + static_cast<size_t>(jp) * kc * NR, Bblock.off(static_cast<long long>(jp) * NR * csb),
                              rsb, csb, kc, std::min(NR, nc - jp * NR));
 
             const int mtiles = (M + MC - 1) / MC;
@@ -328,7 +444,7 @@ void gemm(int M, int N, int K, const real* A, long long rsa, long long csa, cons
                 nt /= 2;
 #endif
             const int ntiles = (nc + nt - 1) / nt;
-            const real* Ablock = A + pc * csa;
+            const LA Ablock = A.off(pc * csa);
 #pragma omp parallel for schedule(dynamic) if (par)
             for (int t = 0; t < mtiles * ntiles; ++t) {
                 const int ic = (t / ntiles) * MC;
@@ -339,7 +455,7 @@ void gemm(int M, int N, int K, const real* A, long long rsa, long long csa, cons
                 ap.resize(static_cast<size_t>(mpanels) * kc * MR);
                 for (int ip = 0; ip < mpanels; ++ip)
                     pack_a_panel(ap.data() + static_cast<size_t>(ip) * kc * MR,
-                                 Ablock + static_cast<long long>(ic + ip * MR) * rsa, rsa, csa, kc,
+                                 Ablock.off(static_cast<long long>(ic + ip * MR) * rsa), rsa, csa, kc,
                                  std::min(MR, mc - ip * MR));
                 const int jend = std::min(jt + nt, nc);
                 for (int jr = jt; jr < jend; jr += NR) {
@@ -353,6 +469,18 @@ void gemm(int M, int N, int K, const real* A, long long rsa, long long csa, cons
             }
         }
     }
+}
+
+}  // namespace
+
+void gemm_ex(int M, int N, int K, const void* A, Elem ea, long long rsa, long long csa, const void* B, Elem eb,
+             long long rsb, long long csb, real* C, long long ldc) {
+    switch (ea) {
+        case Elem::f32: return gemm_b(M, N, K, LdF{static_cast<const real*>(A)}, rsa, csa, B, eb, rsb, csb, C, ldc);
+        case Elem::bf16: return gemm_b(M, N, K, LdBF{static_cast<const uint16_t*>(A)}, rsa, csa, B, eb, rsb, csb, C, ldc);
+        case Elem::fp16: return gemm_b(M, N, K, LdHF{static_cast<const uint16_t*>(A)}, rsa, csa, B, eb, rsb, csb, C, ldc);
+    }
+    throw std::invalid_argument("gemm_ex: unknown operand format");
 }
 
 }  // namespace gemm

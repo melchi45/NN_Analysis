@@ -30,9 +30,39 @@ Tensor Linear::forward(const Tensor& x) {
         throw std::invalid_argument("Linear: expected last dim " + std::to_string(in_) +
                                     ", got " + x.shape_str());
     }
+    fmt_ = matmul_precision();
+    const long long work = static_cast<long long>(x.rows()) * in_ * out_;
+    (void)work;  // used by the GPU paths only
+    if (fmt_ != Precision::fp32) {
+        // Mixed precision: x and W rounded to 16 bits; the rounded x replaces
+        // the float copy kept for backward.
+        x_ = Tensor();
+#ifdef NN_USE_CUDA
+        if (dev::prefer(x, work)) {
+            xh_.assign(x, fmt_, true);
+            wh_.assign(weight.value, fmt_, true);
+            Tensor y = dev::linear_forward_half(xh_, wh_, has_bias_ ? &bias.value : nullptr, out_);
+            wh_.clear();
+            return y;
+        }
+#endif
+        xh_.assign(x, fmt_, false);
+        wh_.assign(weight.value, fmt_, false);
+        // The CPU products convert the 16-bit values while they pack them;
+        // the result is the float product of the rounded values.
+        std::vector<int> shape = x.shape();
+        shape.back() = out_;
+        Tensor y(shape);
+        ops::linear_forward_half(y.data(), xh_.host(), wh_.host(), has_bias_ ? bias.value.data() : nullptr,
+                                 x.rows(), in_, out_, fmt_);
+        wh_.clear();
+        return y;
+    }
+    xh_.clear();
+    wh_.clear();
     x_ = x;
 #ifdef NN_USE_CUDA
-    if (dev::prefer(x, static_cast<long long>(x.rows()) * in_ * out_))
+    if (dev::prefer(x, work))
         return dev::linear_forward(x_, weight.value, has_bias_ ? &bias.value : nullptr, out_);
 #endif
     std::vector<int> shape = x.shape();
@@ -44,6 +74,42 @@ Tensor Linear::forward(const Tensor& x) {
 }
 
 Tensor Linear::backward(const Tensor& dy) {
+    if (fmt_ != Precision::fp32) {
+        const long long work = static_cast<long long>(xh_.rows()) * in_ * out_;
+        // W is rounded again rather than kept from forward: one layer's
+        // 16-bit weights at a time instead of every layer's.
+#ifdef NN_USE_CUDA
+        if (xh_.on_device() || dev::prefer(dy, work)) {
+            wh_.assign(weight.value, fmt_, true);
+            Tensor dx = dev::linear_backward_half(dy, xh_, wh_, weight.grad, has_bias_ ? &bias.grad : nullptr);
+            wh_.clear();
+            return dx;
+        }
+#else
+        (void)work;
+#endif
+        wh_.assign(weight.value, fmt_, false);
+        // dy is rounded like x and W as the products read it, so both
+        // products take 16-bit operands; dW is summed in float.
+        Tensor dx(xh_.shape());
+        ops::linear_backward_half(dx.data(), weight.grad.data(), dy.data(), xh_.host(), wh_.host(), xh_.rows(),
+                                  in_, out_, fmt_);
+        // db is the column sum of the unrounded dy (no product involved), as
+        // on the GPU.
+        if (has_bias_) {
+            const real* d = dy.data();
+            real* db = bias.grad.data();
+            const int N = dy.rows(), O = out_;
+#pragma omp parallel for schedule(static) if (static_cast<long long>(N) * O >= (1LL << 16))
+            for (int o = 0; o < O; ++o) {
+                real sum = 0;
+                for (int n = 0; n < N; ++n) sum += d[static_cast<size_t>(n) * O + o];
+                db[o] += sum;
+            }
+        }
+        wh_.clear();
+        return dx;
+    }
 #ifdef NN_USE_CUDA
     if (dev::prefer(dy, static_cast<long long>(x_.rows()) * in_ * out_) || (dev::device_only(x_) && dev::enabled()))
         return dev::linear_backward(dy, x_, weight.value, weight.grad, has_bias_ ? &bias.grad : nullptr);

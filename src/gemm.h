@@ -22,6 +22,16 @@ namespace gemm {
 void gemm(int M, int N, int K, const real* A, long long rsa, long long csa, const real* B, long long rsb,
           long long csb, real* C, long long ldc);
 
+// Mixed precision (nn/precision.h): the same product with operands stored in
+// 16 bits.
+// The values are converted while the panels are packed, so the micro-kernel
+// and the order of the sums are the same as in gemm(): the result is the
+// float product of the converted values, bit for bit.
+enum class Elem { f32, bf16, fp16 };
+// f32 operands are const real*, bf16 / fp16 operands const uint16_t*.
+void gemm_ex(int M, int N, int K, const void* A, Elem ea, long long rsa, long long csa, const void* B, Elem eb,
+             long long rsb, long long csb, real* C, long long ldc);
+
 // Name of the micro-kernel in use, for nn_bench and backend_info().
 const char* kernel_name();
 

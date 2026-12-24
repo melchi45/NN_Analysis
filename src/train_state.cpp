@@ -11,7 +11,7 @@ namespace nn {
 
 namespace {
 const char kMagic[4] = {'N', 'N', 'S', 'T'};
-const uint32_t kVersion = 1;
+const uint32_t kVersion = 2;  // 2 added the precision and the loss scaler
 }  // namespace
 
 void save_train_state(const std::string& path, const TrainProgress& progress, const Rng& rng,
@@ -27,6 +27,10 @@ void save_train_state(const std::string& path, const TrainProgress& progress, co
         io::write_u64(out, static_cast<uint64_t>(progress.step));
         io::write_f64(out, progress.best_val);
         io::write_i32(out, progress.best_step);
+        io::write_string(out, progress.precision);
+        io::write_f64(out, progress.loss_scale);
+        io::write_i32(out, progress.scale_good);
+        io::write_u64(out, static_cast<uint64_t>(progress.scale_skipped));
         io::write_string(out, rng.save_state());
         io::write_string(out, opt.kind());
         io::write_u32(out, static_cast<uint32_t>(params.size()));
@@ -48,10 +52,21 @@ void load_train_state(const std::string& path, TrainProgress& progress, Rng& rng
     char magic[4];
     in.read(magic, 4);
     if (!in || std::memcmp(magic, kMagic, 4) != 0) throw std::runtime_error(path + ": not an NNST state file");
-    if (io::read_u32(in) != kVersion) throw std::runtime_error(path + ": unsupported state version");
+    const uint32_t version = io::read_u32(in);
+    if (version < 1 || version > kVersion) throw std::runtime_error(path + ": unsupported state version");
     progress.step = static_cast<long long>(io::read_u64(in));
     progress.best_val = io::read_f64(in);
     progress.best_step = io::read_i32(in);
+    progress.precision = "fp32";
+    progress.loss_scale = 0;
+    progress.scale_good = 0;
+    progress.scale_skipped = 0;
+    if (version >= 2) {
+        progress.precision = io::read_string(in);
+        progress.loss_scale = io::read_f64(in);
+        progress.scale_good = io::read_i32(in);
+        progress.scale_skipped = static_cast<long long>(io::read_u64(in));
+    }
     rng.load_state(io::read_string(in));
     const std::string kind = io::read_string(in);
     if (kind != opt.kind()) throw std::runtime_error(path + ": optimizer is " + kind + ", not " + opt.kind());

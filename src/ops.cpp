@@ -88,6 +88,14 @@ bool cuda_enabled() { return cuda_settings().enabled && cuda_available(); }
 void set_cuda_min_work(long long n) { cuda_settings().min_work = n; }
 long long cuda_min_work() { return cuda_settings().min_work; }
 
+long long cuda_peak_bytes() {
+#ifdef NN_USE_CUDA
+    return static_cast<long long>(cuda_detail::device_bytes_peak());
+#else
+    return 0;
+#endif
+}
+
 long long cuda_gemm_calls() {
 #ifdef NN_USE_CUDA
     return cuda_detail::gemm_calls();
@@ -190,6 +198,34 @@ void softmax_row(const real* in, real* out, int n, real temperature) {
         sum += out[i];
     }
     for (int i = 0; i < n; ++i) out[i] /= sum;
+}
+
+namespace {
+gemm::Elem stored(Precision p) { return p == Precision::bf16 ? gemm::Elem::bf16 : gemm::Elem::fp16; }
+}  // namespace
+
+void linear_forward_half(real* y, const uint16_t* x, const uint16_t* W, const real* b, int N, int I, int O,
+                         Precision p) {
+    for (int n = 0; n < N; ++n) {
+        real* yr = y + static_cast<size_t>(n) * O;
+        if (b)
+            std::copy(b, b + O, yr);
+        else
+            std::fill(yr, yr + O, real(0));
+    }
+    gemm::gemm_ex(N, O, I, x, stored(p), I, 1, W, stored(p), 1, I, y, O);
+}
+
+void linear_backward_half(real* dx, real* dW, const real* dy, const uint16_t* x, const uint16_t* W, int N, int I,
+                          int O, Precision p) {
+    // dy rounded once (the products read their A operand several times).
+    std::vector<uint16_t, detail::PoolAllocator<uint16_t>> d(static_cast<size_t>(N) * O);
+    to_half(d.data(), dy, d.size(), p);
+    if (dx) {
+        std::fill(dx, dx + static_cast<size_t>(N) * I, real(0));
+        gemm::gemm_ex(N, I, O, d.data(), stored(p), O, 1, W, stored(p), I, 1, dx, I);
+    }
+    gemm::gemm_ex(O, I, N, d.data(), stored(p), 1, O, x, stored(p), I, 1, dW, I);
 }
 
 }  // namespace ops

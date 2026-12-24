@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "nn/args.h"
+#include "nn/precision.h"
 #include "nn/layers/linear.h"
 #include "nn/loss.h"
 #include "nn/models/minigpt.h"
@@ -65,6 +66,9 @@ int main(int argc, char** argv) {
     const bool large = args.has("large");
     std::printf("threads: %d\n", ops::num_threads());
     std::printf("backend: %s\n", ops::backend_info().c_str());
+    // --precision bf16 | fp16: every Linear product below in that format.
+    set_matmul_precision(parse_precision(args.str("precision", "fp32")));
+    std::printf("precision: %s\n", precision_name(matmul_precision()));
 
     // 1) Linear layer forward / backward
     std::vector<std::vector<int>> sizes = {{256, 256, 256}, {1024, 256, 1024}, {1024, 512, 512}};

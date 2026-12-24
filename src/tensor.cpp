@@ -318,7 +318,9 @@ void Tensor::scale_(real s) {
     }
 #endif
     real* d = data();
-    for (size_t i = 0; i < numel_; ++i) d[i] *= s;
+    const long long n = static_cast<long long>(numel_);
+#pragma omp parallel for schedule(static) if (n >= (1LL << 18))
+    for (long long i = 0; i < n; ++i) d[i] *= s;
 }
 
 void Tensor::add_(const Tensor& o) {

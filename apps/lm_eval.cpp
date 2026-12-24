@@ -14,6 +14,7 @@
 #include <iostream>
 
 #include "nn/args.h"
+#include "nn/precision.h"
 #include "nn/models/evaluate.h"
 #include "nn/models/language_model.h"
 
@@ -31,11 +32,13 @@ int main(int argc, char** argv) {
             "  --batch N         windows per forward pass (at most)                      [16]\n"
             "  --max-memory G    GPT: lower the batch until one forward pass needs about\n"
             "                    G GiB (logits, attention weights, activations); 0 = off [2]\n"
-            "  --dump-tokens F   write the token ids of the whole text to F, one per line\n";
+            "  --dump-tokens F   write the token ids of the whole text to F, one per line\n"
+            "  --precision P     fp32 | bf16 | fp16 linear products                       [fp32]\n";
         return args.has("help") ? 0 : 2;
     }
     try {
         std::unique_ptr<Tokenizer> tok;
+        set_matmul_precision(parse_precision(args.str("precision", "fp32")));
         std::unique_ptr<LanguageModel> model = load_language_model(args.str("ckpt", ""), tok);
         std::fprintf(stderr, "loaded %s model, %zu parameters, %s tokenizer, vocabulary %d, context %d\n",
                      model->type().c_str(), model->num_parameters(), tok->kind().c_str(),

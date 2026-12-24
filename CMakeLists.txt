@@ -31,6 +31,7 @@ endif()
 
 # AVX2 + FMA on x86-64: the CPU matrix multiplication (src/gemm.cpp) uses a
 # 6x16 AVX2 micro-kernel, and the compilers vectorize the other loops 8 wide.
+# F16C (fp16 conversions, nn/precision.h) comes with every AVX2 CPU.
 # MSVC otherwise targets SSE2 only. Turn it off for CPUs older than Haswell
 # (2013) / Excavator (2015), which stop with an illegal instruction.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|x64)$")
@@ -43,7 +44,7 @@ if(NN_AVX2)
   if(MSVC)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/arch:AVX2>)
   else()
-    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-mavx2> $<$<COMPILE_LANGUAGE:CXX>:-mfma>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-mavx2> $<$<COMPILE_LANGUAGE:CXX>:-mfma> $<$<COMPILE_LANGUAGE:CXX>:-mf16c>)
   endif()
 endif()
 
@@ -91,6 +92,7 @@ set(NN_SOURCES
   src/tensor.cpp
   src/ops.cpp
   src/gemm.cpp
+  src/precision.cpp
   src/module.cpp
   src/loss.cpp
   src/optim.cpp

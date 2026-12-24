@@ -11,6 +11,7 @@
 
 #include <vector>
 
+#include "nn/precision.h"
 #include "nn/tensor.h"
 
 namespace nn {
@@ -30,6 +31,12 @@ bool prefer(const Tensor& x, long long work);    // see the rule above
 Tensor linear_forward(const Tensor& x, const Tensor& W, const Tensor* b, int O);
 // dW += dy^T x, db += column sums of dy; returns dx = dy W.
 Tensor linear_backward(const Tensor& dy, const Tensor& x, const Tensor& W, Tensor& dW, Tensor* db);
+
+// Mixed precision: the same products with 16-bit x and W (HalfTensor on
+// the GPU) and float y. Backward rounds dy to x's format first; dW and db
+// stay float.
+Tensor linear_forward_half(HalfTensor& x, HalfTensor& W, const Tensor* b, int O);
+Tensor linear_backward_half(const Tensor& dy, HalfTensor& x, HalfTensor& W, Tensor& dW, Tensor* db);
 
 // --- Step 3 (ids and targets are uploaded per call: B*T ints) ---------------
 

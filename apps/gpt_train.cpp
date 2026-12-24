@@ -30,6 +30,7 @@
 #include "nn/models/minigpt.h"
 #include "nn/ops.h"
 #include "nn/optim.h"
+#include "nn/precision.h"
 #include "nn/train_state.h"
 
 using namespace nn;
@@ -61,6 +62,9 @@ void PrintUsage() {
         "  --weight-decay X     AdamW weight decay              [0.1]\n"
         "  --grad-clip X        max global gradient norm        [1.0]\n"
         "  --grad-accum N       micro-batches per optimizer step [1]\n"
+        "  --precision P        fp32 | bf16 | fp16: format of the linear layers' matrix\n"
+        "                       products (weights and optimizer stay fp32) [fp32]\n"
+        "  --loss-scale X       fp16: initial dynamic loss scale [65536]\n"
         "  --tie-weights        share wte with the output head\n"
         "  --dropout X          dropout on embeddings, attention, residuals [0]\n"
         "  --rope               rotary position embeddings instead of wpe\n"
@@ -129,6 +133,17 @@ int main(int argc, char** argv) {
         std::cerr << "--loss-on must be answer or all\n";
         return 2;
     }
+
+    Precision precision = Precision::fp32;
+    try {
+        precision = parse_precision(args.str("precision", "fp32"));
+    } catch (const std::exception& e) {
+        std::cerr << "--precision: " << e.what() << "\n";
+        return 2;
+    }
+    set_matmul_precision(precision);
+    LossScaler scaler(args.d("loss-scale", 65536.0));
+    const bool scaled = precision == Precision::fp16;
 
     // ----- data -------------------------------------------------------------
     std::string text;                                 // --text
@@ -263,6 +278,12 @@ int main(int argc, char** argv) {
     std::printf("batch %d x grad-accum %d = %d sequences (%d tokens) per optimizer step%s\n", B, accum,
                 B * accum, B * accum * T, T < cfg.block_size ? " (training window shorter than the block size)" : "");
     std::printf("uniform-guess loss ln(V) = %.4f\n", std::log(static_cast<double>(tok->vocab_size())));
+    if (precision != Precision::fp32) {
+        std::printf("precision %s: linear products in %s with float sums; weights, gradients, AdamW in fp32",
+                    precision_name(precision), precision_name(precision));
+        if (scaled) std::printf("; dynamic loss scale from %.0f", scaler.value());
+        std::printf("\n");
+    }
 
     // ----- resume ---------------------------------------------------------
     TrainProgress prog;
@@ -278,6 +299,11 @@ int main(int argc, char** argv) {
             std::cerr << "cannot resume: " << e.what() << "\n";
             return 2;
         }
+        if (prog.precision != precision_name(precision)) {
+            std::cerr << "cannot resume: the state was trained with --precision " << prog.precision << "\n";
+            return 2;
+        }
+        if (scaled) scaler.restore(prog.loss_scale, prog.scale_good, prog.scale_skipped);
         resumed = true;
         std::printf("resumed from %s at step %lld (best val %.4f at step %d)\n", state_path.c_str(),
                     prog.step, prog.best_val, prog.best_step);
@@ -317,6 +343,10 @@ int main(int argc, char** argv) {
             }
             if (!state_path.empty()) {
                 prog.step = step;  // a resumed run continues here, after this evaluation
+                prog.precision = precision_name(precision);
+                prog.loss_scale = scaler.value();
+                prog.scale_good = scaler.good_steps();
+                prog.scale_skipped = scaler.skipped();
                 save_train_state(state_path, prog, rng, model.parameters(), opt);
             }
             if (stop_after >= 0 && step >= stop_after && step < steps) {
@@ -338,14 +368,17 @@ int main(int argc, char** argv) {
             else ds->sequence_batch(TextDataset::kTrain, B, T, rng, x, y);
             ce.forward(model.forward(x, B, T), y);
             Tensor dlogits = ce.backward();
-            if (accum > 1) {
-                const real s = real(1) / static_cast<real>(accum);
-                dlogits.scale_(s);  // on the GPU when dlogits lives there
-            }
+            // fp16: the gradient is multiplied by the loss scale here and
+            // divided by it again before clipping.
+            const real s = (accum > 1 ? real(1) / static_cast<real>(accum) : real(1)) *
+                           (scaled ? scaler.scale() : real(1));
+            if (s != real(1)) dlogits.scale_(s);  // on the GPU when dlogits lives there
             model.backward(dlogits);
         }
-        clip_grad_norm(model.parameters(), clip);
-        opt.step();
+        if (scaled) scaler.unscale(model.parameters());
+        const real norm = clip_grad_norm(model.parameters(), clip);
+        // fp16: an overflow makes the norm infinite or NaN; that step is skipped.
+        if (!scaled || scaler.update(std::isfinite(static_cast<double>(norm)))) opt.step();
         train_secs += std::chrono::duration<double>(std::chrono::steady_clock::now() - s0).count();
         tokens += static_cast<long long>(B) * T * accum;
     }
@@ -354,8 +387,17 @@ int main(int argc, char** argv) {
     if (!chat) std::printf("best val loss per character %.4f (%.3f characters/token)\n", best_val / cpt, cpt);
     std::printf("average training throughput %.0f tokens/s\n",
                 train_secs > 0 ? static_cast<double>(tokens) / train_secs : 0.0);
+    if (ops::cuda_peak_bytes() > 0)
+        std::printf("GPU memory held by tensors: peak %.0f MiB\n", ops::cuda_peak_bytes() / 1048576.0);
+    if (scaled)
+        std::printf("fp16 loss scale %.0f at the end; %lld steps skipped after an overflow\n", scaler.value(),
+                    scaler.skipped());
     std::printf("weights checksum %016llx\n", parameter_checksum(model.parameters()));
 
+    // The sample and the chat score decode one row at a time, where 16-bit
+    // products only add conversions (chapter 6.30); the checkpoint holds
+    // float weights, so they run in fp32.
+    set_matmul_precision(Precision::fp32);
     std::unique_ptr<Tokenizer> best_tok;
     std::unique_ptr<LanguageModel> best = load_language_model(ckpt, best_tok);
     SamplingOptions so;

@@ -4,12 +4,16 @@
 #include <exception>
 #include <memory>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "nn/data/pattern_dataset.h"
 #include "nn/layers/activations.h"
+#include "nn/layers/linear.h"
 #include "nn/ops.h"
 #include "nn/optim.h"
+#include "nn/precision.h"
 #include "nn/random.h"
 #include "nn/tensor.h"
 #include "test_util.h"
@@ -207,6 +211,154 @@ static void TestGelu() {
     CHECK(same);
 }
 
+// bf16 / fp16 rounding: chosen values (ties to even, overflow, subnormals),
+// every 16-bit pattern back and forth, and a Linear layer in bf16 against the
+// fp32 layer fed the rounded values (the same bits: the 16-bit path only
+// rounds the operands, the products are the same float sums).
+static float FromBits(uint32_t u) {
+    float f;
+    std::memcpy(&f, &u, 4);
+    return f;
+}
+
+static void TestPrecision() {
+    std::printf("[mixed precision]\n");
+    CHECK(float_to_bf16(1.0f) == 0x3f80);
+    CHECK(float_to_bf16(FromBits(0x3f808000u)) == 0x3f80);  // 1 + 2^-8: tie, to even
+    CHECK(float_to_bf16(FromBits(0x3f818000u)) == 0x3f82);  // 1 + 3*2^-8: tie, to even
+    CHECK(float_to_bf16(FromBits(0x3f808001u)) == 0x3f81);  // just above the tie
+    CHECK(float_to_bf16(-2.0f) == 0xc000);
+    CHECK(float_to_bf16(FromBits(0x7f7fffffu)) == 0x7f80);  // largest float -> infinity
+    CHECK(float_to_bf16(FromBits(0x7f800000u)) == 0x7f80);
+    CHECK(std::isnan(bf16_to_float(float_to_bf16(std::nanf("")))));
+
+    CHECK(float_to_fp16(1.0f) == 0x3c00);
+    CHECK(float_to_fp16(-2.0f) == 0xc000);
+    CHECK(float_to_fp16(65504.0f) == 0x7bff);
+    CHECK(float_to_fp16(65519.0f) == 0x7bff);
+    CHECK(float_to_fp16(65520.0f) == 0x7c00);  // halfway to 65536: to even = infinity
+    CHECK(float_to_fp16(std::ldexp(1.0f, -14)) == 0x0400);  // smallest normal
+    CHECK(float_to_fp16(std::ldexp(1.0f, -24)) == 0x0001);  // smallest subnormal
+    CHECK(float_to_fp16(std::ldexp(1.0f, -25)) == 0x0000);  // tie with 0: to even
+    CHECK(float_to_fp16(std::ldexp(3.0f, -25)) == 0x0002);  // tie between 1 and 2
+    CHECK(float_to_fp16(std::ldexp(1.0f, -26)) == 0x0000);
+    CHECK(float_to_fp16(-std::ldexp(1.0f, -30)) == 0x8000);
+    CHECK(float_to_fp16(1.0f + std::ldexp(1.0f, -11)) == 0x3c00);  // tie, to even
+    CHECK(float_to_fp16(1.0f + std::ldexp(3.0f, -11)) == 0x3c02);
+    CHECK(std::isnan(fp16_to_float(float_to_fp16(std::nanf("")))));
+    CHECK(fp16_to_float(0x7bff) == 65504.0f);
+    CHECK(fp16_to_float(0x0001) == std::ldexp(1.0f, -24));
+
+    int bad_bf = 0, bad_fp = 0;
+    for (uint32_t h = 0; h < 65536; ++h) {
+        const uint16_t v = static_cast<uint16_t>(h);
+        const float b = bf16_to_float(v), f = fp16_to_float(v);
+        if (!std::isnan(b) && float_to_bf16(b) != v) ++bad_bf;
+        if (!std::isnan(f) && float_to_fp16(f) != v) ++bad_fp;
+        // Halfway to the next value up rounds to the even one of the two.
+        if (!std::isnan(f) && !std::isinf(f) && (h & 0x7fffu) < 0x7bffu) {
+            const float up = fp16_to_float(static_cast<uint16_t>(v + 1));
+            const float mid = static_cast<float>((static_cast<double>(f) + up) / 2);
+            const uint16_t want = (v & 1) ? static_cast<uint16_t>(v + 1) : v;
+            if (float_to_fp16(mid) != want) ++bad_fp;
+        }
+    }
+    CHECK(bad_bf == 0);
+    CHECK(bad_fp == 0);
+
+    // The portable fp16 conversions agree with the ones in use (F16C on AVX2
+    // builds): all 2^16 values, and a million float bit patterns.
+    int bad_soft = 0;
+    for (uint32_t h = 0; h < 65536; ++h) {
+        const float a = fp16_to_float(static_cast<uint16_t>(h)), b = fp16_to_float_soft(static_cast<uint16_t>(h));
+        if (!std::isnan(a) && std::memcmp(&a, &b, 4) != 0) ++bad_soft;
+    }
+    uint32_t lcg = 12345;
+    for (int i = 0; i < 1000000; ++i) {
+        lcg = lcg * 1664525u + 1013904223u;
+        const float f = FromBits(lcg);
+        if (!std::isnan(f) && float_to_fp16(f) != float_to_fp16_soft(f)) ++bad_soft;
+    }
+    CHECK(bad_soft == 0);
+
+    // Array conversions (8 at a time with AVX2, plus a tail) = one at a time.
+    {
+        const size_t n = 1003;
+        std::vector<real> src(n), back(n);
+        std::vector<uint16_t> hb(n), hf(n);
+        for (size_t i = 0; i < n; ++i) {
+            lcg = lcg * 1664525u + 1013904223u;
+            const float f = FromBits((lcg & 0x8fffffffu) | 0x30000000u);  // finite, wide range
+            src[i] = static_cast<real>(i % 97 == 0 ? std::nanf("") : f);
+        }
+        to_half(hb.data(), src.data(), n, Precision::bf16);
+        to_half(hf.data(), src.data(), n, Precision::fp16);
+        int bad = 0;
+        for (size_t i = 0; i < n; ++i) {
+            const float f = static_cast<float>(src[i]);
+            if (std::isnan(f)) {
+                bad += !std::isnan(bf16_to_float(hb[i])) + !std::isnan(fp16_to_float(hf[i]));
+                continue;
+            }
+            bad += (hb[i] != float_to_bf16(f)) + (hf[i] != float_to_fp16(f));
+        }
+        from_half(back.data(), hf.data(), n, Precision::fp16);
+        for (size_t i = 0; i < n; ++i)
+            if (!std::isnan(back[i])) bad += back[i] != static_cast<real>(fp16_to_float(hf[i]));
+        from_half(back.data(), hb.data(), n, Precision::bf16);
+        for (size_t i = 0; i < n; ++i)
+            if (!std::isnan(back[i])) bad += back[i] != static_cast<real>(bf16_to_float(hb[i]));
+        CHECK(bad == 0);
+    }
+
+    // Linear: bf16 and fp16 against fp32 on rounded operands.
+    for (int pass = 0; pass < 4; ++pass) {
+        const Precision p = pass % 2 ? Precision::fp16 : Precision::bf16;
+        Rng rng(11);
+        // 37 rows: packed panels, partial tiles everywhere; 5 rows: the few-rows path (decoding).
+        const int N = pass < 2 ? 37 : 5, I = 29, O = 23;
+        Linear a(I, O, rng), b(I, O, rng);
+        rng.fill_uniform(a.bias.value, -1, 1);
+        Tensor x({N, I}), dy({N, O});
+        rng.fill_uniform(x, -2, 2);
+        rng.fill_uniform(dy, -1, 1);
+        const Tensor w0 = a.weight.value;
+        b.weight.value = a.weight.value;
+        b.bias.value = a.bias.value;
+        round_to(b.weight.value.data(), b.weight.value.size(), p);
+        Tensor xr = x, dyr = dy;
+        round_to(xr.data(), xr.size(), p);
+        round_to(dyr.data(), dyr.size(), p);
+
+        set_matmul_precision(p);
+        const Tensor ya = a.forward(x);
+        const Tensor dxa = a.backward(dy);
+        set_matmul_precision(Precision::fp32);
+        const Tensor yb = b.forward(xr);
+        const Tensor dxb = b.backward(dyr);
+        int diff = 0;
+        for (size_t i = 0; i < ya.size(); ++i) diff += ya[i] != yb[i];
+        for (size_t i = 0; i < dxa.size(); ++i) diff += dxa[i] != dxb[i];
+        for (size_t i = 0; i < a.weight.grad.size(); ++i) diff += a.weight.grad[i] != b.weight.grad[i];
+        CHECK(diff == 0);
+        // db: column sums of the unrounded dy.
+        for (int o = 0; o < O; ++o) {
+            double sum = 0;
+            for (int n = 0; n < N; ++n) sum += dy.at(n, o);
+            CHECK_NEAR(a.bias.grad[o], sum, 1e-5);
+        }
+        // The master weights are untouched.
+        int changed = 0;
+        for (size_t i = 0; i < w0.size(); ++i) changed += a.weight.value[i] != w0[i];
+        CHECK(changed == 0);
+    }
+
+    LossScaler ls(1024.0, 3);
+    CHECK(!ls.update(false) && ls.value() == 512.0 && ls.skipped() == 1);
+    CHECK(ls.update(true) && ls.update(true) && ls.value() == 512.0);
+    CHECK(ls.update(true) && ls.value() == 1024.0 && ls.good_steps() == 0);
+}
+
 int main() {
     TestTensor();
     TestRng();
@@ -214,5 +366,6 @@ int main() {
     TestLinearBlocked();
     TestOptimizers();
     TestGelu();
+    TestPrecision();
     return test::finish("test_core");
 }

@@ -27,6 +27,12 @@ struct TrainProgress {
     long long step = 0;  // next step to run (its evaluation is already done)
     double best_val = 1e30;
     int best_step = 0;
+    // Mixed precision (state version 2): the format of the run, and the fp16
+    // loss scaler, so that a resumed fp16 run continues with the same scale.
+    std::string precision = "fp32";
+    double loss_scale = 0;
+    int scale_good = 0;
+    long long scale_skipped = 0;
 };
 
 void save_train_state(const std::string& path, const TrainProgress& progress, const Rng& rng,
