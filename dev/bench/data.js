@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798096369880,
+  "lastUpdate": 1798116928482,
   "repoUrl": "https://github.com/melchi45/NN_Analysis",
   "entries": {
     "nn_bench throughput": [
@@ -2262,6 +2262,95 @@ window.BENCHMARK_DATA = {
           {
             "name": "gpt L4 C128 T64 B8 prefill 8 prompts (batched)",
             "value": 31512.2,
+            "unit": "tokens/s"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "melchi45@gmail.com",
+            "name": "Youngho Kim",
+            "username": "melchi45"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "9f3c218cf5940aeb5de2a98fb912bf2f55138de2",
+          "message": "Merge pull request #33 from melchi45/feature/tinystories-base\n\nM6 step 4: 29 M base model from scratch on TinyStories",
+          "timestamp": "2026-12-24T21:54:12+09:00",
+          "tree_id": "5a0e7ca2b1c83b3d843d03177060e1f195f121f2",
+          "url": "https://github.com/melchi45/NN_Analysis/commit/9f3c218cf5940aeb5de2a98fb912bf2f55138de2"
+        },
+        "date": 1798116927866,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "linear 256x256x256 forward",
+            "value": 147.087,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 256x256x256 backward",
+            "value": 163.554,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 forward",
+            "value": 190.841,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 backward",
+            "value": 187.712,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 forward",
+            "value": 188.302,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 backward",
+            "value": 194.26,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 train throughput",
+            "value": 20156.6,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (recompute)",
+            "value": 938.611,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (KV cache)",
+            "value": 5489.68,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (one by one)",
+            "value": 5500.79,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (batched)",
+            "value": 12454.6,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 prefill 8 prompts (one by one)",
+            "value": 21578,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 prefill 8 prompts (batched)",
+            "value": 42106.2,
             "unit": "tokens/s"
           }
         ]
