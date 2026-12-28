@@ -25,6 +25,8 @@
 #include <sstream>
 #include <vector>
 
+#include "cuda_kernels.h"
+
 namespace nn {
 namespace ops {
 namespace cuda_detail {
@@ -255,10 +257,19 @@ namespace {
 // Sizes are rounded up so that tensors of nearly the same size share blocks.
 size_t round_bytes(size_t n) { return (n + 255) & ~static_cast<size_t>(255); }
 
+// While a generation step is captured as a CUDA graph, blocks are allocated
+// from and freed into the graph's own pool: the graph replays its kernels on
+// the same addresses, so none of its blocks may go to other tensors until the
+// graph is destroyed (graph_destroy returns them to the shared cache).
+struct GraphPool {
+    std::map<size_t, std::vector<void*>> free_blocks;
+};
+
 struct Pool {
     std::mutex mu;
     std::map<size_t, std::vector<void*>> free_blocks;  // rounded size -> blocks
     size_t in_use = 0, cached = 0, peak = 0;
+    GraphPool* capture = nullptr;  // set between graph_begin and graph_end
 
     void release_cached_locked() {
         for (auto& kv : free_blocks)
@@ -284,6 +295,14 @@ void* device_alloc(size_t bytes) {
     const size_t n = round_bytes(bytes ? bytes : 1);
     Pool& p = pool();
     std::lock_guard<std::mutex> lock(p.mu);
+    if (p.capture) {
+        auto g = p.capture->free_blocks.find(n);
+        if (g != p.capture->free_blocks.end() && !g->second.empty()) {
+            void* ptr = g->second.back();
+            g->second.pop_back();
+            return ptr;  // still counted in in_use
+        }
+    }
     auto it = p.free_blocks.find(n);
     if (it != p.free_blocks.end() && !it->second.empty()) {
         void* ptr = it->second.back();
@@ -312,9 +331,130 @@ void device_free(void* ptr, size_t bytes) {
     const size_t n = round_bytes(bytes ? bytes : 1);
     Pool& p = pool();
     std::lock_guard<std::mutex> lock(p.mu);
+    if (p.capture) {  // kept for the graph being captured
+        p.capture->free_blocks[n].push_back(ptr);
+        return;
+    }
     p.free_blocks[n].push_back(ptr);
     p.in_use -= n;
     p.cached += n;
+}
+
+// ---------------------------------------------------------------------------
+// CUDA graph of one generation step (chapter 6.33)
+// ---------------------------------------------------------------------------
+namespace {
+
+struct StepGraph {
+    cudaStream_t stream = nullptr;
+    cudaGraphExec_t exec = nullptr;
+    GraphPool pool;
+    bool capturing = false;
+};
+
+void set_stream(cudaStream_t s) {
+    Context& c = ctx();
+    {
+        std::lock_guard<std::mutex> lock(c.mu);
+        if (c.handle) cublasSetStream(c.handle, s);
+    }
+    cudak::set_stream(s);
+}
+
+void stop_capture() {
+    set_stream(nullptr);
+    Pool& p = pool();
+    std::lock_guard<std::mutex> lock(p.mu);
+    p.capture = nullptr;
+}
+
+}  // namespace
+
+void* graph_begin() {
+    require_device();
+    auto* g = new StepGraph;
+    // A blocking stream: copies on the default stream wait for a launched graph.
+    cudaError_t e = cudaStreamCreate(&g->stream);
+    if (e != cudaSuccess) {
+        delete g;
+        throw_cuda("cudaStreamCreate", e);
+    }
+    {
+        Pool& p = pool();
+        std::lock_guard<std::mutex> lock(p.mu);
+        if (p.capture) {
+            cudaStreamDestroy(g->stream);
+            delete g;
+            throw std::logic_error("nn: graph_begin while another graph is captured");
+        }
+        p.capture = &g->pool;
+    }
+    set_stream(g->stream);
+    // Relaxed: the allocator may call cudaMalloc while the step is captured.
+    e = cudaStreamBeginCapture(g->stream, cudaStreamCaptureModeRelaxed);
+    if (e != cudaSuccess) {
+        stop_capture();
+        graph_destroy(g);
+        throw_cuda("cudaStreamBeginCapture", e);
+    }
+    g->capturing = true;
+    return g;
+}
+
+bool graph_end(void* handle) {
+    auto* g = static_cast<StepGraph*>(handle);
+    if (!g || !g->capturing) return false;
+    cudaGraph_t graph = nullptr;
+    cudaError_t e = cudaStreamEndCapture(g->stream, &graph);
+    g->capturing = false;
+    stop_capture();
+    if (e != cudaSuccess || !graph) {
+        cudaGetLastError();
+        if (graph) cudaGraphDestroy(graph);
+        return false;
+    }
+    e = cudaGraphInstantiate(&g->exec, graph, 0);
+    cudaGraphDestroy(graph);
+    if (e != cudaSuccess) {
+        cudaGetLastError();
+        g->exec = nullptr;
+        return false;
+    }
+    return true;
+}
+
+void graph_launch(void* handle) {
+    auto* g = static_cast<StepGraph*>(handle);
+    if (!g || !g->exec) throw std::logic_error("nn: graph_launch without an instantiated graph");
+    const cudaError_t e = cudaGraphLaunch(g->exec, g->stream);
+    if (e != cudaSuccess) throw_cuda("cudaGraphLaunch", e);
+}
+
+void graph_destroy(void* handle) {
+    auto* g = static_cast<StepGraph*>(handle);
+    if (!g) return;
+    if (g->capturing) {  // an exception during the capture
+        cudaGraph_t graph = nullptr;
+        cudaStreamEndCapture(g->stream, &graph);
+        if (graph) cudaGraphDestroy(graph);
+        cudaGetLastError();
+        g->capturing = false;
+        stop_capture();
+    }
+    if (g->stream) cudaStreamSynchronize(g->stream);
+    if (g->exec) cudaGraphExecDestroy(g->exec);
+    {
+        Pool& p = pool();
+        std::lock_guard<std::mutex> lock(p.mu);
+        for (auto& kv : g->pool.free_blocks)
+            for (void* ptr : kv.second) {
+                p.free_blocks[kv.first].push_back(ptr);
+                p.in_use -= kv.first;
+                p.cached += kv.first;
+            }
+    }
+    if (g->stream) cudaStreamDestroy(g->stream);
+    delete g;
 }
 
 size_t device_bytes_in_use() {

@@ -9,10 +9,13 @@
 #include <cstdio>
 #include <iostream>
 #include <sstream>
+#include <stdexcept>
+#include <string>
 
 #include "nn/args.h"
 #include "nn/models/attention_export.h"
 #include "nn/models/language_model.h"
+#include "nn/models/minigpt.h"
 #include "nn/ops.h"
 
 using namespace nn;
@@ -47,6 +50,8 @@ int main(int argc, char** argv) {
             "  --no-kv-cache     recompute the whole context for every token\n"
             "  --kv-device D     auto | cpu | gpu: where the KV cache and the generation\n"
             "                    steps run (gpu: CUDA builds)                    [auto]\n"
+            "  --gpu-steps S     plain | fused | graph: how a GPT step with the cache on the\n"
+            "                    GPU is launched (chapter 6.33; same numbers)   [graph]\n"
             "  --attention-out F write the attention weights of --prompt (GPT only) to JSON file F\n"
             "                    and exit; plot with tools/plot_attention.py\n"
             "  --seed N          random seed              [1]\n";
@@ -83,6 +88,15 @@ int main(int argc, char** argv) {
         so.penalize_prompt = args.has("penalize-prompt");
         so.use_cache = !args.has("no-kv-cache");
         model->set_kv_device(parse_kv_device(args.str("kv-device", "auto")));
+        if (args.has("gpu-steps")) {
+            const std::string steps = args.str("gpu-steps", "graph");
+            auto* gpt = dynamic_cast<MiniGPT*>(model.get());
+            if (!gpt) throw std::runtime_error("--gpu-steps needs a GPT checkpoint");
+            if (steps != "plain" && steps != "fused" && steps != "graph")
+                throw std::runtime_error("unknown --gpu-steps '" + steps + "' (plain, fused or graph)");
+            gpt->set_decode_fusion(steps != "plain");
+            gpt->set_decode_graph(steps == "graph");
+        }
         ops::cuda_enabled();  // initializes CUDA (CUDA builds) before the clock starts
         const auto t0 = std::chrono::steady_clock::now();
         // Generation speed on stderr: the tokens after the prompt per second.

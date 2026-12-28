@@ -35,6 +35,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.29 | Causal attention as blocked matrix products on the CPU | flowchart | How does attention use the blocked products, skip the masked triangle, and still give cached decoding the same bits? |
 | 8.30 | One Linear layer with 16-bit products | flowchart | What is rounded to bf16 / fp16, what stays float, and how does fp16 loss scaling skip an overflow? |
 | 8.31 | One generation step with the KV cache on the GPU | flowchart | What goes up, what stays on the GPU, and which two kernels replace the host cache in every layer? |
+| 8.32 | A decoding step: fused launches and its CUDA graph | flowchart | When is a step recorded, what does a replay upload, and when does it fall back to plain launches? |
 
 ---
 
@@ -1479,6 +1480,35 @@ flowchart TD
 - **Placement follows the data.** After the embedding gathers its rows on the GPU, every layer finds its input there and runs there. Only the step's small row table goes up, and only the logits come down.
 - **Two new kernels per layer.** `kv_append` writes the new keys and values; `kv_attend` reads all cached rows of one head, one block per new row and head. Prompts of different lengths share one step, because each row names its own sequence and cache row.
 - **Full cache.** With RoPE the rows of every layer move down by one (a copy into a second buffer); with learned positions the cache is rebuilt by a prefill of the last half of the window, as on the host.
+
+## 8.32 Flow: a decoding step, fused launches and its CUDA graph
+
+```mermaid
+flowchart TD
+    P["new prompt: prefill (packed rows, no graph)<br/>the graph of the last prompt is dropped"] --> D{"decoding step:<br/>one new token per sequence?"}
+    D -- "no (prefill rows)" --> F["fused launches"]
+    D -- yes --> W{"first decoding step<br/>after the prompt?"}
+    W -- yes --> F
+    W -- no --> G{"graph recorded?"}
+    G -- no --> R["record: stream capture of one fused step<br/>buffers from the graph's own pool,<br/>attention sized for block_size rows"]
+    R --> OK{"capture ok?"}
+    OK -- no --> X["drop it; plain fused launches<br/>until the next prompt"] --> F
+    OK -- yes --> L
+    G -- yes --> U["upload the step table into the same buffer:<br/>cache pointers, rows, positions, token ids"] --> L["one graph launch:<br/>embedding, L × (4 products + 5 fused kernels), head"]
+    F --> O["logits → host, sampling"]
+    L --> O
+    O --> D
+    subgraph FUSED["one layer, fused (9 launches instead of 15)"]
+        direction LR
+        A1["qkv product"] --> A2["kv_append + qkv bias"] --> A3["kv_attend"] --> A4["proj product"] --> A5["bias + residual + ln2"] --> A6["fc product"] --> A7["bias + GELU"] --> A8["fc_proj product"] --> A9["bias + residual + next LayerNorm"]
+    end
+```
+
+**How to read it.** The graph saves launches, not arithmetic (section 4.10, chapter 6.33).
+
+- **When there is no graph.** The first decoding step after a prompt runs with fused launches, so every weight reaches the GPU before anything is recorded. Prefill steps (several rows per sequence) never use the graph.
+- **Recording runs nothing.** The first replay right after recording computes that step. Later steps only upload the step table and launch the graph.
+- **The fused layer.** Each Linear layer's bias goes into the next element-wise kernel. The last kernel of a layer applies the next layer's `ln1` (or `ln_f`), so the following product reads normalized rows directly. Plain, fused and graph give the same logits bit for bit.
 
 ---
 

@@ -45,6 +45,8 @@ public:
         proj.set_training(on);
     }
     bool rope() const { return rope_; }
+    real rope_theta() const { return rope_theta_; }
+    int n_head() const { return NH_; }
 
     Tensor forward(const Tensor& x) override;   // [B, T, C] -> [B, T, C]
     Tensor backward(const Tensor& dy) override;

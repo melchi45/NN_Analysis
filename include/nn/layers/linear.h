@@ -24,6 +24,7 @@ public:
 
     int in_features() const { return in_; }
     int out_features() const { return out_; }
+    bool has_bias() const { return has_bias_; }
 
     Parameter weight;  // [out, in]
     Parameter bias;    // [out]

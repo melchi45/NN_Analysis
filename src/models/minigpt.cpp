@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <memory>
 #include <stdexcept>
+#include <string>
 
 #include "nn/ops.h"
 #ifdef NN_USE_CUDA
 #include "device_ops.h"
+#include "ops_cuda.h"
 #endif
 
 namespace nn {
@@ -148,6 +151,10 @@ bool MiniGPT::want_gpu_cache() const {
 }
 
 void MiniGPT::reset(KVCache& c) const {
+    // A new generation: weights may have changed (training between samples),
+    // so the step graph is recorded again.
+    graph_.reset();
+    graph_failed_ = false;
     c.tokens.clear();
     c.len = 0;
     c.next_pos = 0;
@@ -261,28 +268,44 @@ std::vector<Tensor> MiniGPT::forward_packed_device(const std::vector<KVCache*>& 
         bases.push_back(c.dev.device_write());
     }
     const int N = static_cast<int>(ids.size());
-    const dev::KvStep step(bases, seq, slot, rope_pos, cfg_.block_size, C);
-    // The embedding rows are gathered on the GPU: a host read of the tables
-    // would leave their GPU copies stale, and the tied head would upload wte
-    // again for every token.
-    Tensor x = dev::embedding_forward(wte_.weight.value, ids, {1, N});  // [1, N, C], on the GPU from here on
-    if (wpe_) x.add_(dev::embedding_forward(wpe_->weight.value, pos, {1, N}));
-    for (size_t l = 0; l < blocks_.size(); ++l) x = blocks_[l]->forward_cached_device(x, step, static_cast<int>(l));
-    Tensor last;
-    if (N == static_cast<int>(S)) {  // one new row per sequence (decoding): all rows are last rows
-        last = x;
-        last.reshape({static_cast<int>(S), C});
-    } else {  // prefill: copy the last row of each sequence (once per prompt)
-        last = Tensor({static_cast<int>(S), C});
-        const real* xs = x.data();
-        size_t end = 0;
-        for (size_t s = 0; s < S; ++s) {
-            end += static_cast<size_t>(counts[s]);
-            std::copy(xs + (end - 1) * C, xs + end * C, last.data() + s * C);
+    for (int id : ids)
+        if (id < 0 || id >= cfg_.vocab_size) throw std::out_of_range("MiniGPT: token id " + std::to_string(id));
+    const bool fused = decode_fusion_ && matmul_precision() == Precision::fp32;
+    const bool decode = N == static_cast<int>(S);  // one new row per sequence: all rows are last rows
+    const Tensor* graph_logits = nullptr;
+    if (fused && decode && decode_graph_ && !graph_failed_)
+        graph_logits = decode_graph_step(bases, seq, slot, rope_pos, ids, pos);
+    Tensor logits;
+    if (!graph_logits) {
+        const dev::KvStep step(bases, seq, slot, rope_pos, ids, pos, cfg_.block_size, C);
+        Tensor rows;
+        if (fused) {
+            rows = fused_rows_device(step, N);
+        } else {
+            // The embedding rows are gathered on the GPU: a host read of the
+            // tables would leave their GPU copies stale, and the tied head
+            // would upload wte again for every token.
+            rows = dev::embedding_forward_ids(wte_.weight.value, step.ids, N, {1, N});  // on the GPU from here on
+            if (wpe_) rows.add_(dev::embedding_forward_ids(wpe_->weight.value, step.pos_ids, N, {1, N}));
+            for (size_t l = 0; l < blocks_.size(); ++l)
+                rows = blocks_[l]->forward_cached_device(rows, step, static_cast<int>(l));
         }
+        Tensor last;
+        if (decode) {
+            last = std::move(rows);
+            last.reshape({static_cast<int>(S), C});
+        } else {  // prefill: copy the last row of each sequence (once per prompt)
+            last = Tensor({static_cast<int>(S), C});
+            const real* xs = static_cast<const Tensor&>(rows).data();
+            size_t end = 0;
+            for (size_t s = 0; s < S; ++s) {
+                end += static_cast<size_t>(counts[s]);
+                std::copy(xs + (end - 1) * C, xs + end * C, last.data() + s * C);
+            }
+        }
+        logits = head_forward(fused ? last : ln_f_.forward(last));  // [S, V]
     }
-    Tensor logits = head_forward(ln_f_.forward(last));  // [S, V]
-    const real* lg = logits.data();
+    const real* lg = static_cast<const Tensor&>(graph_logits ? *graph_logits : logits).data();
     std::vector<Tensor> out;
     for (size_t s = 0; s < S; ++s) {
         KVCache& c = *caches[s];
@@ -299,6 +322,89 @@ std::vector<Tensor> MiniGPT::forward_packed_device(const std::vector<KVCache*>& 
     (void)caches;
     (void)new_ids;
     throw std::logic_error("MiniGPT: GPU KV cache without CUDA support");
+#endif
+}
+
+#ifdef NN_USE_CUDA
+struct DecodeGraph {
+    int S = 0;              // sequences (rows) per step
+    bool warm = false;      // one decoding step ran without the graph
+    void* handle = nullptr; // ops::cuda_detail graph
+    std::unique_ptr<dev::KvStep> step;  // the inputs, at fixed addresses
+    Tensor logits;                      // the output [1, S, V], at a fixed address
+    ~DecodeGraph() { ops::cuda_detail::graph_destroy(handle); }  // before the buffers are freed
+};
+#else
+struct DecodeGraph {};
+#endif
+
+Tensor MiniGPT::fused_rows_device(const dev::KvStep& step, int N) {
+#ifdef NN_USE_CUDA
+    // Each block also applies the next LayerNorm (the following block's ln1,
+    // or ln_f after the last block), so the result holds normalized rows.
+    Tensor x = dev::embedding_forward_ids(wte_.weight.value, step.ids, N, {1, N});
+    if (wpe_) x.add_(dev::embedding_forward_ids(wpe_->weight.value, step.pos_ids, N, {1, N}));
+    const LayerNorm& ln1 = blocks_[0]->ln1;
+    Tensor xn = dev::layernorm_inference(x, ln1.gamma.value, ln1.beta.value, ln1.eps());
+    for (size_t l = 0; l < blocks_.size(); ++l) {
+        const LayerNorm& next = l + 1 < blocks_.size() ? blocks_[l + 1]->ln1 : ln_f_;
+        Tensor out_n;
+        x = blocks_[l]->forward_cached_device_fused(x, xn, step, static_cast<int>(l), next, out_n);
+        xn = std::move(out_n);
+    }
+    return xn;
+#else
+    (void)step;
+    (void)N;
+    throw std::logic_error("MiniGPT: GPU KV cache without CUDA support");
+#endif
+}
+
+const Tensor* MiniGPT::decode_graph_step(const std::vector<real*>& bases, const std::vector<int>& seq,
+                                         const std::vector<int>& slot, const std::vector<long long>& rope_pos,
+                                         const std::vector<int>& ids, const std::vector<int>& pos) {
+#ifdef NN_USE_CUDA
+    const int S = static_cast<int>(seq.size());
+    if (!graph_ || graph_->S != S) {
+        graph_ = std::make_shared<DecodeGraph>();
+        graph_->S = S;
+    }
+    DecodeGraph& g = *graph_;
+    if (!g.warm) {  // first: one step without the graph puts every weight on the GPU
+        g.warm = true;
+        return nullptr;
+    }
+    if (!g.handle) {
+        // Record the step once. Nothing runs while it is captured: the
+        // launch below runs it for the first time.
+        try {
+            g.step = std::make_unique<dev::KvStep>(bases, seq, slot, rope_pos, ids, pos, cfg_.block_size,
+                                                   cfg_.n_embd, true);
+            g.handle = ops::cuda_detail::graph_begin();
+            Tensor rows = fused_rows_device(*g.step, S);
+            rows.reshape({S, cfg_.n_embd});
+            g.logits = head_forward(rows);
+            if (!ops::cuda_detail::graph_end(g.handle)) throw std::runtime_error("graph capture failed");
+        } catch (const std::exception&) {
+            graph_.reset();  // ends a capture that is still open
+            graph_failed_ = true;
+            return nullptr;
+        }
+    } else {
+        g.step->update(bases, seq, slot, rope_pos, ids, pos);
+    }
+    ops::cuda_detail::graph_launch(g.handle);
+    ++graph_launches_;
+    g.logits.device_write();  // the graph wrote new values: the host copy is stale
+    return &g.logits;
+#else
+    (void)bases;
+    (void)seq;
+    (void)slot;
+    (void)rope_pos;
+    (void)ids;
+    (void)pos;
+    return nullptr;
 #endif
 }
 
