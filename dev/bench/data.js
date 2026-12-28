@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798116928482,
+  "lastUpdate": 1798454055296,
   "repoUrl": "https://github.com/melchi45/NN_Analysis",
   "entries": {
     "nn_bench throughput": [
@@ -2351,6 +2351,95 @@ window.BENCHMARK_DATA = {
           {
             "name": "gpt L4 C128 T64 B8 prefill 8 prompts (batched)",
             "value": 42106.2,
+            "unit": "tokens/s"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "melchi45@gmail.com",
+            "name": "Youngho Kim",
+            "username": "melchi45"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "c9bfab3ed4c9189a64b4e557a97328026fd4df6c",
+          "message": "Merge pull request #34 from melchi45/feature/gpu-kv-cache\n\nKV cache on the GPU (--kv-device auto|cpu|gpu, 6.32)",
+          "timestamp": "2026-12-28T19:33:10+09:00",
+          "tree_id": "886e34a18e527cd84366cb4d90b3c6ac960c4d5a",
+          "url": "https://github.com/melchi45/NN_Analysis/commit/c9bfab3ed4c9189a64b4e557a97328026fd4df6c"
+        },
+        "date": 1798454054630,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "linear 256x256x256 forward",
+            "value": 135.436,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 256x256x256 backward",
+            "value": 155.941,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 forward",
+            "value": 181.424,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 backward",
+            "value": 185.615,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 forward",
+            "value": 183.876,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 backward",
+            "value": 191.942,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 train throughput",
+            "value": 20379.9,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (recompute)",
+            "value": 910.421,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (KV cache)",
+            "value": 4791.51,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (one by one)",
+            "value": 4810.14,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (batched)",
+            "value": 12068.6,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 prefill 8 prompts (one by one)",
+            "value": 21112.6,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 prefill 8 prompts (batched)",
+            "value": 41041.2,
             "unit": "tokens/s"
           }
         ]
