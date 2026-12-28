@@ -134,11 +134,14 @@ void blocks8(int n, F f8) {
 }  // namespace
 
 Tensor GELU::forward(const Tensor& x) {
-    x_ = x;
+    if (training())  // kept for backward only when training (see Linear::forward)
+        x_ = x;
+    else
+        x_ = Tensor();
 #ifdef NN_USE_CUDA
     if (dev::prefer(x, static_cast<long long>(x.size()) * dev::kElementWork)) {
         Tensor y = Tensor::device(x.shape());
-        cudak::gelu_forward(y.device_out(), x_.device_read(), x.size());
+        cudak::gelu_forward(y.device_out(), x.device_read(), x.size());
         return y;
     }
 #endif
@@ -166,6 +169,7 @@ Tensor GELU::forward(const Tensor& x) {
 }
 
 Tensor GELU::backward(const Tensor& dy) {
+    if (x_.size() == 0) throw std::logic_error("GELU: backward() after a forward() in inference mode");
 #ifdef NN_USE_CUDA
     if (dev::prefer(dy, static_cast<long long>(dy.size()) * dev::kElementWork) ||
         (dev::device_only(x_) && dev::enabled())) {

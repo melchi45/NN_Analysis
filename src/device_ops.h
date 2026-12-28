@@ -52,5 +52,44 @@ void embedding_backward(Tensor& dW, const Tensor& dy, const std::vector<int>& id
 double softmax_ce_forward(const Tensor& logits, const std::vector<int>& targets, Tensor& probs, int counted);
 Tensor softmax_ce_backward(const Tensor& probs, const std::vector<int>& targets, int counted);
 
+// --- GPU KV cache (generation) ------------------------------------------------
+
+// Where the new rows of one generation step go, uploaded once per step and
+// read by every layer. Sequence s keeps the keys and values of all layers in
+// one device buffer bases[s] of [L][2][cap][C] floats. New row r belongs to
+// sequence seq[r], fills cache row slot[r] (and attends to rows 0..slot[r])
+// and has absolute position pos[r] (RoPE).
+class KvStep {
+public:
+    KvStep(const std::vector<real*>& bases, const std::vector<int>& seq, const std::vector<int>& slot,
+           const std::vector<long long>& pos, int cap, int C);
+    ~KvStep();
+    KvStep(const KvStep&) = delete;
+    KvStep& operator=(const KvStep&) = delete;
+    int rows() const { return rows_; }
+    size_t koff(int layer) const { return static_cast<size_t>(2 * layer) * cap_ * C_; }
+    size_t voff(int layer) const { return koff(layer) + static_cast<size_t>(cap_) * C_; }
+
+    real* const* bases = nullptr;
+    const int* seq = nullptr;
+    const int* slot = nullptr;
+    const long long* pos = nullptr;
+    int max_rows = 0;  // largest slot + 1
+
+private:
+    void* buf_ = nullptr;
+    size_t bytes_ = 0;
+    int rows_ = 0, cap_ = 0, C_ = 0;
+};
+
+// The attention of the step's new rows in layer `layer`: qkv [N, 3C] is
+// their projection (q and k are rotated in place when rope), their k and v
+// are written into the caches, and the result [N, C] stays on the GPU.
+Tensor kv_attention(Tensor& qkv, const KvStep& step, int layer, int NH, bool rope, real theta);
+
+// Sliding window: drop row 0 of every layer's keys and values in a cache
+// buffer [L, 2, cap, C] that holds `rows` rows (rows 1.. move down by one).
+void kv_drop_first(Tensor& cache, int rows);
+
 }  // namespace dev
 }  // namespace nn

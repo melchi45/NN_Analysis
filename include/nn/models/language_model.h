@@ -13,6 +13,12 @@
 
 namespace nn {
 
+// Where a model keeps its KV cache during generation (MiniGPT; other models
+// ignore it). auto: on the GPU in CUDA builds with a GPU when the model is
+// large enough for the GPU to be faster (MiniGPT::kv_device_auto_gpu).
+enum class KvDevice { Auto, Cpu, Gpu };
+KvDevice parse_kv_device(const std::string& s);  // "auto" | "cpu" | "gpu"
+
 class LanguageModel : public Module {
 public:
     virtual std::string type() const = 0;
@@ -23,6 +29,11 @@ public:
     // Logits [vocab] for the token that follows `context`
     // (only the last context_size() tokens are used).
     virtual Tensor next_token_logits(const std::vector<int>& context) = 0;
+
+    // Placement of the KV cache for the next begin_generation*() call.
+    virtual void set_kv_device(KvDevice) {}
+    // True when the current generation keeps its cache on the GPU.
+    virtual bool kv_on_gpu() const { return false; }
 
     // Incremental generation. begin_generation() returns the logits after the
     // prompt; each continue_generation(token) appends one token and returns

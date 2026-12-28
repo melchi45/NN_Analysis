@@ -2,7 +2,7 @@
 
 Status and plan of NN_Analysis. The README keeps the short checklist; this file says where the work stands, what comes next in which order, and how each step is accepted.
 
-Last updated: 2026-12-24.
+Last updated: 2026-12-28.
 
 ## Where it stands
 
@@ -34,7 +34,8 @@ Last updated: 2026-12-24.
 | KoGPT2 import (`spbpe` tokenizer, NFKC) and Korean SFT; UTF-8 command lines on Windows | merged (PR #25) | sections 3.3, 3.9, 5.4, 6.25 |
 | Repetition controls (`--repetition-penalty`, `--no-repeat-ngram`) and answer-quality measurement | merged (PR #26) | sections 3.7, 5.4, 6.26, 8.9 |
 | DPO (`DpoLoss`, `dpo_train`, pairs from the model's own mistakes) | merged (PR #27) | sections 4.20, 5.4, 6.27, 8.27 |
-| M6 step 4: 29 M base model from scratch on TinyStories (`--val-text`, BPE and encoding of multi-GB text on all threads) | this PR: exact held-out loss 1.297 nats/token after 4.85 h on one GPU; coherent simple stories | sections 3.3, 5.4, 6.31 |
+| M6 step 4: 29 M base model from scratch on TinyStories (`--val-text`, BPE and encoding of multi-GB text on all threads) | merged (PR #33): exact held-out loss 1.297 nats/token after 4.85 h on one GPU; coherent simple stories | sections 3.3, 5.4, 6.31 |
+| KV cache on the GPU (`--kv-device`) | this PR: generation 2.4–2.9× faster than the CPU from 29 M parameters (GPT-2 small 163 tokens/s), same greedy text | sections 4.10, 5.2, 5.4, 6.32, 8.31 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
 **Folded into step 3:** the CPU loops read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called after the cheap checks. 6.13 finds no measurable difference either way.
@@ -42,7 +43,7 @@ Last updated: 2026-12-24.
 **Known gaps:**
 
 - CI builds and tests the CUDA configuration on runners without a GPU (chapter 7.1 ⑤), so the GPU path itself (`test_cuda`) is still checked only on a local GPU.
-- Generation with the KV cache still runs on the CPU (6.14); a GPU KV cache is the next step for fast generation from large models.
+- **Closed (2026-12-28, chapter 6.32).** Generation with the KV cache ran on the CPU only (6.14). The cache now lives in GPU memory with `--kv-device gpu` (`auto` from $2^{23}$ multiply-adds per token). A step is bound by its 123 kernel launches (about 10 µs each under Windows), not by the GPU, so fused kernels or a CUDA graph per step are the next gain.
 - `bench.json` in the working tree is a local `nn_bench --json` run; it is not tracked and not compared with anything yet.
 
 ## Plan

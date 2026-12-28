@@ -61,6 +61,7 @@ int main(int argc, char** argv) {
                      "  --no-repeat-ngram N     never repeat an N-gram of tokens [0 = off]\n"
                      "  --penalize-prompt       the two above also count the prompt\n"
                      "  --no-history      interactive: every request on its own\n"
+                     "  --kv-device D     auto | cpu | gpu: where the KV cache runs [auto]\n"
                      "  --seed N          random seed                           [1]\n"
                      "interactive commands: /reset clears the history, /quit exits\n";
         return args.has("help") ? 0 : 2;
@@ -72,6 +73,7 @@ int main(int argc, char** argv) {
     try {
         std::unique_ptr<Tokenizer> tok_base;
         std::unique_ptr<LanguageModel> model = load_language_model(args.str("ckpt", ""), tok_base);
+        model->set_kv_device(parse_kv_device(args.str("kv-device", "auto")));
         const ChatTokenizer* tok = dynamic_cast<const ChatTokenizer*>(tok_base.get());
         if (!tok) {
             std::cerr << "the checkpoint has no chat tokenizer: train it with gpt_train --chat\n";

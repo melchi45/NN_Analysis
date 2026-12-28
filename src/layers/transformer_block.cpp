@@ -24,6 +24,9 @@ void TransformerBlock::set_rng(Rng* rng) {
 void TransformerBlock::set_training(bool on) {
     Module::set_training(on);
     attn.set_training(on);
+    fc.set_training(on);
+    gelu.set_training(on);
+    fc_proj.set_training(on);
     drop_attn.set_training(on);
     drop_mlp.set_training(on);
 }
@@ -67,6 +70,14 @@ Tensor TransformerBlock::forward_cached_packed(const Tensor& x,
                                               const std::vector<long long>& positions,
                                               const std::vector<int>& counts) {
     Tensor h = attn.forward_cached_packed(ln1.forward(x), k_caches, v_caches, positions, counts);
+    h.add_(x);
+    Tensor m = fc_proj.forward(gelu.forward(fc.forward(ln2.forward(h))));
+    m.add_(h);
+    return m;
+}
+
+Tensor TransformerBlock::forward_cached_device(const Tensor& x, const dev::KvStep& step, int layer) {
+    Tensor h = attn.forward_cached_device(ln1.forward(x), step, layer);
     h.add_(x);
     Tensor m = fc_proj.forward(gelu.forward(fc.forward(ln2.forward(h))));
     m.add_(h);

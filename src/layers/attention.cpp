@@ -264,6 +264,20 @@ Tensor CausalSelfAttention::forward_cached_packed(const Tensor& x,
     return proj.forward(out);
 }
 
+Tensor CausalSelfAttention::forward_cached_device(const Tensor& x, const dev::KvStep& step, int layer) {
+#ifdef NN_USE_CUDA
+    if (x.cols() != C_) throw std::invalid_argument("forward_cached_device: expected [.., C], got " + x.shape_str());
+    Tensor q3 = qkv.forward(x);  // on the GPU, since x is
+    Tensor out = dev::kv_attention(q3, step, layer, NH_, rope_, rope_theta_);
+    return proj.forward(out);
+#else
+    (void)x;
+    (void)step;
+    (void)layer;
+    throw std::logic_error("forward_cached_device: CUDA support was not compiled in");
+#endif
+}
+
 Tensor CausalSelfAttention::backward(const Tensor& dy) {
     const int B = B_, T = T_, C = C_, NH = NH_, hs = C / NH;
     const real scale = real(1) / std::sqrt(static_cast<real>(hs));

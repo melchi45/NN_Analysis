@@ -14,7 +14,10 @@
 //                     the learned position table wpe
 //
 // Generation uses a KV cache per sequence (KVCache): the keys and values of
-// earlier positions are kept, so each new token costs one position.
+// earlier positions are kept, so each new token costs one position. The cache
+// lives in host memory, or in GPU memory (set_kv_device, CUDA builds): then
+// every layer of a generation step runs on the GPU and only the logits of
+// the last position come back to the host.
 #pragma once
 
 #include <memory>
@@ -42,7 +45,9 @@ struct GPTConfig {
 
 // Per-sequence generation state.
 struct KVCache {
-    std::vector<std::vector<real>> k, v;  // per layer, [rows, C]
+    std::vector<std::vector<real>> k, v;  // per layer, [rows, C] (host cache)
+    bool gpu = false;                     // the cache lives on the GPU instead:
+    Tensor dev;                           //   [n_layer, 2, block_size, C], keys then values
     std::vector<int> tokens;              // tokens currently in the cache
     int len = 0;                          // rows in the cache
     long long next_pos = 0;               // absolute position of the next token
@@ -79,6 +84,13 @@ public:
     std::vector<Tensor> begin_generation_batch(const std::vector<std::vector<int>>& prompts) override;
     std::vector<Tensor> continue_generation_batch(const std::vector<int>& tokens) override;
     void reset_cache() { reset(cache_); }
+    void set_kv_device(KvDevice d) override { kv_device_ = d; }
+    bool kv_on_gpu() const override { return cache_.gpu || (!batch_caches_.empty() && batch_caches_[0].gpu); }
+    // KvDevice::Auto puts the cache on the GPU when CUDA is available and one
+    // generated token needs at least this many multiply-adds in the weight
+    // products (12 n_layer C^2 + V C). Below it the CPU is faster for a single
+    // sequence (chapter 6.32: 3.2 M is faster on the CPU, 10.6 M on the GPU).
+    static constexpr long long kv_device_auto_gpu = 1LL << 23;
     int cache_length() const { return cache_.len; }
 
     static GPTConfig config_from(const std::map<std::string, int>& m);
@@ -104,6 +116,9 @@ private:
     // rebuild (learned positions), in which case `logits` is set.
     bool make_room(KVCache& c, int token, Tensor& logits);
     Tensor embed(const std::vector<int>& ids, const std::vector<int>& pos, int B, int T);
+    bool want_gpu_cache() const;  // decides KVCache::gpu at reset()
+    std::vector<Tensor> forward_packed_device(const std::vector<KVCache*>& caches,
+                                              const std::vector<std::vector<int>>& new_ids);
 
     GPTConfig cfg_;
     Embedding wte_;                      // token embedding    [V, C]
@@ -114,6 +129,7 @@ private:
     std::unique_ptr<Linear> lm_head_;    // null when tie_weights
     Tensor head_in_;                     // cached input of the tied head
 
+    KvDevice kv_device_ = KvDevice::Auto;
     KVCache cache_;                      // single-sequence generation
     std::vector<KVCache> batch_caches_;  // batched generation
 };

@@ -80,5 +80,18 @@ void attention_backward(real* dqkv, real* dpre, const real* dout, const real* at
 // Largest T the attention kernels accept (their rows live in shared memory).
 int attention_max_T();
 
+// GPU KV cache (generation): see the comment above k_kv_append in cuda_kernels.cu.
+// kv_append rotates q and k of the N new rows (RoPE) and writes their k and v
+// into the caches; kv_attend computes the attention output [N, C] of the new
+// rows over their caches (max_rows: the largest slot + 1, at most kv_max_rows());
+// kv_shift drops the first row of every [cap, C] block (sliding window).
+void kv_append(real* qkv, real* const* bases, size_t koff, size_t voff, const int* seq, const int* slot,
+               const long long* pos, int N, int C, int NH, bool rope, real theta);
+void kv_attend(real* out, const real* qkv, real* const* bases, size_t koff, size_t voff, const int* seq,
+               const int* slot, int N, int max_rows, int C, int NH, real scale);
+void kv_shift(real* dst, const real* src, int blocks, int cap, int rows, int C);
+int kv_max_rows();
+int kv_max_head_size();
+
 }  // namespace cudak
 }  // namespace nn
