@@ -24,6 +24,10 @@ namespace {
 
 constexpr int kThreads = 256;
 
+// The stream every kernel is launched on: the default stream, except while a
+// generation step is captured as a CUDA graph (set_stream).
+cudaStream_t g_stream = nullptr;
+
 void check_launch(const char* name) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess)
@@ -149,6 +153,44 @@ __global__ void k_layernorm_forward(real* y, real* xhat, real* rstd, const real*
     for (int c = threadIdx.x; c < C; c += blockDim.x) {
         xh[c] = static_cast<real>((xr[c] - mean) * rs);
         yr[c] = xh[c] * gamma[c] + beta[c];
+    }
+}
+
+// Inference: y = GELU(y + b), the bias pass and the GELU pass in one.
+__global__ void k_bias_gelu(real* y, const real* b, size_t total, int O) {
+    for (size_t i = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; i < total;
+         i += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const real v = b ? y[i] + b[i % static_cast<size_t>(O)] : y[i];
+        const real u = kGeluC * (v + real(0.044715) * v * v * v);
+        y[i] = real(0.5) * v * (real(1) + tanh(u));
+    }
+}
+
+// Inference, one block per row: h = (h + b) + x (bias and residual), then
+// yn = LayerNorm(h) with the arithmetic of k_layernorm_forward. Replaces a
+// bias pass, a residual addition and a LayerNorm launch.
+__global__ void k_bias_residual_layernorm(real* h, real* yn, const real* b, const real* x, const real* gamma,
+                                          const real* beta, int C, real eps) {
+    __shared__ double sh[kThreads];
+    const size_t row = blockIdx.x;
+    real* hr = h + row * C;
+    const real* xr = x + row * C;
+    double s = 0;
+    for (int c = threadIdx.x; c < C; c += blockDim.x) {
+        real v = b ? hr[c] + b[c] : hr[c];
+        v += xr[c];
+        hr[c] = v;
+        s += v;
+    }
+    const double mean = block_sum(s, sh) / C;
+    double v = 0;
+    for (int c = threadIdx.x; c < C; c += blockDim.x) v += (hr[c] - mean) * (hr[c] - mean);
+    const double var = block_sum(v, sh) / C;
+    const real rs = static_cast<real>(1.0 / sqrt(var + eps));
+    real* yr = yn + row * C;
+    for (int c = threadIdx.x; c < C; c += blockDim.x) {
+        const real xh = static_cast<real>((hr[c] - mean) * rs);
+        yr[c] = xh * gamma[c] + beta[c];
     }
 }
 
@@ -466,31 +508,31 @@ size_t attention_smem(int T) { return 2 * static_cast<size_t>(T) * sizeof(real);
 
 void fill(real* a, real v, size_t n) {
     if (!n) return;
-    k_fill<<<blocks_for(n), kThreads>>>(a, v, n);
+    k_fill<<<blocks_for(n), kThreads, 0, g_stream>>>(a, v, n);
     check_launch("fill");
 }
 
 void to_half(uint16_t* dst, const real* src, size_t n, int fmt) {
     if (!n) return;
-    k_to_half<<<blocks_for(n), kThreads>>>(dst, src, n, fmt);
+    k_to_half<<<blocks_for(n), kThreads, 0, g_stream>>>(dst, src, n, fmt);
     check_launch("to_half");
 }
 
 void from_half(real* dst, const uint16_t* src, size_t n, int fmt) {
     if (!n) return;
-    k_from_half<<<blocks_for(n), kThreads>>>(dst, src, n, fmt);
+    k_from_half<<<blocks_for(n), kThreads, 0, g_stream>>>(dst, src, n, fmt);
     check_launch("from_half");
 }
 
 void add(real* a, const real* b, size_t n) {
     if (!n) return;
-    k_add<<<blocks_for(n), kThreads>>>(a, b, n);
+    k_add<<<blocks_for(n), kThreads, 0, g_stream>>>(a, b, n);
     check_launch("add");
 }
 
 void scale(real* a, real s, size_t n) {
     if (!n) return;
-    k_scale<<<blocks_for(n), kThreads>>>(a, s, n);
+    k_scale<<<blocks_for(n), kThreads, 0, g_stream>>>(a, s, n);
     check_launch("scale");
 }
 
@@ -500,7 +542,7 @@ double sum_squares(const real* a, size_t n) {
     double* partial = nullptr;
     cudaError_t e = cudaMalloc(&partial, blocks * sizeof(double));
     if (e != cudaSuccess) throw std::runtime_error(std::string("nn: cudaMalloc failed: ") + cudaGetErrorString(e));
-    k_sum_squares<<<blocks, kThreads>>>(partial, a, n);
+    k_sum_squares<<<blocks, kThreads, 0, g_stream>>>(partial, a, n);
     check_launch("sum_squares");
     std::vector<double> host(blocks);
     e = cudaMemcpy(host.data(), partial, blocks * sizeof(double), cudaMemcpyDeviceToHost);
@@ -514,85 +556,99 @@ double sum_squares(const real* a, size_t n) {
 void bias_add(real* y, const real* b, int N, int O) {
     const size_t total = static_cast<size_t>(N) * O;
     if (!total) return;
-    k_bias_add<<<blocks_for(total), kThreads>>>(y, b, total, O);
+    k_bias_add<<<blocks_for(total), kThreads, 0, g_stream>>>(y, b, total, O);
     check_launch("bias_add");
 }
 
 void col_sum_add(real* acc, const real* x, int N, int O) {
     if (!O) return;
-    k_col_sum_add<<<(O + kThreads - 1) / kThreads, kThreads>>>(acc, x, N, O);
+    k_col_sum_add<<<(O + kThreads - 1) / kThreads, kThreads, 0, g_stream>>>(acc, x, N, O);
     check_launch("col_sum_add");
 }
 
 void gelu_forward(real* y, const real* x, size_t n) {
     if (!n) return;
-    k_gelu_forward<<<blocks_for(n), kThreads>>>(y, x, n);
+    k_gelu_forward<<<blocks_for(n), kThreads, 0, g_stream>>>(y, x, n);
     check_launch("gelu_forward");
 }
 
 void gelu_backward(real* dx, const real* dy, const real* x, size_t n) {
     if (!n) return;
-    k_gelu_backward<<<blocks_for(n), kThreads>>>(dx, dy, x, n);
+    k_gelu_backward<<<blocks_for(n), kThreads, 0, g_stream>>>(dx, dy, x, n);
     check_launch("gelu_backward");
 }
 
 void layernorm_forward(real* y, real* xhat, real* rstd, const real* x, const real* gamma, const real* beta,
                        int N, int C, real eps) {
     if (!N) return;
-    k_layernorm_forward<<<N, kThreads>>>(y, xhat, rstd, x, gamma, beta, C, eps);
+    k_layernorm_forward<<<N, kThreads, 0, g_stream>>>(y, xhat, rstd, x, gamma, beta, C, eps);
     check_launch("layernorm_forward");
+}
+
+void bias_gelu(real* y, const real* b, int N, int O) {
+    const size_t total = static_cast<size_t>(N) * O;
+    if (!total) return;
+    k_bias_gelu<<<blocks_for(total), kThreads, 0, g_stream>>>(y, b, total, O);
+    check_launch("bias_gelu");
+}
+
+void bias_residual_layernorm(real* h, real* yn, const real* b, const real* x, const real* gamma, const real* beta,
+                             int N, int C, real eps) {
+    if (!N) return;
+    k_bias_residual_layernorm<<<N, kThreads, 0, g_stream>>>(h, yn, b, x, gamma, beta, C, eps);
+    check_launch("bias_residual_layernorm");
 }
 
 void layernorm_backward(real* dx, const real* dy, const real* xhat, const real* rstd, const real* gamma, int N,
                         int C) {
     if (!N) return;
-    k_layernorm_backward<<<N, kThreads>>>(dx, dy, xhat, rstd, gamma, C);
+    k_layernorm_backward<<<N, kThreads, 0, g_stream>>>(dx, dy, xhat, rstd, gamma, C);
     check_launch("layernorm_backward");
 }
 
 void layernorm_param_grad(real* dgamma, real* dbeta, const real* dy, const real* xhat, int N, int C) {
     if (!C) return;
-    k_layernorm_param_grad<<<(C + kThreads - 1) / kThreads, kThreads>>>(dgamma, dbeta, dy, xhat, N, C);
+    k_layernorm_param_grad<<<(C + kThreads - 1) / kThreads, kThreads, 0, g_stream>>>(dgamma, dbeta, dy, xhat, N, C);
     check_launch("layernorm_param_grad");
 }
 
 void adamw(real* p, const real* g, real* m, real* v, size_t n, real lr, real beta1, real beta2, double bc1,
            double bc2, real eps, real wd) {
     if (!n) return;
-    k_adamw<<<blocks_for(n), kThreads>>>(p, g, m, v, n, lr, beta1, beta2, bc1, bc2, eps, wd);
+    k_adamw<<<blocks_for(n), kThreads, 0, g_stream>>>(p, g, m, v, n, lr, beta1, beta2, bc1, bc2, eps, wd);
     check_launch("adamw");
 }
 
 void dropout_apply(real* y, const real* x, size_t n, unsigned long long seed, real p) {
     if (!n) return;
     const real keep = real(1) - p;
-    k_dropout<<<blocks_for(n), kThreads>>>(y, x, n, seed, static_cast<double>(keep), real(1) / keep);
+    k_dropout<<<blocks_for(n), kThreads, 0, g_stream>>>(y, x, n, seed, static_cast<double>(keep), real(1) / keep);
     check_launch("dropout");
 }
 
 void embedding_forward(real* y, const real* W, const int* ids, int n, int d) {
     const size_t total = static_cast<size_t>(n) * d;
     if (!total) return;
-    k_embedding_forward<<<blocks_for(total), kThreads>>>(y, W, ids, total, d);
+    k_embedding_forward<<<blocks_for(total), kThreads, 0, g_stream>>>(y, W, ids, total, d);
     check_launch("embedding_forward");
 }
 
 void embedding_backward(real* dW, const real* dy, const int* ids, int n, int d) {
     if (!n || !d) return;
-    k_embedding_backward<<<(d + kThreads - 1) / kThreads, kThreads>>>(dW, dy, ids, n, d);
+    k_embedding_backward<<<(d + kThreads - 1) / kThreads, kThreads, 0, g_stream>>>(dW, dy, ids, n, d);
     check_launch("embedding_backward");
 }
 
 void softmax_ce_forward(real* probs, double* row_loss, const real* logits, const int* targets, int N, int V) {
     if (!N) return;
-    k_softmax_ce_forward<<<N, kThreads>>>(probs, row_loss, logits, targets, V);
+    k_softmax_ce_forward<<<N, kThreads, 0, g_stream>>>(probs, row_loss, logits, targets, V);
     check_launch("softmax_ce_forward");
 }
 
 void softmax_ce_backward(real* g, const real* probs, const int* targets, int N, int V, int counted) {
     const size_t total = static_cast<size_t>(N) * V;
     if (!total) return;
-    k_softmax_ce_backward<<<blocks_for(total), kThreads>>>(g, probs, targets, total, V,
+    k_softmax_ce_backward<<<blocks_for(total), kThreads, 0, g_stream>>>(g, probs, targets, total, V,
                                                            real(1) / static_cast<real>(counted > 0 ? counted : 1));
     check_launch("softmax_ce_backward");
 }
@@ -600,7 +656,7 @@ void softmax_ce_backward(real* g, const real* probs, const int* targets, int N, 
 void rope(real* qkv, int B, int T, int C, int NH, real theta, bool inverse) {
     const size_t total = static_cast<size_t>(B) * T * C;  // 2 parts * NH heads * hs/2 pairs
     if (!total) return;
-    k_rope<<<blocks_for(total), kThreads>>>(qkv, B, T, C, NH, std::log(static_cast<double>(theta)), inverse);
+    k_rope<<<blocks_for(total), kThreads, 0, g_stream>>>(qkv, B, T, C, NH, std::log(static_cast<double>(theta)), inverse);
     check_launch("rope");
 }
 
@@ -615,7 +671,7 @@ void attention_forward(real* out, real* att, const real* qkv, int B, int T, int 
     const unsigned rows = static_cast<unsigned>(static_cast<size_t>(B) * NH * T);
     if (!rows) return;
     const real keep = real(1) - p;
-    k_attention_forward<<<rows, kAttnThreads, attention_smem(T)>>>(out, att, qkv, T, C, NH, scale, seed,
+    k_attention_forward<<<rows, kAttnThreads, attention_smem(T), g_stream>>>(out, att, qkv, T, C, NH, scale, seed,
                                                                     static_cast<double>(keep),
                                                                     real(1) / keep, p > 0);
     check_launch("attention_forward");
@@ -627,10 +683,10 @@ void attention_backward(real* dqkv, real* dpre, const real* dout, const real* at
     if (!rows) return;
     const real keep = real(1) - p;
     const double kd = static_cast<double>(keep);
-    k_attention_backward_q<<<rows, kAttnThreads, attention_smem(T)>>>(dqkv, dpre, dout, att, qkv, T, C, NH,
+    k_attention_backward_q<<<rows, kAttnThreads, attention_smem(T), g_stream>>>(dqkv, dpre, dout, att, qkv, T, C, NH,
                                                                        scale, seed, kd, real(1) / keep, p > 0);
     check_launch("attention_backward_q");
-    k_attention_backward_kv<<<rows, kAttnThreads, attention_smem(T)>>>(dqkv, dpre, dout, att, qkv, T, C, NH,
+    k_attention_backward_kv<<<rows, kAttnThreads, attention_smem(T), g_stream>>>(dqkv, dpre, dout, att, qkv, T, C, NH,
                                                                         seed, kd, real(1) / keep, p > 0);
     check_launch("attention_backward_kv");
 }
@@ -649,10 +705,11 @@ namespace {
 // One thread per pair (2i, 2i+1) of q or k of a new row, plus the copy of v:
 // idx over N * C, r = idx / C, j = idx % C. j < C/2: pair j of q; j >= C/2:
 // pair j - C/2 of k, rotated and then written to the cache. The values of v
-// are copied by the same threads (element j).
-__global__ void k_kv_append(real* qkv, real* const* bases, size_t koff, size_t voff, const int* seq,
-                            const int* slot, const long long* pos, int N, int C, int NH, double log_theta,
-                            bool rope) {
+// are copied by the same threads (element j). bias (optional, [3C]) is the
+// projection's bias, added here instead of in a separate pass: the same sums.
+__global__ void k_kv_append(real* qkv, const real* bias, real* const* bases, size_t koff, size_t voff,
+                            const int* seq, const int* slot, const long long* pos, int N, int C, int NH,
+                            double log_theta, bool rope) {
     const int hs = C / NH, half = hs / 2, hc = C / 2;
     const size_t total = static_cast<size_t>(N) * C;
     for (size_t idx = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; idx < total;
@@ -661,9 +718,14 @@ __global__ void k_kv_append(real* qkv, real* const* bases, size_t koff, size_t v
         real* row = qkv + static_cast<size_t>(r) * 3 * C;
         real* base = bases[seq[r]];
         const size_t crow = static_cast<size_t>(slot[r]) * C;
-        base[voff + crow + j] = row[2 * C + j];
+        base[voff + crow + j] = bias ? row[2 * C + j] + bias[2 * C + j] : row[2 * C + j];
         const int part = j / hc, p = j % hc, h = p / half, i = p % half;
-        real* v = row + static_cast<size_t>(part) * C + static_cast<size_t>(h) * hs + 2 * i;
+        const size_t off = static_cast<size_t>(part) * C + static_cast<size_t>(h) * hs + 2 * i;
+        real* v = row + off;
+        if (bias) {
+            v[0] += bias[off];
+            v[1] += bias[off + 1];
+        }
         if (rope) {
             // Same formula as CausalSelfAttention::rope_rotate.
             const double freq = exp(-log_theta * (2.0 * i) / hs);
@@ -756,11 +818,11 @@ __global__ void k_kv_shift(real* dst, const real* src, int blocks, int cap, int 
 
 }  // namespace
 
-void kv_append(real* qkv, real* const* bases, size_t koff, size_t voff, const int* seq, const int* slot,
-               const long long* pos, int N, int C, int NH, bool rope, real theta) {
+void kv_append(real* qkv, const real* bias, real* const* bases, size_t koff, size_t voff, const int* seq,
+               const int* slot, const long long* pos, int N, int C, int NH, bool rope, real theta) {
     const size_t total = static_cast<size_t>(N) * C;
     if (!total) return;
-    k_kv_append<<<blocks_for(total), kThreads>>>(qkv, bases, koff, voff, seq, slot, pos, N, C, NH,
+    k_kv_append<<<blocks_for(total), kThreads, 0, g_stream>>>(qkv, bias, bases, koff, voff, seq, slot, pos, N, C, NH,
                                                  std::log(static_cast<double>(theta)), rope);
     check_launch("kv_append");
 }
@@ -769,7 +831,7 @@ void kv_attend(real* out, const real* qkv, real* const* bases, size_t koff, size
                const int* slot, int N, int max_rows, int C, int NH, real scale) {
     const unsigned blocks = static_cast<unsigned>(static_cast<size_t>(N) * NH);
     if (!blocks) return;
-    k_kv_attend<<<blocks, kKvThreads, static_cast<size_t>(max_rows) * sizeof(real)>>>(out, qkv, bases, koff,
+    k_kv_attend<<<blocks, kKvThreads, static_cast<size_t>(max_rows) * sizeof(real), g_stream>>>(out, qkv, bases, koff,
                                                                                          voff, seq, slot, C, NH,
                                                                                          scale);
     check_launch("kv_attend");
@@ -778,7 +840,7 @@ void kv_attend(real* out, const real* qkv, real* const* bases, size_t koff, size
 void kv_shift(real* dst, const real* src, int blocks, int cap, int rows, int C) {
     const size_t total = static_cast<size_t>(rows > 1 ? rows - 1 : 0) * C * blocks;
     if (!total) return;
-    k_kv_shift<<<blocks_for(total), kThreads>>>(dst, src, blocks, cap, rows, C);
+    k_kv_shift<<<blocks_for(total), kThreads, 0, g_stream>>>(dst, src, blocks, cap, rows, C);
     check_launch("kv_shift");
 }
 
@@ -788,6 +850,8 @@ int kv_max_rows() {
                             sizeof(real));
 }
 int kv_max_head_size() { return kKvMaxHs; }
+
+void set_stream(void* stream) { g_stream = static_cast<cudaStream_t>(stream); }
 
 }  // namespace cudak
 }  // namespace nn

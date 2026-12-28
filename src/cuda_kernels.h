@@ -23,7 +23,12 @@ double sum_squares(const real* a, size_t n);             // clip_grad_norm
 void bias_add(real* y, const real* b, int N, int O);     // Linear: y[n,:] += b
 void col_sum_add(real* acc, const real* x, int N, int O);  // Linear: db += sum_n dy[n,:]
 
-void gelu_forward(real* y, const real* x, size_t n);                         // GELU
+void gelu_forward(real* y, const real* x, size_t n);
+// Inference only (generation with the GPU KV cache), b may be null:
+// y[n,:] = GELU(y[n,:] + b);  h[n,:] = (h[n,:] + b) + x[n,:], yn[n,:] = LayerNorm(h[n,:]).
+void bias_gelu(real* y, const real* b, int N, int O);
+void bias_residual_layernorm(real* h, real* yn, const real* b, const real* x, const real* gamma, const real* beta,
+                             int N, int C, real eps);                         // GELU
 void gelu_backward(real* dx, const real* dy, const real* x, size_t n);
 
 // LayerNorm over the last dimension C of N rows (src/layers/layernorm.cpp).
@@ -85,13 +90,17 @@ int attention_max_T();
 // into the caches; kv_attend computes the attention output [N, C] of the new
 // rows over their caches (max_rows: the largest slot + 1, at most kv_max_rows());
 // kv_shift drops the first row of every [cap, C] block (sliding window).
-void kv_append(real* qkv, real* const* bases, size_t koff, size_t voff, const int* seq, const int* slot,
-               const long long* pos, int N, int C, int NH, bool rope, real theta);
+void kv_append(real* qkv, const real* bias, real* const* bases, size_t koff, size_t voff, const int* seq,
+               const int* slot, const long long* pos, int N, int C, int NH, bool rope, real theta);
 void kv_attend(real* out, const real* qkv, real* const* bases, size_t koff, size_t voff, const int* seq,
                const int* slot, int N, int max_rows, int C, int NH, real scale);
 void kv_shift(real* dst, const real* src, int blocks, int cap, int rows, int C);
 int kv_max_rows();
 int kv_max_head_size();
+
+// The stream for all kernel launches (null: the default stream). Set only by
+// ops::cuda_detail::graph_begin / graph_end.
+void set_stream(void* stream);
 
 }  // namespace cudak
 }  // namespace nn

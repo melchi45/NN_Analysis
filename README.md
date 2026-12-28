@@ -147,6 +147,7 @@ Next (performance):
 - [x] Measure CUDA step 2 against step 1 and the CPU, and check that CPU-only runs did not get slower ([chapter 6.13](docs/06_results.md))
 - [x] CUDA step 3: attention, softmax cross-entropy (with the chat loss mask), embeddings and dropout on the GPU, so a GPT training step copies no tensor between host and GPU: 56× the CPU for C384, GPT-2 fine-tuning with 1,024 positions 11× faster than step 2 ([chapter 6.14](docs/06_results.md))
 - [x] KV cache on the GPU (`--kv-device auto|cpu|gpu` in `lm_generate` and `lm_chat`): a whole generation step on the GPU, GPT-2 small 163 instead of 69 tokens/s (402 instead of 183 for 8 prompts), same greedy text ([section 4.10](docs/04_transformer_gpt.md), [chapter 6.32](docs/06_results.md))
+- [x] Generation steps in fewer launches: fused kernels and a CUDA graph per decoding step, and top-k sampling without slow exponentials. GPT-2 small reaches 224 tokens/s (925 for 8 prompts); the logits are equal bit for bit ([chapter 6.33](docs/06_results.md))
 
 Next (tooling and quality):
 - [ ] Register the project on Coverity Scan and add the `COVERITY_SCAN_TOKEN` / `COVERITY_SCAN_EMAIL` secrets (repository owner; [chapter 7.2](docs/07_ci.md))

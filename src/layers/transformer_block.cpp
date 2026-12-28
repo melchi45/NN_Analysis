@@ -1,5 +1,11 @@
 #include "nn/layers/transformer_block.h"
 
+#include <stdexcept>
+
+#ifdef NN_USE_CUDA
+#include "device_ops.h"
+#endif
+
 namespace nn {
 
 TransformerBlock::TransformerBlock(int n_embd, int n_head, Rng& rng, const std::string& name)
@@ -82,6 +88,33 @@ Tensor TransformerBlock::forward_cached_device(const Tensor& x, const dev::KvSte
     Tensor m = fc_proj.forward(gelu.forward(fc.forward(ln2.forward(h))));
     m.add_(h);
     return m;
+}
+
+Tensor TransformerBlock::forward_cached_device_fused(const Tensor& x, const Tensor& xn, const dev::KvStep& step,
+                                                     int layer, const LayerNorm& next, Tensor& out_n) {
+#ifdef NN_USE_CUDA
+    // 9 launches instead of 15: four products, kv_append (+ qkv bias),
+    // kv_attend, bias + residual + ln2, bias + GELU, bias + residual + next.
+    const int C = x.cols();
+    auto bias = [](const Linear& l) { return l.has_bias() ? &l.bias.value : nullptr; };
+    Tensor q3 = dev::linear_forward(xn, attn.qkv.weight.value, nullptr, 3 * C);
+    Tensor a = dev::kv_attention(q3, step, layer, attn.n_head(), attn.rope(), attn.rope_theta(), bias(attn.qkv));
+    Tensor h = dev::linear_forward(a, attn.proj.weight.value, nullptr, C);
+    Tensor hn = dev::bias_residual_layernorm_(h, bias(attn.proj), x, ln2.gamma.value, ln2.beta.value, ln2.eps());
+    Tensor f = dev::linear_forward(hn, fc.weight.value, nullptr, fc.out_features());
+    dev::bias_gelu_(f, bias(fc));
+    Tensor y = dev::linear_forward(f, fc_proj.weight.value, nullptr, C);
+    out_n = dev::bias_residual_layernorm_(y, bias(fc_proj), h, next.gamma.value, next.beta.value, next.eps());
+    return y;
+#else
+    (void)x;
+    (void)xn;
+    (void)step;
+    (void)layer;
+    (void)next;
+    (void)out_n;
+    throw std::logic_error("forward_cached_device_fused: CUDA support was not compiled in");
+#endif
 }
 
 Tensor TransformerBlock::backward(const Tensor& dy) {

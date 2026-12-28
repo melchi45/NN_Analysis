@@ -52,6 +52,17 @@ void gemm_device(bool ta, bool tb, int m, int n, int k, const real* A, int lda, 
 void gemm_device_half(bool ta, bool tb, int m, int n, int k, const void* A, int lda, const void* B, int ldb,
                       real* C, int ldc, bool accumulate, int fmt);
 
+// One generation step as a CUDA graph (chapter 6.33). graph_begin starts
+// capturing: until graph_end, kernels and cuBLAS calls are recorded, not run,
+// and device blocks come from the graph's own pool. graph_end instantiates
+// the graph (false: the capture failed, e.g. a copy on the default stream;
+// destroy it and run the step without a graph). graph_launch replays it on
+// the same buffers; graph_destroy returns its blocks to the shared cache.
+void* graph_begin();
+bool graph_end(void* graph);
+void graph_launch(void* graph);
+void graph_destroy(void* graph);
+
 }  // namespace cuda_detail
 }  // namespace ops
 }  // namespace nn

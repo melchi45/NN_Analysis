@@ -211,6 +211,13 @@ Memory: $2 \cdot L \cdot T \cdot C$ values (for the defaults $2\cdot4\cdot64\cdo
 
 Only the logits of the last row of each sequence come back to the host. The sums run in a different order than on the CPU, so the logits agree to rounding, not bit for bit. Runs on the same GPU are reproducible. The sliding window (RoPE) moves the rows down by one with a copy into a second buffer; learned positions rebuild the cache with a prefill, as on the host. Limits: a head size of at most 256 and at most 9,728 cached rows, the scores of one row in shared memory.
 
+**Fewer launches per step** (chapter 6.33). A step of the cache on the GPU launches about 15 kernels per layer, each one costing about 10 µs of CPU time under Windows. Two changes cut this cost; neither changes a single sum.
+
+- **Fusion.** Each Linear layer's bias goes into the next element-wise step instead of a pass of its own: the qkv bias into `kv_append`, the fc bias into GELU, and the biases of the two output projections into one kernel that also adds the residual and applies the next LayerNorm (the following block's `ln1`, or `ln_f`). A layer then needs 9 launches.
+- **A CUDA graph.** A decoding step (one new token per sequence) is recorded once and then replayed with a single launch. The graph replays the same kernels on the same addresses, so everything a step reads lives in fixed buffers: the per-step table (now also the token ids and position ids) is uploaded into the same buffer each step, and attention reserves room for all `block_size` rows. Buffers allocated while the step is recorded stay with the graph until it is dropped, at the next prompt. The first decoding step after a prompt runs without the graph, so every weight is on the GPU before recording. If recording fails, the step runs with plain launches.
+
+The logits of the three variants (one launch per operation, fused, graph) are equal bit for bit.
+
 ---
 
 ## 4.12 Weight tying

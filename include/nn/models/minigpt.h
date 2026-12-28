@@ -44,6 +44,8 @@ struct GPTConfig {
 };
 
 // Per-sequence generation state.
+struct DecodeGraph;  // a decoding step as a CUDA graph (minigpt.cpp)
+
 struct KVCache {
     std::vector<std::vector<real>> k, v;  // per layer, [rows, C] (host cache)
     bool gpu = false;                     // the cache lives on the GPU instead:
@@ -92,6 +94,19 @@ public:
     // sequence (chapter 6.32: 3.2 M is faster on the CPU, 10.6 M on the GPU).
     static constexpr long long kv_device_auto_gpu = 1LL << 23;
     int cache_length() const { return cache_.len; }
+    // With the cache on the GPU, a step runs with fused kernels (fewer
+    // launches, the same numbers; chapter 6.33). Off: one launch per layer
+    // operation, as in chapter 6.32. For tests and measurements.
+    void set_decode_fusion(bool on) { decode_fusion_ = on; }
+    // Decoding steps (one new token per sequence) with fused kernels are
+    // recorded once as a CUDA graph and then replayed with one launch: the
+    // same kernels on the same buffers, only the step's ids and positions are
+    // uploaded (chapter 6.33). Off: launched one by one. For tests and measurements.
+    void set_decode_graph(bool on) {
+        decode_graph_ = on;
+        graph_.reset();
+    }
+    long long decode_graph_launches() const { return graph_launches_; }  // steps replayed so far
 
     static GPTConfig config_from(const std::map<std::string, int>& m);
     const GPTConfig& cfg() const { return cfg_; }
@@ -119,6 +134,13 @@ private:
     bool want_gpu_cache() const;  // decides KVCache::gpu at reset()
     std::vector<Tensor> forward_packed_device(const std::vector<KVCache*>& caches,
                                               const std::vector<std::vector<int>>& new_ids);
+    // Fused GPU forward of one step: the rows after the final LayerNorm [1, N, C].
+    Tensor fused_rows_device(const dev::KvStep& step, int N);
+    // A decoding step through the CUDA graph; null when this step runs without it
+    // (the first decoding step after a reset, or after a failed capture).
+    const Tensor* decode_graph_step(const std::vector<real*>& bases, const std::vector<int>& seq,
+                                    const std::vector<int>& slot, const std::vector<long long>& rope_pos,
+                                    const std::vector<int>& ids, const std::vector<int>& pos);
 
     GPTConfig cfg_;
     Embedding wte_;                      // token embedding    [V, C]
@@ -130,6 +152,11 @@ private:
     Tensor head_in_;                     // cached input of the tied head
 
     KvDevice kv_device_ = KvDevice::Auto;
+    bool decode_fusion_ = true;
+    bool decode_graph_ = true;
+    mutable std::shared_ptr<DecodeGraph> graph_;  // dropped at every reset()
+    mutable bool graph_failed_ = false;
+    long long graph_launches_ = 0;
     KVCache cache_;                      // single-sequence generation
     std::vector<KVCache> batch_caches_;  // batched generation
 };

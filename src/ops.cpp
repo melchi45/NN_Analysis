@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <limits>
 #include <cstdlib>
 #include <sstream>
 
@@ -190,11 +191,16 @@ void cpu_linear_backward(real* dx, real* dW, real* db, const real* dy, const rea
 }  // namespace
 
 void softmax_row(const real* in, real* out, int n, real temperature) {
+    // Below `cut` the exponential is exactly 0 in `real`. Skipping it matters:
+    // top-k sampling sets the logits it drops to -1e9, and the library's exp
+    // takes a slow path for every such underflow (GPT-2: 1.4 ms per token).
+    static const real cut = std::log(std::numeric_limits<real>::denorm_min()) - real(2);
     real mx = in[0] / temperature;
     for (int i = 1; i < n; ++i) mx = std::max(mx, in[i] / temperature);
     real sum = 0;
     for (int i = 0; i < n; ++i) {
-        out[i] = std::exp(in[i] / temperature - mx);
+        const real z = in[i] / temperature - mx;
+        out[i] = z < cut ? real(0) : std::exp(z);
         sum += out[i];
     }
     for (int i = 0; i < n; ++i) out[i] /= sum;

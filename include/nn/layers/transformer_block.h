@@ -43,6 +43,13 @@ public:
                                  const std::vector<long long>& positions, const std::vector<int>& counts);
     // The same with the caches in GPU memory (CausalSelfAttention::forward_cached_device).
     Tensor forward_cached_device(const Tensor& x, const dev::KvStep& step, int layer);
+    // The same in fewer kernel launches (inference, fp32 products): the caller
+    // passes xn = ln1(x), each Linear layer's bias is folded into the next step
+    // (kv_append, GELU, residual + LayerNorm), and next(output) is returned in
+    // out_n, where next is the following block's ln1 or the final LayerNorm.
+    // The same sums in the same order as forward_cached_device.
+    Tensor forward_cached_device_fused(const Tensor& x, const Tensor& xn, const dev::KvStep& step, int layer,
+                                       const LayerNorm& next, Tensor& out_n);
 
     LayerNorm ln1;
     CausalSelfAttention attn;

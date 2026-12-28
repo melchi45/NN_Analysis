@@ -163,39 +163,83 @@ size_t align8(size_t n) { return (n + 7) / 8 * 8; }
 }  // namespace
 
 KvStep::KvStep(const std::vector<real*>& b, const std::vector<int>& sq, const std::vector<int>& sl,
-               const std::vector<long long>& ps, int cap, int C)
-    : rows_(static_cast<int>(sq.size())), cap_(cap), C_(C) {
-    if (sl.size() != sq.size() || ps.size() != sq.size()) throw std::invalid_argument("KvStep: sizes differ");
-    for (int s : sq)
-        if (s < 0 || static_cast<size_t>(s) >= b.size()) throw std::out_of_range("KvStep: sequence index");
-    for (int x : sl) {
-        if (x < 0 || x >= cap) throw std::out_of_range("KvStep: cache row " + std::to_string(x));
-        max_rows = std::max(max_rows, x + 1);
-    }
-    if (max_rows > cudak::kv_max_rows())
-        throw std::runtime_error("KvStep: " + std::to_string(max_rows) + " cached rows exceed the GPU limit of " +
-                                 std::to_string(cudak::kv_max_rows()));
-    // One upload: pointers, then positions, then the two int arrays.
-    const size_t pb = align8(b.size() * sizeof(real*)), lb = align8(ps.size() * sizeof(long long)),
-                 ib = align8(sq.size() * sizeof(int));
-    bytes_ = pb + lb + 2 * ib;
+               const std::vector<long long>& ps, const std::vector<int>& id, const std::vector<int>& pid,
+               int cap, int C, bool full_rows)
+    : nbases_(b.size()), rows_(static_cast<int>(sq.size())), cap_(cap), C_(C), full_rows_(full_rows) {
+    const std::vector<unsigned char> host = pack(b, sq, sl, ps, id, pid);
+    bytes_ = host.size();
     if (!bytes_) return;
-    std::vector<unsigned char> host(bytes_, 0);
-    std::memcpy(host.data(), b.data(), b.size() * sizeof(real*));
-    std::memcpy(host.data() + pb, ps.data(), ps.size() * sizeof(long long));
-    std::memcpy(host.data() + pb + lb, sq.data(), sq.size() * sizeof(int));
-    std::memcpy(host.data() + pb + lb + ib, sl.data(), sl.size() * sizeof(int));
     buf_ = ops::cuda_detail::device_alloc(bytes_);
     ops::cuda_detail::copy_to_device(buf_, host.data(), bytes_);
+    const size_t pb = align8(nbases_ * sizeof(real*)), lb = align8(rows_ * sizeof(long long)),
+                 ib = align8(rows_ * sizeof(int));
     unsigned char* d = static_cast<unsigned char*>(buf_);
     bases = reinterpret_cast<real* const*>(d);
     pos = reinterpret_cast<const long long*>(d + pb);
     seq = reinterpret_cast<const int*>(d + pb + lb);
     slot = reinterpret_cast<const int*>(d + pb + lb + ib);
+    ids = reinterpret_cast<const int*>(d + pb + lb + 2 * ib);
+    pos_ids = reinterpret_cast<const int*>(d + pb + lb + 3 * ib);
+}
+
+void KvStep::update(const std::vector<real*>& b, const std::vector<int>& sq, const std::vector<int>& sl,
+                    const std::vector<long long>& ps, const std::vector<int>& id, const std::vector<int>& pid) {
+    if (b.size() != nbases_ || sq.size() != static_cast<size_t>(rows_))
+        throw std::logic_error("KvStep::update: a different number of sequences or rows");
+    const std::vector<unsigned char> host = pack(b, sq, sl, ps, id, pid);
+    if (bytes_) ops::cuda_detail::copy_to_device(buf_, host.data(), bytes_);
+}
+
+std::vector<unsigned char> KvStep::pack(const std::vector<real*>& b, const std::vector<int>& sq,
+                                        const std::vector<int>& sl, const std::vector<long long>& ps,
+                                        const std::vector<int>& id, const std::vector<int>& pid) {
+    if (sl.size() != sq.size() || ps.size() != sq.size() || id.size() != sq.size() || pid.size() != sq.size())
+        throw std::invalid_argument("KvStep: sizes differ");
+    for (int s : sq)
+        if (s < 0 || static_cast<size_t>(s) >= b.size()) throw std::out_of_range("KvStep: sequence index");
+    int mr = 0;
+    for (int x : sl) {
+        if (x < 0 || x >= cap_) throw std::out_of_range("KvStep: cache row " + std::to_string(x));
+        mr = std::max(mr, x + 1);
+    }
+    max_rows = full_rows_ ? cap_ : mr;
+    if (max_rows > cudak::kv_max_rows())
+        throw std::runtime_error("KvStep: " + std::to_string(max_rows) + " cached rows exceed the GPU limit of " +
+                                 std::to_string(cudak::kv_max_rows()));
+    // One upload: pointers, positions, then the int arrays (seq, slot, ids, pos_ids).
+    const size_t pb = align8(b.size() * sizeof(real*)), lb = align8(ps.size() * sizeof(long long)),
+                 ib = align8(sq.size() * sizeof(int));
+    std::vector<unsigned char> host(pb + lb + 4 * ib, 0);
+    if (host.empty()) return host;
+    std::memcpy(host.data(), b.data(), b.size() * sizeof(real*));
+    std::memcpy(host.data() + pb, ps.data(), ps.size() * sizeof(long long));
+    std::memcpy(host.data() + pb + lb, sq.data(), sq.size() * sizeof(int));
+    std::memcpy(host.data() + pb + lb + ib, sl.data(), sl.size() * sizeof(int));
+    std::memcpy(host.data() + pb + lb + 2 * ib, id.data(), id.size() * sizeof(int));
+    std::memcpy(host.data() + pb + lb + 3 * ib, pid.data(), pid.size() * sizeof(int));
+    return host;
 }
 
 KvStep::~KvStep() {
     if (buf_) ops::cuda_detail::device_free(buf_, bytes_);
+}
+
+Tensor embedding_forward_ids(const Tensor& W, const int* ids, int n, std::vector<int> out_shape) {
+    const int d = W.cols();
+    out_shape.push_back(d);
+    Tensor y = Tensor::device(out_shape);
+    cudak::embedding_forward(y.device_out(), W.device_read(), ids, n, d);
+    return y;
+}
+
+Tensor layernorm_inference(const Tensor& x, const Tensor& gamma, const Tensor& beta, real eps) {
+    const int N = x.rows(), C = x.cols();
+    Tensor y = Tensor::device(x.shape());
+    Tensor xhat = Tensor::device(x.shape());
+    Tensor rstd = Tensor::device({N});
+    cudak::layernorm_forward(y.device_out(), xhat.device_out(), rstd.device_out(), x.device_read(),
+                             gamma.device_read(), beta.device_read(), N, C, eps);
+    return y;
 }
 
 void kv_drop_first(Tensor& cache, int rows) {
@@ -205,14 +249,15 @@ void kv_drop_first(Tensor& cache, int rows) {
     cache = std::move(moved);
 }
 
-Tensor kv_attention(Tensor& qkv, const KvStep& step, int layer, int NH, bool rope, real theta) {
+Tensor kv_attention(Tensor& qkv, const KvStep& step, int layer, int NH, bool rope, real theta,
+                    const Tensor* qkv_bias) {
     const int N = qkv.rows(), C = qkv.cols() / 3;
     if (N != step.rows()) throw std::invalid_argument("kv_attention: rows differ from the step");
     if (C / NH > cudak::kv_max_head_size())
         throw std::runtime_error("kv_attention: head size " + std::to_string(C / NH) + " above the GPU limit");
     real* q = qkv.device_write();
-    cudak::kv_append(q, step.bases, step.koff(layer), step.voff(layer), step.seq, step.slot, step.pos, N, C, NH,
-                     rope, theta);
+    cudak::kv_append(q, qkv_bias ? qkv_bias->device_read() : nullptr, step.bases, step.koff(layer),
+                     step.voff(layer), step.seq, step.slot, step.pos, N, C, NH, rope, theta);
     std::vector<int> shape = qkv.shape();
     shape.back() = C;
     Tensor out = Tensor::device(shape);
@@ -220,6 +265,20 @@ Tensor kv_attention(Tensor& qkv, const KvStep& step, int layer, int NH, bool rop
     cudak::kv_attend(out.device_out(), q, step.bases, step.koff(layer), step.voff(layer), step.seq, step.slot, N,
                      step.max_rows, C, NH, scale);
     return out;
+}
+
+void bias_gelu_(Tensor& y, const Tensor* b) {
+    cudak::bias_gelu(y.device_write(), b ? b->device_read() : nullptr, y.rows(), y.cols());
+}
+
+Tensor bias_residual_layernorm_(Tensor& y, const Tensor* b, const Tensor& x, const Tensor& gamma,
+                                const Tensor& beta, real eps) {
+    if (x.size() != y.size() || gamma.size() != static_cast<size_t>(y.cols()))
+        throw std::invalid_argument("bias_residual_layernorm_: shapes " + y.shape_str() + ", " + x.shape_str());
+    Tensor yn = Tensor::device(y.shape());
+    cudak::bias_residual_layernorm(y.device_write(), yn.device_out(), b ? b->device_read() : nullptr,
+                                   x.device_read(), gamma.device_read(), beta.device_read(), y.rows(), y.cols(), eps);
+    return yn;
 }
 
 }  // namespace dev

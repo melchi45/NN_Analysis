@@ -203,6 +203,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | + | dropout, RoPE, sliding KV cache, BPE, batched generation; tiny-shakespeare (6.9) | 1.1 MB text: val 1.60 nats/char (perplexity 5.0) with BPE + RoPE + dropout; no overfitting |
 | M6 | chat format, loss mask, supervised fine-tuning (6.15) | 0.81 M parameters answer 99.9 % of unseen synthetic requests exactly (6 tasks) |
 | + | KV cache on the GPU (6.32) | GPT-2 small: 163 instead of 69 tokens/s for one sequence, 402 instead of 183 for 8; same greedy text |
+| + | fused kernels, a CUDA graph per step, top-k without slow exponentials (6.33) | GPT-2 small: 224 tokens/s for one sequence, 925 for 8 (6.32: 163 and 402); same logits bit for bit |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1442,7 +1443,7 @@ Generation used to be the last part of the engine that ran on the CPU only (6.14
 ### Observations
 
 1. **The GPU is faster from about 10 M multiply-adds per token.** For one sequence it is 2.4–2.9× faster than the CPU from the TinyStories model up, and still 1.16× at C384 L6. At C256 L4 the CPU is twice as fast, because a step is too small to hide 123 launches. With 8 sequences the GPU wins for every model, by 1.2× (C256) to 5.3× (C768 L8), because the same launches serve eight rows. `auto` therefore switches at $2^{23}$ multiply-adds per token.
-2. **A step is bound by launches, not by the GPU.** The kernels of a TinyStories token take about 0.9 ms on the GPU, but the step takes 1.9 ms: each of the 123 launches costs about 10 µs of CPU time under Windows' display driver model. Fusing kernels (the bias into the product, `kv_append` into `kv_attend`) or recording a step as a CUDA graph would cut this. A graph needs buffers whose addresses do not change from step to step, which the caching allocator does not promise yet.
+2. **A step is bound by launches, not by the GPU.** The kernels of a TinyStories token take about 0.9 ms on the GPU, but the step takes 1.9 ms: each of the 123 launches costs about 10 µs of CPU time under Windows' display driver model. Fusing kernels (the bias into the product, `kv_append` into `kv_attend`) or recording a step as a CUDA graph would cut this. A graph needs buffers whose addresses do not change from step to step, which the caching allocator does not promise yet. (Chapter 6.33 did both. Fewer launches gained 1.04–1.45× for one sequence, less than this estimate: under Windows the queued launches only partly overlap the GPU's work. The larger hidden cost was the sampling on the host.)
 3. **The GPU path needs weights that stay put.** A first version reached only 221 tokens/s on the TinyStories model. Two causes were found:
    - **The embedding table went up again for every token** (16.7 MB here, 154 MB for GPT-2). The embedding was read on the host, which marks the GPU copy of the table stale, and the tied head then uploaded it again. The rows are now gathered on the GPU.
    - **Every layer copied its input for backward, also when no backward follows** (42 small GPU copies per token). Inference mode (`set_training(false)`, which every loaded model is in) now keeps no input in `Linear`, `GELU` and the tied head; a backward after such a forward stops with an error.
@@ -1450,6 +1451,68 @@ Generation used to be the last part of the engine that ran on the CPU only (6.14
 5. **Memory.** One sequence's cache holds $L \cdot 2 \cdot T \cdot C$ floats at full `block_size`: 75.5 MB for GPT-2 (12 · 2 · 1,024 · 768 · 4 bytes), 8.4 MB for the TinyStories model. It is allocated once per sequence and reused by the next generation.
 
 Reproduce: `lm_generate --ckpt CKPT --prompt "Once upon a time" --tokens 500 --top-k 1 --kv-device gpu|cpu` (and `NN_CUDA=0` for the CPU column); the batch with `--prompts "A|B|...|H" --tokens 200`. The GPT-2 checkpoint comes from `gpt2_import` (5.4). The untrained models come from `gpt_train --steps 1` with the sizes above, on tiny-shakespeare or, for the GPT-2 shape, on the TinyStories validation file with `--vocab 50257`; that file yields 13,731 tokens.
+
+## 6.33 Fewer launches per generation step: fused kernels and a CUDA graph
+
+Chapter 6.32 found a step with the GPU cache bound by its kernel launches: 123 per TinyStories token at about 10 µs each. Two changes cut the launches (section 4.10). A profile of the result then found a larger cost on the host, in the sampling.
+
+- **Fusion** (`--gpu-steps fused`). The biases go into `kv_append`, GELU, and a new kernel for bias, residual and next LayerNorm. Launches per layer: 15 → 9.
+- **A CUDA graph per decoding step** (`--gpu-steps graph`, the default). One graph launch per token instead of 75 kernel launches.
+- **Top-k sampling without slow exponentials.** Top-k gives the tokens it drops a logit of −1e9. The softmax then computed `exp(-1e9 - max)` for each of them, which is exactly 0 in float. The MSVC library takes a slow path for every such underflow: 1.4 ms per token for GPT-2's 50,257 tokens. `softmax_row` now writes 0 without calling `exp` when the argument is below log(smallest denormal) − 2. Every result is the same as before.
+
+**Setup.** As in 6.32: Windows 11, Xeon w3-2535 (20 threads), MSVC 19.44 Release; RTX 2000 Ada Generation (16 GB), CUDA 12.9; `lm_generate`, greedy (`--top-k 1`), fp32, best of two runs. Single sequence: "Once upon a time", then 500 tokens. Batch: 8 prompts, then 200 tokens each. "6.32" is the GPU column of 6.32. "plain" is the same launches as in 6.32, but with the sampling fix. The CPU column (`NN_CUDA=0`) also has the sampling fix.
+
+| Model | 6.32 | plain | fused | graph | CPU | graph / 6.32 | graph / CPU |
+|---|---|---|---|---|---|---|---|
+| C256 L4, char | 1,396 | 1,461 | 2,005 | **2,111** | 2,390 | 1.51× | 0.88× |
+| C384 L6, char | 933 | 931 | **1,080** | 1,065 | 698 | 1.14× | 1.53× |
+| TinyStories C512 L8 (6.31) | 535 | 627 | 690 | **729** | 258 | 1.36× | 2.8× |
+| C768 L8, char | 417 | 415 | 429 | **437** | 147 | 1.05× | 3.0× |
+| GPT-2 shape C768 L12 | 237 | 266 | 280 | **289** | 97 | 1.22× | 3.0× |
+| GPT-2 small | 163 | 211 | 218 | **224** | 75 | 1.37× | 3.0× |
+
+| Batch of 8 | 6.32 | plain | graph | CPU | graph / 6.32 | graph / CPU |
+|---|---|---|---|---|---|---|
+| C256 L4 | 8,436 | 8,280 | **11,801** | 6,746 | 1.40× | 1.75× |
+| C384 L6 | 5,508 | 6,156 | **7,322** | 2,345 | 1.33× | 3.1× |
+| TinyStories | 1,845 | 2,900 | **3,173** | 849 | 1.72× | 3.7× |
+| C768 L8 | 3,037 | 3,026 | **3,274** | 605 | 1.08× | 5.4× |
+| GPT-2 shape | 998 | 1,576 | **1,691** | 374 | 1.69× | 4.5× |
+| GPT-2 small | 402 | 883 | **925** | 276 | 2.3× | 3.4× |
+
+(tokens per second; the batch counts the tokens of all 8 sequences.)
+
+**Exactness.**
+
+- **`test_cuda`:** compares the logits of all three variants (plain, fused, graph) over batched and single generation, past a full cache, with RoPE and with learned positions. They are equal bit for bit, in float and in double, and the graph replays 22 and 38 steps there. The GPU logits still agree with the CPU's to 0.001 of the allowed error.
+- **Greedy text:** identical to the CPU's for TinyStories (400 and 1,000 tokens, past the window) and GPT-2 (400 tokens), single and in a batch of 8.
+
+**One TinyStories token** (Nsight Systems, 200 tokens):
+
+| | 6.32 | fused | graph |
+|---|---|---|---|
+| CUDA API calls for kernels | 123 launches | 75 launches | 1 graph launch (38 µs) |
+| GPU busy | 0.94 ms | 0.88 ms | 0.88 ms |
+| Step period (under the profiler) | — | 1.47 ms | 1.31 ms |
+| of which on the host after the logits arrive | | | 0.29 ms (sampling, bookkeeping) |
+
+For GPT-2 the graph step is 3.1 ms on the GPU. Before the sampling fix, the host then needed another 1.7 ms.
+
+### Observations
+
+1. **Launches were a smaller cost than 6.32 estimated.** Without them, a step still waits for the GPU and then for the host. Under Windows the driver queues launches and sends them in batches, so they partly overlap the GPU's work. Removing them gained most for the smallest model (C256: 1.45×, where a step's GPU work is shortest) and 3–5 % for the GPT-2-sized ones. C256 L4 is now within 12 % of the CPU for one sequence (6.32: half its speed); `auto` still keeps it on the CPU.
+2. **The GPU work is now at the memory wall.** The four weight products of a TinyStories token read 118 MB of fp32 weights in 0.55 ms: 214 GB/s of the card's 224 GB/s. In fp32, only fewer bytes per weight would make a step faster: weights kept in bf16 for generation would halve that time, but would change the numbers.
+3. **The largest gain came from the host.** For GPT-2 one sequence was 211 instead of 163 tokens/s, and a batch of 8 was 883 instead of 402, because 8 sequences sample 8 times per step. A profile of a step on the GPU shows what waits on the host while the GPU is idle. The same fix also speeds up generation on the CPU, where the products take longer, so it matters less there.
+4. **Same numbers by construction.** Each fused kernel computes the separate passes' formulas in the same order: `(y + b) + x`, the same LayerNorm sums in double, and GELU of `y + b`. The graph replays the same kernels. So the test can demand equality, not closeness.
+5. **What the graph needs** (section 4.10):
+   - all launches and cuBLAS calls on one stream while the step is recorded;
+   - the step's buffers from a pool that belongs to the graph;
+   - every per-step value in one uploaded table at a fixed address;
+   - attention sized for all `block_size` rows.
+
+   The graph is recorded again for each prompt, because the weights may have changed in between (samples during training). A failed recording falls back to plain launches.
+
+Reproduce: `lm_generate --ckpt CKPT --prompt "Once upon a time" --tokens 500 --top-k 1 --kv-device gpu --gpu-steps plain|fused|graph`, and `NN_CUDA=0 ... --kv-device cpu` for the CPU; the batch with `--prompts "A|B|...|H" --tokens 200`. Models as in 6.32.
 
 ---
 

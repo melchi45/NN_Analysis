@@ -180,13 +180,19 @@ void compare_kv_generation(bool rope, Rng& rng) {
     struct Out {
         std::vector<real> logits;
         bool on_gpu = false;
+        long long graph_launches = 0;
     };
-    auto run = [&](bool gpu) {
+    // GPU steps: one launch per layer operation (6.32), fused kernels, or
+    // fused kernels replayed from a CUDA graph (6.33, the default).
+    enum class Steps { plain, fused, graph };
+    auto run = [&](bool gpu, Steps steps = Steps::graph) {
         ops::set_cuda_enabled(gpu);
         Rng init(11);
         MiniGPT model(cfg, init);
         model.set_training(false);
         model.set_kv_device(gpu ? KvDevice::Gpu : KvDevice::Cpu);
+        model.set_decode_fusion(steps != Steps::plain);
+        model.set_decode_graph(steps == Steps::graph);
         Out o;
         auto keep = [&](const Tensor& t) { o.logits.insert(o.logits.end(), t.data(), t.data() + t.size()); };
         // Batched: prompts of different lengths in one packed prefill, then one token each.
@@ -198,13 +204,23 @@ void compare_kv_generation(bool rope, Rng& rng) {
         keep(model.begin_generation(prompts[1]));
         o.on_gpu = o.on_gpu && model.kv_on_gpu();
         for (const auto& f : feed) keep(model.continue_generation(f[0]));
+        o.graph_launches = model.decode_graph_launches();
         return o;
     };
     const Out cpu = run(false);
     const Out gpu = run(true);
     CHECK(!cpu.on_gpu);
     CHECK(gpu.on_gpu);
+    CHECK(gpu.graph_launches > 0);
     CHECK(run(true).logits == gpu.logits);  // reproducible from run to run
+    // Fusion and the graph change the launches, not the sums: equal bit for bit.
+    const Out plain = run(true, Steps::plain), fused = run(true, Steps::fused);
+    CHECK(plain.graph_launches == 0 && fused.graph_launches == 0);
+    CHECK(plain.logits == gpu.logits);
+    CHECK(fused.logits == gpu.logits);
+    std::printf("  %-34s %8lld graph steps, plain = fused = graph %s\n",
+                rope ? "kv cache steps, rope" : "kv cache steps, learned pos", gpu.graph_launches,
+                plain.logits == gpu.logits && fused.logits == gpu.logits ? "ok" : "FAIL");
     expect_close(rope ? "kv cache on the GPU, rope" : "kv cache on the GPU, learned pos", gpu.logits, cpu.logits,
                  cfg.n_embd);
 }
