@@ -202,6 +202,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | + | KV cache, weight tying, gradient accumulation, resumable training (6.8) | 24× faster generation; exact equivalence checks pass |
 | + | dropout, RoPE, sliding KV cache, BPE, batched generation; tiny-shakespeare (6.9) | 1.1 MB text: val 1.60 nats/char (perplexity 5.0) with BPE + RoPE + dropout; no overfitting |
 | M6 | chat format, loss mask, supervised fine-tuning (6.15) | 0.81 M parameters answer 99.9 % of unseen synthetic requests exactly (6 tasks) |
+| + | KV cache on the GPU (6.32) | GPT-2 small: 163 instead of 69 tokens/s for one sequence, 402 instead of 183 for 8; same greedy text |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1394,6 +1395,61 @@ The end-of-training sample of `gpt_train` (prompt "Once upon a time") tells a wh
 7. **Data preparation is not the cost.** Training the tokenizer and encoding 2.2 GB took 21 s, against almost 5 hours of training. Every start, `--resume` included, repeats these 21 s.
 
 Reproduce: the command above; `lm_eval --ckpt ts30m.ckpt --text TinyStoriesV2-GPT4-valid.txt --batch 32 [--stride 128]`; `lm_generate --ckpt ts30m.ckpt --prompts "Once upon a time|Lily wanted to fly|The little dog was sad because" --tokens 200 --temperature 0.8 --top-p 0.95`.
+
+## 6.32 The KV cache on the GPU
+
+Generation used to be the last part of the engine that ran on the CPU only (6.14): a decoding step works on one row per sequence, below the GPU threshold of every product. With `--kv-device gpu` the cache lives in GPU memory and the whole step runs there (section 4.10). `auto` chooses it from $2^{23}$ multiply-adds per token.
+
+**Setup.** Windows 11, Xeon w3-2535 (20 threads), MSVC 19.44 Release; NVIDIA RTX 2000 Ada Generation (16 GB), CUDA 12.9. `lm_generate`, greedy (`--top-k 1`), fp32, best of two runs, CUDA initialized before the clock starts.
+
+- **Columns:** "GPU" is the cache on the GPU. "Host, CUDA build" is the same binary with `--kv-device cpu`: products large enough for the GPU, such as the head, still go there. "CPU" is the same binary with `NN_CUDA=0`.
+- **Single sequence:** prompt "Once upon a time", then 500 tokens.
+- **Batch:** 8 prompts of 4–6 tokens, then 200 tokens each.
+- **Models:**
+  - GPT-2 small, imported (6.18).
+  - The TinyStories model of 6.31.
+  - Four models with untrained weights: two GPT-2-sized ones and two small ones. Their speed does not depend on the values.
+  - "Work" is the weight products per token, $12 L C^2 + V C$ multiply-adds.
+
+| Model | Work | GPU | Host, CUDA build | CPU | GPU / CPU | Batch 8: GPU | Batch 8: CPU |
+|---|---|---|---|---|---|---|---|
+| C256 L4, char (V 65) | 3.2 M | 1,396 | 1,899 | **2,734** | 0.51× | **8,436** | 6,826 |
+| C384 L6, char (V 65) | 10.6 M | **933** | 528 | 805 | 1.16× | **5,508** | 2,126 |
+| TinyStories C512 L8 (V 8,192), 6.31 | 29.4 M | **535** | 234 | 223 | 2.4× | **1,845** | 687 |
+| C768 L8, char (V 65) | 56.7 M | **417** | 131 | 146 | 2.9× | **3,037** | 577 |
+| GPT-2 shape C768 L12 (V 13,731) | 95.5 M | **237** | 92 | 88 | 2.7× | **998** | 301 |
+| GPT-2 small (V 50,257) | 123.5 M | **163** | 80 | 69 | 2.4× | **402** | 183 |
+
+(tokens per second; the batch columns count the tokens of all 8 sequences.)
+
+**Exactness.**
+
+- **Greedy text:** the GPU and CPU outputs are byte for byte the same in every run that was compared:
+  - TinyStories: 300 and 1,000 tokens, the last 744 of them past the 256-token window.
+  - GPT-2: 500 tokens, and 4 prompts × 150 tokens in a batch.
+  - The GPT-2-shaped model: 500 tokens.
+- **`test_cuda`:** compares every logit of batched and single generation with RoPE and with learned positions, past a full cache, and finds the largest difference at 0.001 of the allowed $2 \cdot 10^{-5}$ relative error. It also checks that the GPU runs are reproducible from one run to the next.
+
+**What one token costs on the GPU** (Nsight Systems, TinyStories model, 200 tokens):
+
+| Item | Per token |
+|---|---|
+| Kernel launches | 123 (8 layers × 15, plus embedding, LayerNorm, head) |
+| CPU time per launch (Windows) | 9.9 µs on average |
+| GPU busy | about 0.9 ms (cuBLAS matrix-vector products 0.6 ms, `kv_attend` 0.14 ms) |
+| Copies | 4.5 (the step's row table up, the logits down) |
+
+### Observations
+
+1. **The GPU is faster from about 10 M multiply-adds per token.** For one sequence it is 2.4–2.9× faster than the CPU from the TinyStories model up, and still 1.16× at C384 L6. At C256 L4 the CPU is twice as fast, because a step is too small to hide 123 launches. With 8 sequences the GPU wins for every model, by 1.2× (C256) to 5.3× (C768 L8), because the same launches serve eight rows. `auto` therefore switches at $2^{23}$ multiply-adds per token.
+2. **A step is bound by launches, not by the GPU.** The kernels of a TinyStories token take about 0.9 ms on the GPU, but the step takes 1.9 ms: each of the 123 launches costs about 10 µs of CPU time under Windows' display driver model. Fusing kernels (the bias into the product, `kv_append` into `kv_attend`) or recording a step as a CUDA graph would cut this. A graph needs buffers whose addresses do not change from step to step, which the caching allocator does not promise yet.
+3. **The GPU path needs weights that stay put.** A first version reached only 221 tokens/s on the TinyStories model. Two causes were found:
+   - **The embedding table went up again for every token** (16.7 MB here, 154 MB for GPT-2). The embedding was read on the host, which marks the GPU copy of the table stale, and the tied head then uploaded it again. The rows are now gathered on the GPU.
+   - **Every layer copied its input for backward, also when no backward follows** (42 small GPU copies per token). Inference mode (`set_training(false)`, which every loaded model is in) now keeps no input in `Linear`, `GELU` and the tied head; a backward after such a forward stops with an error.
+4. **The same stale-table problem slowed the host cache in CUDA builds.** The embedding's CPU path read the table with a non-const access, so the GPU copy of a tied table became stale and the head uploaded it for every token. A const read fixes it: GPT-2 with `--kv-device cpu` in the CUDA build went from 30 to 66 tokens/s in the same single run, and now matches the CPU build.
+5. **Memory.** One sequence's cache holds $L \cdot 2 \cdot T \cdot C$ floats at full `block_size`: 75.5 MB for GPT-2 (12 · 2 · 1,024 · 768 · 4 bytes), 8.4 MB for the TinyStories model. It is allocated once per sequence and reused by the next generation.
+
+Reproduce: `lm_generate --ckpt CKPT --prompt "Once upon a time" --tokens 500 --top-k 1 --kv-device gpu|cpu` (and `NN_CUDA=0` for the CPU column); the batch with `--prompts "A|B|...|H" --tokens 200`. The GPT-2 checkpoint comes from `gpt2_import` (5.4). The untrained models come from `gpt_train --steps 1` with the sizes above, on tiny-shakespeare or, for the GPT-2 shape, on the TinyStories validation file with `--vocab 50257`; that file yields 13,731 tokens.
 
 ---
 

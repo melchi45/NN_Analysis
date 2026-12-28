@@ -60,10 +60,16 @@ Tensor Linear::forward(const Tensor& x) {
     }
     xh_.clear();
     wh_.clear();
-    x_ = x;
+    // The input is kept for backward only in training mode: in inference
+    // (generation, evaluation) the copy would cost a memory copy per layer
+    // and per step for nothing.
+    if (training())
+        x_ = x;
+    else
+        x_ = Tensor();
 #ifdef NN_USE_CUDA
     if (dev::prefer(x, work))
-        return dev::linear_forward(x_, weight.value, has_bias_ ? &bias.value : nullptr, out_);
+        return dev::linear_forward(x, weight.value, has_bias_ ? &bias.value : nullptr, out_);
 #endif
     std::vector<int> shape = x.shape();
     shape.back() = out_;
@@ -74,6 +80,8 @@ Tensor Linear::forward(const Tensor& x) {
 }
 
 Tensor Linear::backward(const Tensor& dy) {
+    if (fmt_ == Precision::fp32 && x_.size() == 0)
+        throw std::logic_error(name() + ": backward() after a forward() in inference mode (set_training(true))");
     if (fmt_ != Precision::fp32) {
         const long long work = static_cast<long long>(xh_.rows()) * in_ * out_;
         // W is rounded again rather than kept from forward: one layer's

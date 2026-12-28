@@ -12,6 +12,11 @@
 // cross-entropy and dropout on the GPU, and a training step whose
 // activations never come back to the host.
 //
+// Generation: the KV cache in GPU memory (--kv-device gpu) gives the logits of
+// the host cache, for single and batched generation, prompts of different
+// lengths, and past a full cache (sliding window with RoPE, rebuild with
+// learned positions).
+//
 // Exit code 77 (reported as "skipped" by ctest) when no GPU is usable.
 #include <algorithm>
 #include <cmath>
@@ -154,6 +159,55 @@ void compare_gpt(Rng& rng) {
 }
 
 std::vector<real> to_vec(const Tensor& t) { return std::vector<real>(t.data(), t.data() + t.size()); }
+
+// KV-cache generation with the cache on the GPU against the host cache. The
+// fed tokens are fixed (not sampled), so both runs see the same contexts; the
+// runs go past block_size, so the sliding window (rope) or the rebuild
+// (learned positions) is covered too.
+void compare_kv_generation(bool rope, Rng& rng) {
+    GPTConfig cfg;
+    cfg.vocab_size = 50;
+    cfg.block_size = 12;
+    cfg.n_layer = 2;
+    cfg.n_head = 2;
+    cfg.n_embd = 32;
+    cfg.tie_weights = 1;
+    cfg.rope = rope ? 1 : 0;
+    const std::vector<std::vector<int>> prompts = {{3, 1, 4}, {1, 5, 9, 2, 6, 5, 3}, {8}};
+    std::vector<std::vector<int>> feed(20);
+    for (auto& f : feed)
+        for (size_t s = 0; s < prompts.size(); ++s) f.push_back(rng.randint(cfg.vocab_size));
+    struct Out {
+        std::vector<real> logits;
+        bool on_gpu = false;
+    };
+    auto run = [&](bool gpu) {
+        ops::set_cuda_enabled(gpu);
+        Rng init(11);
+        MiniGPT model(cfg, init);
+        model.set_training(false);
+        model.set_kv_device(gpu ? KvDevice::Gpu : KvDevice::Cpu);
+        Out o;
+        auto keep = [&](const Tensor& t) { o.logits.insert(o.logits.end(), t.data(), t.data() + t.size()); };
+        // Batched: prompts of different lengths in one packed prefill, then one token each.
+        for (const Tensor& t : model.begin_generation_batch(prompts)) keep(t);
+        o.on_gpu = model.kv_on_gpu();
+        for (const auto& f : feed)
+            for (const Tensor& t : model.continue_generation_batch(f)) keep(t);
+        // Single sequence.
+        keep(model.begin_generation(prompts[1]));
+        o.on_gpu = o.on_gpu && model.kv_on_gpu();
+        for (const auto& f : feed) keep(model.continue_generation(f[0]));
+        return o;
+    };
+    const Out cpu = run(false);
+    const Out gpu = run(true);
+    CHECK(!cpu.on_gpu);
+    CHECK(gpu.on_gpu);
+    CHECK(run(true).logits == gpu.logits);  // reproducible from run to run
+    expect_close(rope ? "kv cache on the GPU, rope" : "kv cache on the GPU, learned pos", gpu.logits, cpu.logits,
+                 cfg.n_embd);
+}
 
 #ifndef NN_REAL_DOUBLE
 // Mixed precision on the GPU (cublasGemmEx with 16-bit operands) against the
@@ -604,6 +658,10 @@ int main() {
     compare_attention(true, rng);
     compare_embedding_loss(rng);
     check_dropout(rng);
+
+    std::printf("generation: KV cache on the GPU vs on the host\n");
+    compare_kv_generation(false, rng);
+    compare_kv_generation(true, rng);
 
 #ifndef NN_REAL_DOUBLE
     std::printf("mixed precision: 16-bit products on the GPU vs the CPU\n");

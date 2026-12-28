@@ -1,5 +1,8 @@
 #include "device_ops.h"
 
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 
@@ -151,6 +154,72 @@ Tensor softmax_ce_backward(const Tensor& probs, const std::vector<int>& targets,
     const DeviceInts dt(targets);
     cudak::softmax_ce_backward(g.device_out(), probs.device_read(), dt.get(), probs.rows(), probs.cols(), counted);
     return g;
+}
+
+// --- GPU KV cache -------------------------------------------------------------
+
+namespace {
+size_t align8(size_t n) { return (n + 7) / 8 * 8; }
+}  // namespace
+
+KvStep::KvStep(const std::vector<real*>& b, const std::vector<int>& sq, const std::vector<int>& sl,
+               const std::vector<long long>& ps, int cap, int C)
+    : rows_(static_cast<int>(sq.size())), cap_(cap), C_(C) {
+    if (sl.size() != sq.size() || ps.size() != sq.size()) throw std::invalid_argument("KvStep: sizes differ");
+    for (int s : sq)
+        if (s < 0 || static_cast<size_t>(s) >= b.size()) throw std::out_of_range("KvStep: sequence index");
+    for (int x : sl) {
+        if (x < 0 || x >= cap) throw std::out_of_range("KvStep: cache row " + std::to_string(x));
+        max_rows = std::max(max_rows, x + 1);
+    }
+    if (max_rows > cudak::kv_max_rows())
+        throw std::runtime_error("KvStep: " + std::to_string(max_rows) + " cached rows exceed the GPU limit of " +
+                                 std::to_string(cudak::kv_max_rows()));
+    // One upload: pointers, then positions, then the two int arrays.
+    const size_t pb = align8(b.size() * sizeof(real*)), lb = align8(ps.size() * sizeof(long long)),
+                 ib = align8(sq.size() * sizeof(int));
+    bytes_ = pb + lb + 2 * ib;
+    if (!bytes_) return;
+    std::vector<unsigned char> host(bytes_, 0);
+    std::memcpy(host.data(), b.data(), b.size() * sizeof(real*));
+    std::memcpy(host.data() + pb, ps.data(), ps.size() * sizeof(long long));
+    std::memcpy(host.data() + pb + lb, sq.data(), sq.size() * sizeof(int));
+    std::memcpy(host.data() + pb + lb + ib, sl.data(), sl.size() * sizeof(int));
+    buf_ = ops::cuda_detail::device_alloc(bytes_);
+    ops::cuda_detail::copy_to_device(buf_, host.data(), bytes_);
+    unsigned char* d = static_cast<unsigned char*>(buf_);
+    bases = reinterpret_cast<real* const*>(d);
+    pos = reinterpret_cast<const long long*>(d + pb);
+    seq = reinterpret_cast<const int*>(d + pb + lb);
+    slot = reinterpret_cast<const int*>(d + pb + lb + ib);
+}
+
+KvStep::~KvStep() {
+    if (buf_) ops::cuda_detail::device_free(buf_, bytes_);
+}
+
+void kv_drop_first(Tensor& cache, int rows) {
+    if (cache.ndim() != 4) throw std::invalid_argument("kv_drop_first: expected [L, 2, cap, C]");
+    Tensor moved = Tensor::device(cache.shape());  // a copy: the source and destination rows overlap
+    cudak::kv_shift(moved.device_out(), cache.device_read(), cache.dim(0) * 2, cache.dim(2), rows, cache.dim(3));
+    cache = std::move(moved);
+}
+
+Tensor kv_attention(Tensor& qkv, const KvStep& step, int layer, int NH, bool rope, real theta) {
+    const int N = qkv.rows(), C = qkv.cols() / 3;
+    if (N != step.rows()) throw std::invalid_argument("kv_attention: rows differ from the step");
+    if (C / NH > cudak::kv_max_head_size())
+        throw std::runtime_error("kv_attention: head size " + std::to_string(C / NH) + " above the GPU limit");
+    real* q = qkv.device_write();
+    cudak::kv_append(q, step.bases, step.koff(layer), step.voff(layer), step.seq, step.slot, step.pos, N, C, NH,
+                     rope, theta);
+    std::vector<int> shape = qkv.shape();
+    shape.back() = C;
+    Tensor out = Tensor::device(shape);
+    const real scale = real(1) / std::sqrt(static_cast<real>(C / NH));
+    cudak::kv_attend(out.device_out(), q, step.bases, step.koff(layer), step.voff(layer), step.seq, step.slot, N,
+                     step.max_rows, C, NH, scale);
+    return out;
 }
 
 }  // namespace dev

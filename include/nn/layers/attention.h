@@ -17,8 +17,9 @@
 // CUDA builds: when the qkv product ran on the GPU (or the attention is large
 // enough), RoPE, the scores, the softmax, dropout and the weighted sum run on
 // the GPU too (src/cuda_kernels.cu), and so does backward. Attention dropout
-// then uses the GPU masks described in dropout.h. The KV-cache paths stay on
-// the CPU.
+// then uses the GPU masks described in dropout.h. Generation with the KV
+// cache runs on the CPU (forward_cached*) or, with the caches in GPU memory,
+// on the GPU (forward_cached_device).
 #pragma once
 
 #include <vector>
@@ -28,12 +29,21 @@
 
 namespace nn {
 
+namespace dev {
+class KvStep;  // src/device_ops.h (CUDA builds)
+}
+
 class CausalSelfAttention : public Layer {
 public:
     CausalSelfAttention(int n_embd, int n_head, Rng& rng, const std::string& name = "attn");
 
     void configure(real attn_pdrop, bool rope, real rope_theta = real(10000));
     void set_rng(Rng* rng) { rng_ = rng; }
+    void set_training(bool on) override {
+        Layer::set_training(on);
+        qkv.set_training(on);
+        proj.set_training(on);
+    }
     bool rope() const { return rope_; }
 
     Tensor forward(const Tensor& x) override;   // [B, T, C] -> [B, T, C]
@@ -72,6 +82,12 @@ public:
     Tensor forward_cached_packed(const Tensor& x, const std::vector<std::vector<real>*>& k_caches,
                                  const std::vector<std::vector<real>*>& v_caches,
                                  const std::vector<long long>& positions, const std::vector<int>& counts);
+
+    // The same as forward_cached_packed() with the caches in GPU memory (CUDA
+    // builds): x [.., C] holds the new rows on the GPU, `step` says which
+    // cache and row each one goes to, `layer` selects this layer's part of the
+    // cache buffers. The output stays on the GPU.
+    Tensor forward_cached_device(const Tensor& x, const dev::KvStep& step, int layer);
 
     // Rotate (or inverse-rotate) one head vector of size hs for position pos.
     static void rope_rotate(real* v, int hs, long long pos, real theta, bool inverse);

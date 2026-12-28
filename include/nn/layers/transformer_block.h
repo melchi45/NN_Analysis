@@ -41,6 +41,8 @@ public:
     Tensor forward_cached_packed(const Tensor& x, const std::vector<std::vector<real>*>& k_caches,
                                  const std::vector<std::vector<real>*>& v_caches,
                                  const std::vector<long long>& positions, const std::vector<int>& counts);
+    // The same with the caches in GPU memory (CausalSelfAttention::forward_cached_device).
+    Tensor forward_cached_device(const Tensor& x, const dev::KvStep& step, int layer);
 
     LayerNorm ln1;
     CausalSelfAttention attn;

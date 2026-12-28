@@ -34,6 +34,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.28 | The cache-blocked matrix multiplication on the CPU | flowchart | How do the packing, the blocks and the micro-kernel fit into the caches, and why are the sums the same for any number of threads? |
 | 8.29 | Causal attention as blocked matrix products on the CPU | flowchart | How does attention use the blocked products, skip the masked triangle, and still give cached decoding the same bits? |
 | 8.30 | One Linear layer with 16-bit products | flowchart | What is rounded to bf16 / fp16, what stays float, and how does fp16 loss scaling skip an overflow? |
+| 8.31 | One generation step with the KV cache on the GPU | flowchart | What goes up, what stays on the GPU, and which two kernels replace the host cache in every layer? |
 
 ---
 
@@ -1452,6 +1453,32 @@ flowchart TD
 - **Master weights.** AdamW updates float weights. Each product rounds them again, so an update far below the spacing of bf16 still accumulates in the float copy and shows up once it crosses a rounding boundary.
 - **What memory it saves.** The layer keeps the rounded input $\tilde X$ instead of a float copy; the rounded weights live only during a product. Attention weights, LayerNorm and GELU inputs stay float, so a whole training step needs about 11–13 % less GPU memory (chapter 6.30), not half.
 - **Loss scaling.** Only fp16 needs the scale $S$: small gradients would fall below $2^{-24}$. An overflow shows up as an infinite or NaN gradient norm; that step is skipped and $S$ halved, so the weights never see it.
+
+## 8.31 Flow: one generation step with the KV cache on the GPU
+
+```mermaid
+flowchart TD
+    HOST["host: new token ids, one or more per sequence"] --> STEP["KvStep: one upload per step<br/>per new row: sequence, cache row, position"]
+    HOST --> EMB["embedding rows gathered on the GPU<br/>(wte, + wpe with learned positions)"]
+    EMB --> LN1["LayerNorm"]
+    subgraph LAYER["each layer l (all on the GPU)"]
+        LN1 --> QKV["qkv projection (cuBLAS)"]
+        QKV --> APP["kv_append: RoPE on q and k,<br/>k and v into the cache rows"]
+        STEP -.-> APP
+        APP --> ATT["kv_attend: one block per (row, head),<br/>scores over cache rows 0..slot, softmax, Σ p·v"]
+        CACHE[("cache buffer per sequence<br/>[L, 2, block_size, C]")] <--> APP
+        CACHE --> ATT
+        ATT --> PROJ["output projection"] --> ADD1["+ residual"] --> MLP["LayerNorm, fc, GELU, fc_proj"] --> ADD2["+ residual"]
+    end
+    ADD2 --> LAST["last row of each sequence"] --> HEAD["ln_f and the head"] --> LOGITS["logits [S, V] → host:<br/>the only download of the step"]
+    LOGITS --> SAMPLE["sampling on the host"] --> HOST
+```
+
+**How to read it.** The cache stays where the attention runs (section 4.10, chapter 6.32).
+
+- **Placement follows the data.** After the embedding gathers its rows on the GPU, every layer finds its input there and runs there. Only the step's small row table goes up, and only the logits come down.
+- **Two new kernels per layer.** `kv_append` writes the new keys and values; `kv_attend` reads all cached rows of one head, one block per new row and head. Prompts of different lengths share one step, because each row names its own sequence and cache row.
+- **Full cache.** With RoPE the rows of every layer move down by one (a copy into a second buffer); with learned positions the cache is rebuilt by a prefill of the last half of the window, as on the host.
 
 ---
 

@@ -11,6 +11,13 @@
 
 namespace nn {
 
+KvDevice parse_kv_device(const std::string& s) {
+    if (s == "auto") return KvDevice::Auto;
+    if (s == "cpu") return KvDevice::Cpu;
+    if (s == "gpu") return KvDevice::Gpu;
+    throw std::invalid_argument("unknown KV cache device '" + s + "' (auto, cpu or gpu)");
+}
+
 void apply_repetition_controls(Tensor& logits, const std::vector<int>& seq, size_t from,
                                const SamplingOptions& opt) {
     const int V = static_cast<int>(logits.size());

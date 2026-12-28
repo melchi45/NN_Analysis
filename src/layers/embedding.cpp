@@ -26,10 +26,14 @@ Tensor Embedding::forward(const std::vector<int>& ids, std::vector<int> out_shap
 #endif
     out_shape.push_back(d_);
     Tensor y(out_shape);
+    // A const read: it keeps a GPU copy of the table valid. A tied output head
+    // reads the same table on the GPU, and a non-const read here would make it
+    // upload the whole table again for every generated token.
+    const real* table = static_cast<const Tensor&>(weight.value).data();
     for (size_t k = 0; k < ids.size(); ++k) {
         const int id = ids[k];
         if (id < 0 || id >= n_) throw std::out_of_range("Embedding: id " + std::to_string(id));
-        const real* src = weight.value.data() + static_cast<size_t>(id) * d_;
+        const real* src = table + static_cast<size_t>(id) * d_;
         std::copy(src, src + d_, y.data() + k * d_);
     }
     return y;

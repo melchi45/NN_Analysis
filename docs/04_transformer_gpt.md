@@ -204,6 +204,13 @@ In both cases the output is identical to `--no-kv-cache` within the first window
 
 Memory: $2 \cdot L \cdot T \cdot C$ values (for the defaults $2\cdot4\cdot64\cdot64 = 32{,}768$ floats, 128 KB).
 
+**The cache on the GPU** (CUDA builds, `--kv-device gpu`, or `auto` for models from about $2^{23}$ multiply-adds per token). Each sequence then keeps one GPU buffer of $L \times 2 \times T \times C$ floats (layer $l$'s keys, then its values), allocated once at full `block_size` and reused. A step describes its new rows in one small upload: for row $r$ the sequence it belongs to, the cache row it fills (it attends to all rows up to that one) and its absolute position. The embedding rows are gathered on the GPU, so every following layer finds its input there and runs there too: LayerNorm, the projections, GELU and the residual additions need no change. Attention is two kernels per layer:
+
+1. `kv_append`: rotates $q$ and $k$ of the new rows (RoPE) and writes their $k$ and $v$ into the cache rows;
+2. `kv_attend`: one block per (new row, head). Eight warps share the cached rows; the lanes of a warp read one key row together and add up the dot product, then the softmax, then each warp's share of the weighted sum of values, added in warp order.
+
+Only the logits of the last row of each sequence come back to the host. The sums run in a different order than on the CPU, so the logits agree to rounding, not bit for bit. Runs on the same GPU are reproducible. The sliding window (RoPE) moves the rows down by one with a copy into a second buffer; learned positions rebuild the cache with a prefill, as on the host. Limits: a head size of at most 256 and at most 9,728 cached rows, the scores of one row in shared memory.
+
 ---
 
 ## 4.12 Weight tying

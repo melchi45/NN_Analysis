@@ -49,6 +49,7 @@ void MiniGPT::set_training(bool on) {
     Module::set_training(on);
     drop_emb_.set_training(on);
     for (auto& b : blocks_) b->set_training(on);
+    if (lm_head_) lm_head_->set_training(on);
 }
 
 // ---------------------------------------------------------------------------
@@ -58,10 +59,13 @@ void MiniGPT::set_training(bool on) {
 // ---------------------------------------------------------------------------
 Tensor MiniGPT::head_forward(const Tensor& h) {
     if (lm_head_) return lm_head_->forward(h);
-    head_in_ = h;
+    if (training())
+        head_in_ = h;  // for head_backward()
+    else
+        head_in_ = Tensor();
 #ifdef NN_USE_CUDA
     if (dev::prefer(h, static_cast<long long>(h.rows()) * cfg_.n_embd * cfg_.vocab_size))
-        return dev::linear_forward(head_in_, wte_.weight.value, nullptr, cfg_.vocab_size);
+        return dev::linear_forward(h, wte_.weight.value, nullptr, cfg_.vocab_size);
 #endif
     std::vector<int> shape = h.shape();
     shape.back() = cfg_.vocab_size;
@@ -126,12 +130,38 @@ Tensor MiniGPT::next_token_logits(const std::vector<int>& context) {
 // ---------------------------------------------------------------------------
 // KV cache
 // ---------------------------------------------------------------------------
+bool MiniGPT::want_gpu_cache() const {
+    if (kv_device_ == KvDevice::Cpu) return false;
+#ifdef NN_USE_CUDA
+    if (kv_device_ == KvDevice::Gpu) {
+        if (!dev::enabled()) throw std::runtime_error("MiniGPT: --kv-device gpu needs a GPU (CUDA is disabled)");
+        return true;
+    }
+    const long long C = cfg_.n_embd;
+    const long long work = 12LL * cfg_.n_layer * C * C + static_cast<long long>(cfg_.vocab_size) * C;
+    return work >= kv_device_auto_gpu && dev::enabled();
+#else
+    if (kv_device_ == KvDevice::Gpu)
+        throw std::runtime_error("MiniGPT: --kv-device gpu needs a CUDA build (-DNN_USE_CUDA=ON)");
+    return false;
+#endif
+}
+
 void MiniGPT::reset(KVCache& c) const {
-    c.k.assign(static_cast<size_t>(cfg_.n_layer), std::vector<real>());
-    c.v.assign(static_cast<size_t>(cfg_.n_layer), std::vector<real>());
     c.tokens.clear();
     c.len = 0;
     c.next_pos = 0;
+    c.gpu = want_gpu_cache();
+    if (c.gpu) {
+        c.k.clear();
+        c.v.clear();
+        const std::vector<int> shape{cfg_.n_layer, 2, cfg_.block_size, cfg_.n_embd};
+        if (c.dev.shape() != shape) c.dev = Tensor::device(shape);  // reused by the next generation
+        return;
+    }
+    c.dev = Tensor();
+    c.k.assign(static_cast<size_t>(cfg_.n_layer), std::vector<real>());
+    c.v.assign(static_cast<size_t>(cfg_.n_layer), std::vector<real>());
 }
 
 Tensor MiniGPT::forward_incremental(KVCache& c, const std::vector<int>& new_ids) {
@@ -140,6 +170,7 @@ Tensor MiniGPT::forward_incremental(KVCache& c, const std::vector<int>& new_ids)
 
 std::vector<Tensor> MiniGPT::forward_packed(const std::vector<KVCache*>& caches,
                                             const std::vector<std::vector<int>>& new_ids) {
+    if (!caches.empty() && caches[0]->gpu) return forward_packed_device(caches, new_ids);
     const size_t S = caches.size();
     std::vector<int> ids, pos, counts;
     std::vector<long long> abs_pos;
@@ -202,6 +233,75 @@ std::vector<Tensor> MiniGPT::forward_packed(const std::vector<KVCache*>& caches,
     return out;
 }
 
+std::vector<Tensor> MiniGPT::forward_packed_device(const std::vector<KVCache*>& caches,
+                                                   const std::vector<std::vector<int>>& new_ids) {
+#ifdef NN_USE_CUDA
+    // The same steps as forward_packed(), with the caches in GPU memory: x is
+    // moved to the GPU after the embedding, so every layer runs there (each
+    // follows its input), and only the logits come back to the host.
+    const size_t S = caches.size();
+    const int C = cfg_.n_embd;
+    std::vector<int> ids, pos, counts, seq, slot;
+    std::vector<long long> rope_pos;
+    std::vector<real*> bases;
+    for (size_t s = 0; s < S; ++s) {
+        KVCache& c = *caches[s];
+        if (!c.gpu) throw std::logic_error("MiniGPT: caches on the host and on the GPU in one step");
+        const int Tn = static_cast<int>(new_ids[s].size());
+        if (Tn < 1) throw std::logic_error("MiniGPT: a sequence needs at least one new token");
+        if (c.len + Tn > cfg_.block_size) throw std::logic_error("MiniGPT: KV cache would exceed block_size");
+        ids.insert(ids.end(), new_ids[s].begin(), new_ids[s].end());
+        for (int t = 0; t < Tn; ++t) {
+            pos.push_back(c.len + t);
+            seq.push_back(static_cast<int>(s));
+            slot.push_back(c.len + t);
+            rope_pos.push_back(c.next_pos + t);
+        }
+        counts.push_back(Tn);
+        bases.push_back(c.dev.device_write());
+    }
+    const int N = static_cast<int>(ids.size());
+    const dev::KvStep step(bases, seq, slot, rope_pos, cfg_.block_size, C);
+    // The embedding rows are gathered on the GPU: a host read of the tables
+    // would leave their GPU copies stale, and the tied head would upload wte
+    // again for every token.
+    Tensor x = dev::embedding_forward(wte_.weight.value, ids, {1, N});  // [1, N, C], on the GPU from here on
+    if (wpe_) x.add_(dev::embedding_forward(wpe_->weight.value, pos, {1, N}));
+    for (size_t l = 0; l < blocks_.size(); ++l) x = blocks_[l]->forward_cached_device(x, step, static_cast<int>(l));
+    Tensor last;
+    if (N == static_cast<int>(S)) {  // one new row per sequence (decoding): all rows are last rows
+        last = x;
+        last.reshape({static_cast<int>(S), C});
+    } else {  // prefill: copy the last row of each sequence (once per prompt)
+        last = Tensor({static_cast<int>(S), C});
+        const real* xs = x.data();
+        size_t end = 0;
+        for (size_t s = 0; s < S; ++s) {
+            end += static_cast<size_t>(counts[s]);
+            std::copy(xs + (end - 1) * C, xs + end * C, last.data() + s * C);
+        }
+    }
+    Tensor logits = head_forward(ln_f_.forward(last));  // [S, V]
+    const real* lg = logits.data();
+    std::vector<Tensor> out;
+    for (size_t s = 0; s < S; ++s) {
+        KVCache& c = *caches[s];
+        c.len += counts[s];
+        c.next_pos += counts[s];
+        c.tokens.insert(c.tokens.end(), new_ids[s].begin(), new_ids[s].end());
+        Tensor row({cfg_.vocab_size});
+        std::copy(lg + s * static_cast<size_t>(cfg_.vocab_size), lg + (s + 1) * static_cast<size_t>(cfg_.vocab_size),
+                  row.data());
+        out.push_back(row);
+    }
+    return out;
+#else
+    (void)caches;
+    (void)new_ids;
+    throw std::logic_error("MiniGPT: GPU KV cache without CUDA support");
+#endif
+}
+
 std::vector<int> MiniGPT::cropped(const std::vector<int>& prompt) const {
     std::vector<int> ctx = prompt;
     if (ctx.empty()) ctx.push_back(0);
@@ -223,6 +323,9 @@ bool MiniGPT::make_room(KVCache& c, int token, Tensor& logits) {
         // Sliding window: drop the oldest row. With rotary embeddings the
         // score of two positions depends only on their distance, so the
         // remaining keys stay valid and positions keep increasing.
+#ifdef NN_USE_CUDA
+        if (c.gpu) dev::kv_drop_first(c.dev, c.len);
+#endif
         for (size_t l = 0; l < c.k.size(); ++l) {
             c.k[l].erase(c.k[l].begin(), c.k[l].begin() + static_cast<std::ptrdiff_t>(C));
             c.v[l].erase(c.v[l].begin(), c.v[l].begin() + static_cast<std::ptrdiff_t>(C));

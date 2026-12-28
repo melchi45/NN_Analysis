@@ -5,6 +5,7 @@
 //   lm_generate --ckpt gpt.ckpt --prompts "The |A neuron |Attention " --tokens 200
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <iostream>
 #include <sstream>
@@ -12,6 +13,7 @@
 #include "nn/args.h"
 #include "nn/models/attention_export.h"
 #include "nn/models/language_model.h"
+#include "nn/ops.h"
 
 using namespace nn;
 
@@ -43,6 +45,8 @@ int main(int argc, char** argv) {
             "  --no-repeat-ngram N     never repeat an N-gram of tokens [0 = off]\n"
             "  --penalize-prompt       the two above also count the prompt's tokens\n"
             "  --no-kv-cache     recompute the whole context for every token\n"
+            "  --kv-device D     auto | cpu | gpu: where the KV cache and the generation\n"
+            "                    steps run (gpu: CUDA builds)                    [auto]\n"
             "  --attention-out F write the attention weights of --prompt (GPT only) to JSON file F\n"
             "                    and exit; plot with tools/plot_attention.py\n"
             "  --seed N          random seed              [1]\n";
@@ -78,6 +82,16 @@ int main(int argc, char** argv) {
         so.no_repeat_ngram = args.i("no-repeat-ngram", 0);
         so.penalize_prompt = args.has("penalize-prompt");
         so.use_cache = !args.has("no-kv-cache");
+        model->set_kv_device(parse_kv_device(args.str("kv-device", "auto")));
+        ops::cuda_enabled();  // initializes CUDA (CUDA builds) before the clock starts
+        const auto t0 = std::chrono::steady_clock::now();
+        // Generation speed on stderr: the tokens after the prompt per second.
+        auto report = [&](size_t generated) {
+            const double sec = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            std::fprintf(stderr, "generated %zu tokens in %.2f s (%.0f tokens/s), KV cache on the %s\n", generated,
+                         sec, sec > 0 ? static_cast<double>(generated) / sec : 0.0,
+                         model->kv_on_gpu() ? "GPU" : "CPU");
+        };
         Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
         const int n = args.i("tokens", 400);
 
@@ -89,6 +103,9 @@ int main(int argc, char** argv) {
                 prompts.push_back(ids);
             }
             std::vector<std::vector<int>> outs = generate_batch(*model, prompts, n, so, rng);
+            size_t generated = 0;
+            for (size_t i = 0; i < outs.size(); ++i) generated += outs[i].size() - prompts[i].size();
+            report(generated);
             for (size_t i = 0; i < outs.size(); ++i)
                 std::printf("---- [%zu] ----\n%s\n", i, tok->decode(outs[i]).c_str());
             return 0;
@@ -96,6 +113,7 @@ int main(int argc, char** argv) {
         std::vector<int> prompt = tok->encode(args.str("prompt", "The "), true);
         if (prompt.empty()) prompt.push_back(0);
         std::vector<int> out = generate(*model, prompt, n, so, rng);
+        report(out.size() - prompt.size());
         std::printf("%s\n", tok->decode(out).c_str());
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";

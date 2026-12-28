@@ -635,5 +635,159 @@ void attention_backward(real* dqkv, real* dpre, const real* dout, const real* at
     check_launch("attention_backward_kv");
 }
 
+
+// --- GPU KV cache (generation) ----------------------------------------------
+//
+// Each sequence owns one buffer of [L][2][cap][C] floats: layer l's keys start
+// at base + koff, its values at base + voff (koff = 2 l cap C, voff = koff + cap C).
+// The new rows of one step (any number per sequence) are described per row:
+// seq[r] (which buffer), slot[r] (the cache row it fills; it attends to rows
+// [0, slot[r]]) and pos[r] (its absolute position, used by RoPE).
+
+namespace {
+
+// One thread per pair (2i, 2i+1) of q or k of a new row, plus the copy of v:
+// idx over N * C, r = idx / C, j = idx % C. j < C/2: pair j of q; j >= C/2:
+// pair j - C/2 of k, rotated and then written to the cache. The values of v
+// are copied by the same threads (element j).
+__global__ void k_kv_append(real* qkv, real* const* bases, size_t koff, size_t voff, const int* seq,
+                            const int* slot, const long long* pos, int N, int C, int NH, double log_theta,
+                            bool rope) {
+    const int hs = C / NH, half = hs / 2, hc = C / 2;
+    const size_t total = static_cast<size_t>(N) * C;
+    for (size_t idx = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; idx < total;
+         idx += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const int r = static_cast<int>(idx / C), j = static_cast<int>(idx % C);
+        real* row = qkv + static_cast<size_t>(r) * 3 * C;
+        real* base = bases[seq[r]];
+        const size_t crow = static_cast<size_t>(slot[r]) * C;
+        base[voff + crow + j] = row[2 * C + j];
+        const int part = j / hc, p = j % hc, h = p / half, i = p % half;
+        real* v = row + static_cast<size_t>(part) * C + static_cast<size_t>(h) * hs + 2 * i;
+        if (rope) {
+            // Same formula as CausalSelfAttention::rope_rotate.
+            const double freq = exp(-log_theta * (2.0 * i) / hs);
+            const double ang = static_cast<double>(pos[r]) * freq;
+            const real c = static_cast<real>(cos(ang));
+            const real s = static_cast<real>(sin(ang));
+            const real a = v[0], b = v[1];
+            v[0] = a * c - b * s;
+            v[1] = a * s + b * c;
+        }
+        if (part == 1) {
+            real* k = base + koff + crow + static_cast<size_t>(h) * hs + 2 * i;
+            k[0] = v[0];
+            k[1] = v[1];
+        }
+    }
+}
+
+constexpr int kKvThreads = 256;
+constexpr int kKvWarps = kKvThreads / 32;
+constexpr int kKvMaxHs = 256;  // head size limit of k_kv_attend (8 values per lane)
+
+// One block per (new row r, head h) over cache rows [0, n), n = slot[r] + 1.
+// Each warp takes rows w, w + 8, ...: the lanes read one cached key row
+// together (coalesced) and add up the dot product with shuffles; then each
+// warp accumulates its rows' share of the weighted value sum, and the eight
+// partial sums are added in warp order. Shared memory: the n scores.
+__global__ void k_kv_attend(real* out, const real* qkv, real* const* bases, size_t koff, size_t voff,
+                            const int* seq, const int* slot, int C, int NH, real scale) {
+    extern __shared__ unsigned char smem[];
+    real* p = reinterpret_cast<real*>(smem);
+    __shared__ double sh[kKvThreads];
+    __shared__ real part[kKvWarps][kKvMaxHs];
+    const int r = static_cast<int>(blockIdx.x / NH), h = static_cast<int>(blockIdx.x % NH);
+    const int hs = C / NH, n = slot[r] + 1;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+    const real* q = qkv + static_cast<size_t>(r) * 3 * C + static_cast<size_t>(h) * hs;
+    const real* kc = bases[seq[r]] + koff + static_cast<size_t>(h) * hs;
+    const real* vc = bases[seq[r]] + voff + static_cast<size_t>(h) * hs;
+
+    double mx = -1e30;
+    for (int t2 = warp; t2 < n; t2 += kKvWarps) {
+        const real* k = kc + static_cast<size_t>(t2) * C;
+        real s = 0;
+        for (int i = lane; i < hs; i += 32) s += q[i] * k[i];
+        for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
+        s *= scale;
+        if (lane == 0) p[t2] = s;
+        mx = fmax(mx, static_cast<double>(s));
+    }
+    const real m = static_cast<real>(block_max(mx, sh));
+    double sum = 0;
+    for (int t2 = threadIdx.x; t2 < n; t2 += blockDim.x) {
+        const real e = exp(p[t2] - m);
+        p[t2] = e;
+        sum += e;
+    }
+    const real inv = real(1) / static_cast<real>(block_sum(sum, sh));
+    for (int t2 = threadIdx.x; t2 < n; t2 += blockDim.x) p[t2] *= inv;
+    __syncthreads();
+    real acc[kKvMaxHs / 32];
+    for (int j = 0; j < kKvMaxHs / 32; ++j) acc[j] = 0;
+    for (int t2 = warp; t2 < n; t2 += kKvWarps) {
+        const real w = p[t2];
+        const real* v = vc + static_cast<size_t>(t2) * C;
+        for (int j = 0, i = lane; i < hs; ++j, i += 32) acc[j] += w * v[i];
+    }
+    for (int j = 0, i = lane; i < hs; ++j, i += 32) part[warp][i] = acc[j];
+    __syncthreads();
+    real* o = out + static_cast<size_t>(r) * C + static_cast<size_t>(h) * hs;
+    for (int i = threadIdx.x; i < hs; i += blockDim.x) {
+        real t = 0;
+        for (int w = 0; w < kKvWarps; ++w) t += part[w][i];
+        o[i] = t;
+    }
+}
+
+// dst row t = src row t + 1 for t < rows - 1, in each of the `blocks`
+// [cap, C] blocks (all layers' keys and values).
+__global__ void k_kv_shift(real* dst, const real* src, int blocks, int cap, int rows, int C) {
+    const size_t per = static_cast<size_t>(rows - 1) * C;
+    const size_t total = per * blocks;
+    for (size_t idx = blockIdx.x * static_cast<size_t>(blockDim.x) + threadIdx.x; idx < total;
+         idx += static_cast<size_t>(gridDim.x) * blockDim.x) {
+        const size_t blk = idx / per, e = idx % per;
+        const size_t off = blk * static_cast<size_t>(cap) * C;
+        dst[off + e] = src[off + C + e];
+    }
+}
+
+}  // namespace
+
+void kv_append(real* qkv, real* const* bases, size_t koff, size_t voff, const int* seq, const int* slot,
+               const long long* pos, int N, int C, int NH, bool rope, real theta) {
+    const size_t total = static_cast<size_t>(N) * C;
+    if (!total) return;
+    k_kv_append<<<blocks_for(total), kThreads>>>(qkv, bases, koff, voff, seq, slot, pos, N, C, NH,
+                                                 std::log(static_cast<double>(theta)), rope);
+    check_launch("kv_append");
+}
+
+void kv_attend(real* out, const real* qkv, real* const* bases, size_t koff, size_t voff, const int* seq,
+               const int* slot, int N, int max_rows, int C, int NH, real scale) {
+    const unsigned blocks = static_cast<unsigned>(static_cast<size_t>(N) * NH);
+    if (!blocks) return;
+    k_kv_attend<<<blocks, kKvThreads, static_cast<size_t>(max_rows) * sizeof(real)>>>(out, qkv, bases, koff,
+                                                                                         voff, seq, slot, C, NH,
+                                                                                         scale);
+    check_launch("kv_attend");
+}
+
+void kv_shift(real* dst, const real* src, int blocks, int cap, int rows, int C) {
+    const size_t total = static_cast<size_t>(rows > 1 ? rows - 1 : 0) * C * blocks;
+    if (!total) return;
+    k_kv_shift<<<blocks_for(total), kThreads>>>(dst, src, blocks, cap, rows, C);
+    check_launch("kv_shift");
+}
+
+int kv_max_rows() {
+    // 48 KiB of shared memory per block, minus the reduction buffer and the partial sums.
+    return static_cast<int>((48 * 1024 - kKvThreads * sizeof(double) - kKvWarps * kKvMaxHs * sizeof(real)) /
+                            sizeof(real));
+}
+int kv_max_head_size() { return kKvMaxHs; }
+
 }  // namespace cudak
 }  // namespace nn
