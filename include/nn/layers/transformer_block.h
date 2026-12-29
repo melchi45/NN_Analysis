@@ -48,8 +48,11 @@ public:
     // (kv_append, GELU, residual + LayerNorm), and next(output) is returned in
     // out_n, where next is the following block's ln1 or the final LayerNorm.
     // The same sums in the same order as forward_cached_device.
+    // w16: null for float weights, or 16-bit copies of the qkv, proj, fc and
+    // fc_proj weights (generation with 16-bit weights, 6.34); the products
+    // then round their input to the same format.
     Tensor forward_cached_device_fused(const Tensor& x, const Tensor& xn, const dev::KvStep& step, int layer,
-                                       const LayerNorm& next, Tensor& out_n);
+                                       const LayerNorm& next, Tensor& out_n, HalfTensor* const* w16 = nullptr);
 
     LayerNorm ln1;
     CausalSelfAttention attn;

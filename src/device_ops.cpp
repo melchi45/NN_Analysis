@@ -65,6 +65,12 @@ Tensor linear_forward_half(HalfTensor& x, HalfTensor& W, const Tensor* b, int O)
     return y;
 }
 
+Tensor linear_forward_hw(const Tensor& x, HalfTensor& W, const Tensor* b, int O) {
+    HalfTensor xh;  // freed at return; inside a graph capture its block stays with the graph
+    xh.assign(x, W.format(), true);
+    return linear_forward_half(xh, W, b, O);
+}
+
 Tensor linear_backward_half(const Tensor& dy, HalfTensor& x, HalfTensor& W, Tensor& dW, Tensor* db) {
     const int I = x.cols(), N = x.rows(), O = dy.cols();
     HalfTensor dyh;

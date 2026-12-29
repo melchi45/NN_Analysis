@@ -204,6 +204,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | M6 | chat format, loss mask, supervised fine-tuning (6.15) | 0.81 M parameters answer 99.9 % of unseen synthetic requests exactly (6 tasks) |
 | + | KV cache on the GPU (6.32) | GPT-2 small: 163 instead of 69 tokens/s for one sequence, 402 instead of 183 for 8; same greedy text |
 | + | fused kernels, a CUDA graph per step, top-k without slow exponentials (6.33) | GPT-2 small: 224 tokens/s for one sequence, 925 for 8 (6.32: 163 and 402); same logits bit for bit |
+| + | 16-bit weights for generation, `--gen-precision` (6.34) | GPT-2 small: 325 instead of 225 tokens/s for one sequence (bf16; fp16 321); held-out loss unchanged to four digits |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1501,7 +1502,7 @@ For GPT-2 the graph step is 3.1 ms on the GPU. Before the sampling fix, the host
 ### Observations
 
 1. **Launches were a smaller cost than 6.32 estimated.** Without them, a step still waits for the GPU and then for the host. Under Windows the driver queues launches and sends them in batches, so they partly overlap the GPU's work. Removing them gained most for the smallest model (C256: 1.45×, where a step's GPU work is shortest) and 3–5 % for the GPT-2-sized ones. C256 L4 is now within 12 % of the CPU for one sequence (6.32: half its speed); `auto` still keeps it on the CPU.
-2. **The GPU work is now at the memory wall.** The four weight products of a TinyStories token read 118 MB of fp32 weights in 0.55 ms: 214 GB/s of the card's 224 GB/s. In fp32, only fewer bytes per weight would make a step faster: weights kept in bf16 for generation would halve that time, but would change the numbers.
+2. **The GPU work is now at the memory wall.** The four weight products of a TinyStories token read 118 MB of fp32 weights in 0.55 ms: 214 GB/s of the card's 224 GB/s. In fp32, only fewer bytes per weight would make a step faster: weights kept in bf16 for generation would halve that time, but would change the numbers (chapter 6.34 does this: 1.4× for GPT-2 small).
 3. **The largest gain came from the host.** For GPT-2 one sequence was 211 instead of 163 tokens/s, and a batch of 8 was 883 instead of 402, because 8 sequences sample 8 times per step. A profile of a step on the GPU shows what waits on the host while the GPU is idle. The same fix also speeds up generation on the CPU, where the products take longer, so it matters less there.
 4. **Same numbers by construction.** Each fused kernel computes the separate passes' formulas in the same order: `(y + b) + x`, the same LayerNorm sums in double, and GELU of `y + b`. The graph replays the same kernels. So the test can demand equality, not closeness.
 5. **What the graph needs** (section 4.10):
@@ -1513,6 +1514,47 @@ For GPT-2 the graph step is 3.1 ms on the GPU. Before the sampling fix, the host
    The graph is recorded again for each prompt, because the weights may have changed in between (samples during training). A failed recording falls back to plain launches.
 
 Reproduce: `lm_generate --ckpt CKPT --prompt "Once upon a time" --tokens 500 --top-k 1 --kv-device gpu --gpu-steps plain|fused|graph`, and `NN_CUDA=0 ... --kv-device cpu` for the CPU; the batch with `--prompts "A|B|...|H" --tokens 200`. Models as in 6.32.
+
+## 6.34 Generation with 16-bit weights
+
+Chapter 6.33 left a decoding step on the GPU bound by memory bandwidth: its products read every fp32 weight once per step. `--gen-precision bf16|fp16` makes the fused and graph steps read a 16-bit copy of those weights instead (section 4.10). The copy covers the four products of each block and the head (with weight tying, the head is the embedding table). Each product rounds its input rows to the same format and sums in float. Everything else stays float: LayerNorm, attention and the KV cache, GELU, residuals and logits.
+
+**Setup.** As in 6.33: Windows 11, Xeon w3-2535 (20 threads), MSVC 19.44 Release; RTX 2000 Ada Generation (16 GB, 224 GB/s), CUDA 12.9; `lm_generate --kv-device gpu`, graph steps (the default), greedy (`--top-k 1`), best of two runs. Single sequence: "Once upon a time", then 500 tokens. Batch: 8 prompts, then 200 tokens each. The fp32 column was measured again in the same session. "Same text" is the number of leading characters of the greedy output that equal the fp32 output.
+
+| Model | fp32 | bf16 | fp16 | bf16 / fp32 | fp16 / fp32 | same text, bf16 | same text, fp16 |
+|---|---|---|---|---|---|---|---|
+| C256 L4, char | **2,077** | 2,010 | 1,989 | 0.97× | 0.96× | all 517 | all 517 |
+| C384 L6, char | 1,241 | 1,376 | **1,394** | 1.11× | 1.12× | all 517 | all 517 |
+| TinyStories C512 L8 (6.31) | 725 | **850** | 841 | 1.17× | 1.16× | 299 of 2,008 | all 2,008 |
+| C768 L8, char | 455 | **647** | 624 | 1.42× | 1.37× | 150 of 517 | 150 of 517 |
+| GPT-2 shape C768 L12 | 283 | **406** | **406** | 1.43× | 1.43× | all 517 | all 517 |
+| GPT-2 small | 225 | **325** | 321 | 1.44× | 1.43× | 43 of 2,177 | all 2,177 |
+
+| Batch of 8 | fp32 | bf16 | fp16 | bf16 / fp32 | fp16 / fp32 |
+|---|---|---|---|---|---|
+| C256 L4 | 10,412 | 12,254 | **13,268** | 1.18× | 1.27× |
+| C384 L6 | 7,335 | **8,249** | 7,766 | 1.12× | 1.06× |
+| TinyStories | 3,151 | 3,407 | **3,411** | 1.08× | 1.08× |
+| C768 L8 | 3,395 | **4,529** | 3,939 | 1.33× | 1.16× |
+| GPT-2 shape | 1,719 | 2,029 | **2,176** | 1.18× | 1.27× |
+| GPT-2 small | 993 | 1,104 | **1,119** | 1.11× | 1.13× |
+
+(tokens per second; the batch counts the tokens of all 8 sequences.)
+
+**Exactness.**
+
+- **`test_cuda`:** with a separate head, every product of the model is a `Linear` layer, so the CPU's mixed-precision path (`set_matmul_precision`) rounds the same operands. The GPU steps match it: relative L2 difference of the logits 6.0e-8 in bf16 and 4.3e-5 in fp16 (where the order of the sums flips a rounding of an input). Against fp32 weights the logits move by 2.4–2.7e-3 in bf16 and 2.9–3.4e-4 in fp16, with and without weight tying. Fused and graph steps give the same logits bit for bit, as in fp32.
+- **Held-out loss** (`lm_eval --precision`, the first million tokens of the TinyStories validation file): 1.3001 nats/token in fp32, bf16 and fp16 alike, to four digits. `lm_eval` rounds the block products like the generation steps, but its tied head stays fp32.
+- **Greedy text.** The GPT-2 and TinyStories outputs in bf16 stay fluent but leave the fp32 text early, at the first token where the two best logits are closer than the rounding. TinyStories: "it hit a tree and broke **a branch**" (fp32) against "it hit a tree and broke**. Lily was sad and scared**" (bf16). In fp16, with three more mantissa bits, both outputs equal fp32 over the whole run.
+
+### Observations
+
+1. **The gain follows the share of weight reading in a step.** From C768 on (GPT-2 shape, GPT-2 small) a step mostly reads weights, and 16 bits give 1.4×. GPT-2's step gets 1.4 ms shorter (4.4 → 3.1 ms), a bit more than reading 247 MB fewer at the 214 GB/s of 6.33 would save (1.15 ms). For the smaller models the fixed costs dominate: the host's sampling and bookkeeping, and the launches. C256 L4 gets slower, because each product adds a launch that rounds its input, and its matrices are too small to repay it.
+2. **Batches gain less.** A batch of 8 reads the weights once per step as well, but samples 8 times on the host, so reading is a smaller share of the step. GPT-2 saves 0.8 ms per batch step, against 1.4 ms for one sequence; a profile would tell whether cuBLAS's 16-bit kernels for 8 rows are slower than for one.
+3. **fp16 is the better default for generation here.** It is as fast as bf16 and three bits more precise: the greedy outputs of GPT-2 and TinyStories equal fp32, and the logits move 8× less. Its narrower range does not matter in these products, whose inputs are LayerNorm outputs, attention outputs and GELU outputs. bf16 keeps float's range, which is what training needs (6.30), not generation. Both stay options: fp32 remains the default, so the logits match the CPU.
+4. **The copy costs memory, not time.** The 16-bit weights sit next to the float ones on the GPU (+248 MB for GPT-2 small), because the embedding gather and the prefill still read float weights. They are rounded again on the GPU after each new prompt, in a few milliseconds for GPT-2 small, so samples taken during training see the current weights.
+
+Reproduce: `lm_generate --ckpt CKPT --prompt "Once upon a time" --tokens 500 --top-k 1 --kv-device gpu --gen-precision fp32|bf16|fp16`; the batch with `--prompts "A|B|...|H" --tokens 200`; `lm_eval --ckpt ts30m.ckpt --text TinyStoriesV2-GPT4-valid.txt --max-tokens 1000000 --precision fp32|bf16|fp16`. Models as in 6.32.
 
 ---
 

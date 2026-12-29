@@ -36,6 +36,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.30 | One Linear layer with 16-bit products | flowchart | What is rounded to bf16 / fp16, what stays float, and how does fp16 loss scaling skip an overflow? |
 | 8.31 | One generation step with the KV cache on the GPU | flowchart | What goes up, what stays on the GPU, and which two kernels replace the host cache in every layer? |
 | 8.32 | A decoding step: fused launches and its CUDA graph | flowchart | When is a step recorded, what does a replay upload, and when does it fall back to plain launches? |
+| 8.33 | Generation with 16-bit weights | flowchart | Which operands are 16-bit, when are the copies made, and what stays float? |
 
 ---
 
@@ -1509,6 +1510,33 @@ flowchart TD
 - **When there is no graph.** The first decoding step after a prompt runs with fused launches, so every weight reaches the GPU before anything is recorded. Prefill steps (several rows per sequence) never use the graph.
 - **Recording runs nothing.** The first replay right after recording computes that step. Later steps only upload the step table and launch the graph.
 - **The fused layer.** Each Linear layer's bias goes into the next element-wise kernel. The last kernel of a layer applies the next layer's `ln1` (or `ln_f`), so the following product reads normalized rows directly. Plain, fused and graph give the same logits bit for bit.
+
+## 8.33 Flow: generation with 16-bit weights
+
+```mermaid
+flowchart LR
+    P["new prompt (reset)"] --> S["16-bit copies marked stale"]
+    S --> C{"first fused step<br/>with --gen-precision bf16 / fp16?"}
+    C -- "copies stale" --> R["round on the GPU once:<br/>L × (qkv, proj, fc, fc_proj) + head<br/>fp32 weights stay for embedding and prefill"]
+    C -- "copies current" --> Q
+    R --> Q
+    subgraph PROD["each product of a fused or graph step"]
+        direction LR
+        X["input rows, float"] --> XR["round rows to 16 bits"]
+        XR --> G["cublasGemmEx:<br/>16-bit × 16-bit, float sums"]
+        W["16-bit weight copy"] --> G
+        G --> Y["output rows, float"]
+    end
+    Q["step"] --> PROD
+    PROD --> K["fused kernels in float:<br/>bias, GELU, residual, LayerNorm,<br/>KV cache and attention"]
+    K --> O["logits, float → host, sampling"]
+```
+
+**How to read it.** Only the operands of the products are 16-bit (section 4.10, chapter 6.34).
+
+- **When the copies are made.** After each new prompt they are marked stale and rounded again before the first fused step, outside any graph recording, so the graph always reads current copies at fixed addresses.
+- **What a product does.** It rounds its input rows to the weights' format (one extra launch), multiplies 16-bit by 16-bit with float sums, and writes float rows. The kernels between the products are the fused float kernels of 8.32.
+- **What it buys.** Half the bytes of weights per token: 1.4× for GPT-2 small, where a step is bound by memory bandwidth. The logits change by the rounding, so fp32 stays the default.
 
 ---
 

@@ -155,6 +155,7 @@ void MiniGPT::reset(KVCache& c) const {
     // so the step graph is recorded again.
     graph_.reset();
     graph_failed_ = false;
+    w16_stale_ = true;
     c.tokens.clear();
     c.len = 0;
     c.next_pos = 0;
@@ -271,6 +272,7 @@ std::vector<Tensor> MiniGPT::forward_packed_device(const std::vector<KVCache*>& 
     for (int id : ids)
         if (id < 0 || id >= cfg_.vocab_size) throw std::out_of_range("MiniGPT: token id " + std::to_string(id));
     const bool fused = decode_fusion_ && matmul_precision() == Precision::fp32;
+    if (fused && decode_prec_ != Precision::fp32 && w16_stale_) refresh_decode_weights();
     const bool decode = N == static_cast<int>(S);  // one new row per sequence: all rows are last rows
     const Tensor* graph_logits = nullptr;
     if (fused && decode && decode_graph_ && !graph_failed_)
@@ -303,7 +305,7 @@ std::vector<Tensor> MiniGPT::forward_packed_device(const std::vector<KVCache*>& 
                 std::copy(xs + (end - 1) * C, xs + end * C, last.data() + s * C);
             }
         }
-        logits = head_forward(fused ? last : ln_f_.forward(last));  // [S, V]
+        logits = fused ? fused_head(last) : head_forward(ln_f_.forward(last));  // [S, V]
     }
     const real* lg = static_cast<const Tensor&>(graph_logits ? *graph_logits : logits).data();
     std::vector<Tensor> out;
@@ -349,7 +351,11 @@ Tensor MiniGPT::fused_rows_device(const dev::KvStep& step, int N) {
     for (size_t l = 0; l < blocks_.size(); ++l) {
         const LayerNorm& next = l + 1 < blocks_.size() ? blocks_[l + 1]->ln1 : ln_f_;
         Tensor out_n;
-        x = blocks_[l]->forward_cached_device_fused(x, xn, step, static_cast<int>(l), next, out_n);
+        HalfTensor* w16[4] = {nullptr, nullptr, nullptr, nullptr};
+        if (decode_prec_ != Precision::fp32)
+            for (int k = 0; k < 4; ++k) w16[k] = w16_[4 * l + static_cast<size_t>(k)].get();
+        x = blocks_[l]->forward_cached_device_fused(x, xn, step, static_cast<int>(l), next, out_n,
+                                                    decode_prec_ != Precision::fp32 ? w16 : nullptr);
         xn = std::move(out_n);
     }
     return xn;
@@ -358,6 +364,40 @@ Tensor MiniGPT::fused_rows_device(const dev::KvStep& step, int N) {
     (void)N;
     throw std::logic_error("MiniGPT: GPU KV cache without CUDA support");
 #endif
+}
+
+void MiniGPT::set_decode_precision(Precision p) {
+    decode_prec_ = p;
+    graph_.reset();  // its products read the other weights
+    w16_.clear();
+    w16_stale_ = true;
+}
+
+void MiniGPT::refresh_decode_weights() {
+#ifdef NN_USE_CUDA
+    // Rounded on the GPU from the float weights (uploaded once and kept, as
+    // the embedding gather and the prefill need them anyway). The buffers keep
+    // their addresses from one generation to the next.
+    std::vector<const Tensor*> src;
+    for (auto& b : blocks_)
+        for (const Linear* l : {&b->attn.qkv, &b->attn.proj, &b->fc, &b->fc_proj}) src.push_back(&l->weight.value);
+    src.push_back(lm_head_ ? &lm_head_->weight.value : &wte_.weight.value);
+    if (w16_.size() != src.size()) {
+        w16_.clear();
+        for (size_t i = 0; i < src.size(); ++i) w16_.push_back(std::make_unique<HalfTensor>());
+    }
+    for (size_t i = 0; i < src.size(); ++i) w16_[i]->assign(*src[i], decode_prec_, true);
+    w16_stale_ = false;
+#endif
+}
+
+Tensor MiniGPT::fused_head(const Tensor& rows) {
+#ifdef NN_USE_CUDA
+    if (decode_prec_ != Precision::fp32)
+        return dev::linear_forward_hw(rows, *w16_.back(), lm_head_ && lm_head_->has_bias() ? &lm_head_->bias.value : nullptr,
+                                      cfg_.vocab_size);
+#endif
+    return head_forward(rows);
 }
 
 const Tensor* MiniGPT::decode_graph_step(const std::vector<real*>& bases, const std::vector<int>& seq,
@@ -383,7 +423,7 @@ const Tensor* MiniGPT::decode_graph_step(const std::vector<real*>& bases, const 
             g.handle = ops::cuda_detail::graph_begin();
             Tensor rows = fused_rows_device(*g.step, S);
             rows.reshape({S, cfg_.n_embd});
-            g.logits = head_forward(rows);
+            g.logits = fused_head(rows);
             if (!ops::cuda_detail::graph_end(g.handle)) throw std::runtime_error("graph capture failed");
         } catch (const std::exception&) {
             graph_.reset();  // ends a capture that is still open

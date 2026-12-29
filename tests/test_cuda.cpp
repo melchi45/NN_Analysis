@@ -293,6 +293,72 @@ void compare_half(Precision p, Rng& rng) {
                 (e[0] < 1e-5 && e[1] < 1e-5 && e[2] < 1e-5 && e[3] < 1e-5) ? "ok" : "FAIL");
     for (double v : e) CHECK(v < 1e-5);
 }
+
+// Generation with 16-bit weights (6.34). With a separate head every product
+// of the model is a Linear layer, so the CPU's mixed-precision path rounds the
+// same operands: the GPU steps must match it up to the order of the sums.
+// Against float weights the logits move by the rounding only.
+void compare_kv_half(Precision p) {
+    GPTConfig cfg;
+    cfg.vocab_size = 50;
+    cfg.block_size = 12;
+    cfg.n_layer = 2;
+    cfg.n_head = 2;
+    cfg.n_embd = 32;
+    cfg.rope = 1;
+    const std::vector<std::vector<int>> prompts = {{3, 1, 4}, {1, 5, 9, 2, 6, 5, 3}, {8}};
+    Rng rng(21);
+    std::vector<std::vector<int>> feed(20);
+    for (auto& f : feed)
+        for (size_t s = 0; s < prompts.size(); ++s) f.push_back(rng.randint(cfg.vocab_size));
+    struct Out {
+        std::vector<real> logits;
+        long long graph_launches = 0;
+    };
+    // cpu: the host KV cache with every Linear in format p (set_matmul_precision).
+    enum class Mode { cpu_half, gpu_fp32, gpu_fused, gpu_graph };
+    auto run = [&](Mode m, bool tied) {
+        const bool gpu = m != Mode::cpu_half;
+        ops::set_cuda_enabled(gpu);
+        set_matmul_precision(gpu ? Precision::fp32 : p);
+        cfg.tie_weights = tied ? 1 : 0;
+        Rng init(11);
+        MiniGPT model(cfg, init);
+        model.set_training(false);
+        model.set_kv_device(gpu ? KvDevice::Gpu : KvDevice::Cpu);
+        model.set_decode_graph(m != Mode::gpu_fused);
+        if (m == Mode::gpu_fused || m == Mode::gpu_graph) model.set_decode_precision(p);
+        Out o;
+        auto keep = [&](const Tensor& t) { o.logits.insert(o.logits.end(), t.data(), t.data() + t.size()); };
+        for (const Tensor& t : model.begin_generation_batch(prompts)) keep(t);
+        for (const auto& f : feed)
+            for (const Tensor& t : model.continue_generation_batch(f)) keep(t);
+        keep(model.begin_generation(prompts[1]));
+        for (const auto& f : feed) keep(model.continue_generation(f[0]));
+        o.graph_launches = model.decode_graph_launches();
+        set_matmul_precision(Precision::fp32);
+        return o;
+    };
+    for (bool tied : {false, true}) {
+        const Out graph = run(Mode::gpu_graph, tied), fused = run(Mode::gpu_fused, tied);
+        const Out fp32 = run(Mode::gpu_fp32, tied);
+        CHECK(graph.graph_launches > 0);
+        CHECK(fused.logits == graph.logits);  // the graph replays the same kernels
+        CHECK(run(Mode::gpu_graph, tied).logits == graph.logits);
+        const double moved = rel_l2(graph.logits, fp32.logits);
+        CHECK(moved > 0 && moved < (p == Precision::bf16 ? 3e-2 : 4e-3));
+        std::string line = std::string("kv steps ") + precision_name(p) + (tied ? ", tied" : ", own head");
+        if (!tied) {
+            const double e = rel_l2(graph.logits, run(Mode::cpu_half, tied).logits);
+            CHECK(e < 1e-4);
+            std::printf("  %-34s vs fp32 %.1e, vs CPU %s path %.1e, fused = graph %s\n", line.c_str(), moved,
+                        precision_name(p), e, e < 1e-4 && moved < 3e-2 ? "ok" : "FAIL");
+        } else {
+            std::printf("  %-34s vs fp32 %.1e, fused = graph %s\n", line.c_str(), moved,
+                        fused.logits == graph.logits ? "ok" : "FAIL");
+        }
+    }
+}
 #endif
 
 // Tensor keeps its host and device copies coherent.
@@ -683,6 +749,9 @@ int main() {
     std::printf("mixed precision: 16-bit products on the GPU vs the CPU\n");
     compare_half(Precision::bf16, rng);
     compare_half(Precision::fp16, rng);
+    std::printf("generation with 16-bit weights on the GPU\n");
+    compare_kv_half(Precision::bf16);
+    compare_kv_half(Precision::fp16);
 #endif
 
     std::printf("training: AdamW + clip_grad_norm on resident parameters\n");
