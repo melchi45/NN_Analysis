@@ -487,6 +487,17 @@ void copy_to_host(void* dst, const void* src, size_t bytes) {
     if (e != cudaSuccess) throw_cuda("cudaMemcpy (to host)", e);
 }
 
+void* host_alloc_pinned(size_t bytes) {
+    void* p = nullptr;
+    const cudaError_t e = cudaHostAlloc(&p, bytes ? bytes : 1, cudaHostAllocDefault);
+    if (e != cudaSuccess) throw_cuda("cudaHostAlloc", e);
+    return p;
+}
+
+void host_free_pinned(void* p) noexcept {
+    if (p) cudaFreeHost(p);
+}
+
 void copy_on_device(void* dst, const void* src, size_t bytes) {
     if (!bytes) return;
     const cudaError_t e = cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToDevice);

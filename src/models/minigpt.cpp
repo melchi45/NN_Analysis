@@ -244,9 +244,21 @@ std::vector<Tensor> MiniGPT::forward_packed(const std::vector<KVCache*>& caches,
 std::vector<Tensor> MiniGPT::forward_packed_device(const std::vector<KVCache*>& caches,
                                                    const std::vector<std::vector<int>>& new_ids) {
 #ifdef NN_USE_CUDA
+    Tensor storage;
+    return split_logits(logits_device(caches, new_ids, storage));
+#else
+    (void)caches;
+    (void)new_ids;
+    throw std::logic_error("MiniGPT: GPU KV cache without CUDA support");
+#endif
+}
+
+const Tensor& MiniGPT::logits_device(const std::vector<KVCache*>& caches,
+                                     const std::vector<std::vector<int>>& new_ids, Tensor& storage) {
+#ifdef NN_USE_CUDA
     // The same steps as forward_packed(), with the caches in GPU memory: x is
     // moved to the GPU after the embedding, so every layer runs there (each
-    // follows its input), and only the logits come back to the host.
+    // follows its input), and the logits stay there.
     const size_t S = caches.size();
     const int C = cfg_.n_embd;
     std::vector<int> ids, pos, counts, seq, slot;
@@ -277,7 +289,6 @@ std::vector<Tensor> MiniGPT::forward_packed_device(const std::vector<KVCache*>& 
     const Tensor* graph_logits = nullptr;
     if (fused && decode && decode_graph_ && !graph_failed_)
         graph_logits = decode_graph_step(bases, seq, slot, rope_pos, ids, pos);
-    Tensor logits;
     if (!graph_logits) {
         const dev::KvStep step(bases, seq, slot, rope_pos, ids, pos, cfg_.block_size, C);
         Tensor rows;
@@ -305,25 +316,82 @@ std::vector<Tensor> MiniGPT::forward_packed_device(const std::vector<KVCache*>& 
                 std::copy(xs + (end - 1) * C, xs + end * C, last.data() + s * C);
             }
         }
-        logits = fused ? fused_head(last) : head_forward(ln_f_.forward(last));  // [S, V]
+        storage = fused ? fused_head(last) : head_forward(ln_f_.forward(last));  // [S, V]
     }
-    const real* lg = static_cast<const Tensor&>(graph_logits ? *graph_logits : logits).data();
-    std::vector<Tensor> out;
     for (size_t s = 0; s < S; ++s) {
         KVCache& c = *caches[s];
         c.len += counts[s];
         c.next_pos += counts[s];
         c.tokens.insert(c.tokens.end(), new_ids[s].begin(), new_ids[s].end());
-        Tensor row({cfg_.vocab_size});
-        std::copy(lg + s * static_cast<size_t>(cfg_.vocab_size), lg + (s + 1) * static_cast<size_t>(cfg_.vocab_size),
-                  row.data());
-        out.push_back(row);
     }
-    return out;
+    return graph_logits ? *graph_logits : storage;
 #else
     (void)caches;
     (void)new_ids;
+    (void)storage;
     throw std::logic_error("MiniGPT: GPU KV cache without CUDA support");
+#endif
+}
+
+std::vector<Tensor> MiniGPT::split_logits(const Tensor& logits) {
+    const int V = cfg_.vocab_size;
+    const int S = static_cast<int>(logits.size() / static_cast<size_t>(V));
+    const real* lg = nullptr;
+#ifdef NN_USE_CUDA
+    if (dev::device_only(logits)) {
+        // One copy from the GPU into page-locked memory instead of the
+        // driver's copy through its own staging buffer (chapter 6.36).
+        const size_t bytes = logits.size() * sizeof(real);
+        if (pinned_bytes_ < bytes) {
+            pinned_.reset();
+            pinned_bytes_ = 0;
+            pinned_ = std::shared_ptr<void>(ops::cuda_detail::host_alloc_pinned(bytes),
+                                            ops::cuda_detail::host_free_pinned);
+            pinned_bytes_ = bytes;
+        }
+        ops::cuda_detail::copy_to_host(pinned_.get(), logits.device_read(), bytes);
+        lg = static_cast<const real*>(pinned_.get());
+    }
+#endif
+    if (!lg) lg = logits.data();
+    std::vector<Tensor> out(static_cast<size_t>(S));
+    const long long work = static_cast<long long>(S) * V;
+#pragma omp parallel for schedule(static) if (S > 1 && work >= (1LL << 16))
+    for (int s = 0; s < S; ++s) {
+        Tensor row({V});
+        std::copy(lg + static_cast<size_t>(s) * V, lg + static_cast<size_t>(s + 1) * V, row.data());
+        out[static_cast<size_t>(s)] = std::move(row);
+    }
+    return out;
+}
+
+bool MiniGPT::greedy_step(const std::vector<KVCache*>& caches, const std::vector<int>& tokens,
+                          std::vector<int>& best, std::vector<Tensor>& logits) {
+#ifdef NN_USE_CUDA
+    if (caches.empty()) return false;
+    if (static_cast<long long>(caches.size()) * cfg_.vocab_size < greedy_min_logits_) return false;
+    for (const KVCache* c : caches) {
+        if (!c->gpu) return false;                                       // host cache
+        if (c->len >= cfg_.block_size && !cfg_.rope) return false;  // make_room() rebuilds the cache
+    }
+    for (size_t s = 0; s < caches.size(); ++s) {
+        Tensor unused;
+        make_room(*caches[s], tokens[s], unused);  // rope: drops the oldest row when full
+    }
+    std::vector<std::vector<int>> ids;
+    for (int t : tokens) ids.push_back({t});
+    Tensor storage;
+    const Tensor& lg = logits_device(caches, ids, storage);
+    best = dev::argmax_rows(lg);
+    logits.clear();
+    if (std::find(best.begin(), best.end(), -1) != best.end()) logits = split_logits(lg);
+    return true;
+#else
+    (void)caches;
+    (void)tokens;
+    (void)best;
+    (void)logits;
+    return false;
 #endif
 }
 
@@ -532,6 +600,23 @@ std::vector<Tensor> MiniGPT::continue_generation_batch(const std::vector<int>& t
     std::vector<Tensor> step = forward_packed(caches, ids);
     for (size_t b = 0; b < active.size(); ++b) out[active[b]] = step[b];
     return out;
+}
+
+bool MiniGPT::continue_generation_greedy(int token, int& best, Tensor& logits) {
+    std::vector<int> b;
+    std::vector<Tensor> lg;
+    if (!greedy_step({&cache_}, {token}, b, lg)) return false;
+    best = b.at(0);
+    if (!lg.empty()) logits = std::move(lg[0]);
+    return true;
+}
+
+bool MiniGPT::continue_generation_batch_greedy(const std::vector<int>& tokens, std::vector<int>& best,
+                                               std::vector<Tensor>& logits) {
+    if (tokens.size() != batch_caches_.size()) throw std::invalid_argument("continue_generation_batch_greedy: size");
+    std::vector<KVCache*> caches;
+    for (KVCache& c : batch_caches_) caches.push_back(&c);
+    return greedy_step(caches, tokens, best, logits);
 }
 
 // ---------------------------------------------------------------------------

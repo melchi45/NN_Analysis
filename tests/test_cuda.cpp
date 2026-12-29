@@ -21,6 +21,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -31,11 +33,14 @@
 #include "nn/layers/layernorm.h"
 #include "nn/layers/linear.h"
 #include "nn/loss.h"
+#include "nn/models/language_model.h"
 #include "nn/models/minigpt.h"
 #include "nn/ops.h"
 #include "nn/optim.h"
 #include "nn/precision.h"
 #include "test_util.h"
+
+#include "device_ops.h"  // dev::argmax_rows (internal, src/)
 
 using namespace nn;
 
@@ -223,6 +228,148 @@ void compare_kv_generation(bool rope, Rng& rng) {
                 plain.logits == gpu.logits && fused.logits == gpu.logits ? "ok" : "FAIL");
     expect_close(rope ? "kv cache on the GPU, rope" : "kv cache on the GPU, learned pos", gpu.logits, cpu.logits,
                  cfg.n_embd);
+}
+
+// Greedy decoding on the GPU (chapter 6.36). dev::argmax_rows must give what
+// sample_token_u's greedy path gives: the first index of the largest value,
+// or -1 (the general path) when that maximum is tied or a value is not finite.
+int greedy_reference(const real* z, int V) {
+    int best = 0;
+    bool tie = false, finite = std::isfinite(z[0]);
+    for (int v = 1; v < V; ++v) {
+        finite = finite && std::isfinite(z[v]);
+        if (z[v] > z[best]) {
+            best = v;
+            tie = false;
+        } else if (z[v] == z[best]) {
+            tie = true;
+        }
+    }
+    return finite && !tie ? best : -1;
+}
+
+void check_argmax_rows(Rng& rng) {
+    const real inf = std::numeric_limits<real>::infinity(), nan = std::numeric_limits<real>::quiet_NaN();
+    int rows = 0, general = 0;
+    bool ok = true;
+    for (int V : {1, 3, 511, 512, 513, 5000, 50257}) {
+        std::vector<std::vector<real>> r;
+        for (int i = 0; i < 6; ++i) {
+            std::vector<real> z(static_cast<size_t>(V));
+            for (real& x : z) x = static_cast<real>(rng.normal() * 3.0);
+            r.push_back(z);
+        }
+        auto with = [&](std::initializer_list<std::pair<int, real>> set) {
+            std::vector<real> z = r[0];
+            for (const auto& kv : set)
+                if (kv.first < V) z[static_cast<size_t>(kv.first)] = kv.second;
+            r.push_back(z);
+        };
+        const int last = V - 1;
+        with({{last, real(100)}});                       // the maximum at the end
+        with({{0, real(100)}});                          // ... at the start
+        with({{0, real(100)}, {last, real(100)}});       // tied, far apart
+        with({{7, real(50)}, {7 + 512, real(50)}});      // tied within one thread's part
+        with({{10, real(50)}, {11, real(50)}});          // tied in neighbouring threads
+        with({{3, nan}});                                // not finite
+        with({{2, inf}});
+        with({{V / 2, -inf}});                           // not finite, the maximum elsewhere
+        r.push_back(std::vector<real>(static_cast<size_t>(V), real(1)));  // all equal
+        const int S = static_cast<int>(r.size());
+        Tensor t({S, V});
+        for (int s = 0; s < S; ++s) std::copy(r[s].begin(), r[s].end(), t.data() + static_cast<size_t>(s) * V);
+        const std::vector<int> got = dev::argmax_rows(t);
+        CHECK(static_cast<int>(got.size()) == S);
+        for (int s = 0; s < S; ++s) {
+            const int want = greedy_reference(r[s].data(), V);
+            CHECK(got[s] == want);
+            ok = ok && got[s] == want;
+            general += want < 0;
+            ++rows;
+        }
+    }
+    std::printf("  %-34s %8d rows, %d to the general path %s\n", "argmax on the GPU vs greedy path", rows, general,
+                ok ? "ok" : "FAIL");
+}
+
+// The model behind generate()/generate_batch(), with the greedy steps on or off.
+struct GreedySwitch : LanguageModel {
+    MiniGPT& m;
+    bool allow;
+    long long used = 0;
+    GreedySwitch(MiniGPT& model, bool on) : m(model), allow(on) {}
+    std::string type() const override { return m.type(); }
+    std::map<std::string, int> config() const override { return m.config(); }
+    int vocab_size() const override { return m.vocab_size(); }
+    int context_size() const override { return m.context_size(); }
+    Tensor next_token_logits(const std::vector<int>& c) override { return m.next_token_logits(c); }
+    Tensor begin_generation(const std::vector<int>& p) override { return m.begin_generation(p); }
+    Tensor continue_generation(int t) override { return m.continue_generation(t); }
+    std::vector<Tensor> begin_generation_batch(const std::vector<std::vector<int>>& p) override {
+        return m.begin_generation_batch(p);
+    }
+    std::vector<Tensor> continue_generation_batch(const std::vector<int>& t) override {
+        return m.continue_generation_batch(t);
+    }
+    bool continue_generation_greedy(int t, int& best, Tensor& logits) override {
+        const bool r = allow && m.continue_generation_greedy(t, best, logits);
+        used += r;
+        return r;
+    }
+    bool continue_generation_batch_greedy(const std::vector<int>& t, std::vector<int>& best,
+                                          std::vector<Tensor>& logits) override {
+        const bool r = allow && m.continue_generation_batch_greedy(t, best, logits);
+        used += r;
+        return r;
+    }
+};
+
+void compare_greedy_generation(bool rope, bool ties = false) {
+    GPTConfig cfg;
+    cfg.vocab_size = 700;  // more logits than threads per row
+    cfg.block_size = 16;
+    cfg.n_layer = 2;
+    cfg.n_head = 2;
+    cfg.n_embd = 32;
+    cfg.tie_weights = 1;
+    cfg.rope = rope ? 1 : 0;
+    const std::vector<std::vector<int>> prompts = {{3, 1, 4}, {1, 5, 9, 2, 6, 5, 3}, {8}, {2, 7}};
+    SamplingOptions opt;
+    opt.top_k = 1;
+    opt.stop_tokens = {5};  // a stopped sequence stays in the batch
+    auto run = [&](bool allow, bool graph, long long& used) {
+        ops::set_cuda_enabled(true);
+        Rng init(11);
+        MiniGPT model(cfg, init);
+        model.set_training(false);
+        model.set_kv_device(KvDevice::Gpu);
+        model.set_decode_graph(graph);
+        model.set_greedy_min_logits(0);  // a small model: use the GPU's argmax anyway
+        if (ties) {  // every logit equal: each step takes the general path, with the logits
+            std::vector<Parameter*> ps;
+            model.collect_parameters(ps);
+            for (Parameter* p : ps) p->value.fill(real(0));
+        }
+        GreedySwitch sw(model, allow);
+        Rng r(5);
+        // 24 new tokens: past block_size (rope: the window slides; learned
+        // positions: the cache is rebuilt by the general path).
+        std::vector<std::vector<int>> out = generate_batch(sw, prompts, 24, opt, r);
+        out.push_back(generate(sw, prompts[1], 24, opt, r));
+        out.push_back({static_cast<int>(r.randint(1000000))});  // the same random numbers were drawn
+        used = sw.used;
+        return out;
+    };
+    long long u0 = 0, u1 = 0, u2 = 0;
+    const auto ref = run(false, true, u0);
+    const auto got = run(true, true, u1);
+    const auto fused = run(true, false, u2);
+    CHECK(u0 == 0 && u1 > 0 && u2 == u1);
+    CHECK(got == ref);
+    CHECK(fused == ref);
+    std::printf("  %-34s %8lld greedy steps, same tokens %s\n",
+                ties ? "greedy on the GPU, all tied" : rope ? "greedy on the GPU, rope" : "greedy on the GPU, learned pos", u1,
+                got == ref && fused == ref ? "ok" : "FAIL");
 }
 
 #ifndef NN_REAL_DOUBLE
@@ -744,6 +891,10 @@ int main() {
     std::printf("generation: KV cache on the GPU vs on the host\n");
     compare_kv_generation(false, rng);
     compare_kv_generation(true, rng);
+    check_argmax_rows(rng);
+    compare_greedy_generation(false);
+    compare_greedy_generation(true);
+    compare_greedy_generation(true, true);
 
 #ifndef NN_REAL_DOUBLE
     std::printf("mixed precision: 16-bit products on the GPU vs the CPU\n");

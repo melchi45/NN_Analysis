@@ -98,6 +98,12 @@ void kv_shift(real* dst, const real* src, int blocks, int cap, int rows, int C);
 int kv_max_rows();
 int kv_max_head_size();
 
+// Greedy decoding without the logits on the host (chapter 6.36): out[s] is
+// the index of the largest of the V values in row s of z [S, V], or -1 when
+// that maximum occurs more than once or a value of the row is not finite
+// (the cases sample_token_u leaves to its general path).
+void argmax_rows(int* out, const real* z, int S, int V);
+
 // The stream for all kernel launches (null: the default stream). Set only by
 // ops::cuda_detail::graph_begin / graph_end.
 void set_stream(void* stream);
