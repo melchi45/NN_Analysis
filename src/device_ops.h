@@ -123,5 +123,10 @@ Tensor layernorm_inference(const Tensor& x, const Tensor& gamma, const Tensor& b
 // buffer [L, 2, cap, C] that holds `rows` rows (rows 1.. move down by one).
 void kv_drop_first(Tensor& cache, int rows);
 
+// Greedy decoding on the GPU: for each row of logits [S, V], the index of its
+// largest value, or -1 where that maximum is not unique or a value is not
+// finite (cudak::argmax_rows). Only the S indices come back to the host.
+std::vector<int> argmax_rows(const Tensor& logits);
+
 }  // namespace dev
 }  // namespace nn

@@ -85,6 +85,18 @@ public:
     Tensor continue_generation(int token) override;
     std::vector<Tensor> begin_generation_batch(const std::vector<std::vector<int>>& prompts) override;
     std::vector<Tensor> continue_generation_batch(const std::vector<int>& tokens) override;
+    // With the cache on the GPU: the largest logits are found there and only
+    // their indices come back (chapter 6.36). False when the cache is on the
+    // host, or full with learned positions (continue_generation(_batch)
+    // rebuilds it); with rope a full cache drops its oldest row, as there.
+    // Also false for steps with fewer than greedy_min_logits() logits in all
+    // (default 2^15): there one more kernel launch costs more than finding the
+    // largest of a few logits on the host (character models, chapter 6.36).
+    bool continue_generation_greedy(int token, int& best, Tensor& logits) override;
+    bool continue_generation_batch_greedy(const std::vector<int>& tokens, std::vector<int>& best,
+                                          std::vector<Tensor>& logits) override;
+    void set_greedy_min_logits(long long n) { greedy_min_logits_ = n; }  // for tests and measurements
+    long long greedy_min_logits() const { return greedy_min_logits_; }
     void reset_cache() { reset(cache_); }
     void set_kv_device(KvDevice d) override { kv_device_ = d; }
     bool kv_on_gpu() const override { return cache_.gpu || (!batch_caches_.empty() && batch_caches_[0].gpu); }
@@ -144,6 +156,18 @@ private:
     bool want_gpu_cache() const;  // decides KVCache::gpu at reset()
     std::vector<Tensor> forward_packed_device(const std::vector<KVCache*>& caches,
                                               const std::vector<std::vector<int>>& new_ids);
+    // The GPU part of forward_packed_device: runs the step, extends the caches
+    // and returns the logits [.., S, V], still on the GPU (in `storage`, or the
+    // graph's own output).
+    const Tensor& logits_device(const std::vector<KVCache*>& caches, const std::vector<std::vector<int>>& new_ids,
+                                Tensor& storage);
+    // Logits [.., S, V] on the GPU -> one host tensor [V] per row, copied
+    // through a page-locked buffer (pinned_).
+    std::vector<Tensor> split_logits(const Tensor& logits);
+    // The greedy steps of both continue_generation*_greedy (the caches must
+    // have room for one more row).
+    bool greedy_step(const std::vector<KVCache*>& caches, const std::vector<int>& tokens, std::vector<int>& best,
+                     std::vector<Tensor>& logits);
     // Fused GPU forward of one step: the rows after the final LayerNorm [1, N, C].
     Tensor fused_rows_device(const dev::KvStep& step, int N);
     // The head of a fused step: head_forward, or the 16-bit head weights.
@@ -175,6 +199,9 @@ private:
     // then the head. Rounded again after every reset() (w16_stale_).
     std::vector<std::unique_ptr<HalfTensor>> w16_;
     mutable bool w16_stale_ = true;
+    std::shared_ptr<void> pinned_;       // page-locked host buffer for the logits (split_logits)
+    size_t pinned_bytes_ = 0;
+    long long greedy_min_logits_ = 1LL << 15;
     KVCache cache_;                      // single-sequence generation
     std::vector<KVCache> batch_caches_;  // batched generation
 };

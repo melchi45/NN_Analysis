@@ -40,6 +40,10 @@ size_t device_bytes_peak();  // largest device_bytes_in_use() so far
 void copy_to_device(void* dst, const void* src, size_t bytes);
 void copy_to_host(void* dst, const void* src, size_t bytes);
 void copy_on_device(void* dst, const void* src, size_t bytes);
+// Page-locked host memory (cudaHostAlloc): copies from the GPU into it run at
+// the bus's speed, without the driver's own staging copy.
+void* host_alloc_pinned(size_t bytes);
+void host_free_pinned(void* p) noexcept;
 
 // C = op(A) op(B) (+ C when accumulate) on device pointers, column-major as in
 // cuBLAS; ta / tb transpose A / B.

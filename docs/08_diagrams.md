@@ -37,6 +37,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.31 | One generation step with the KV cache on the GPU | flowchart | What goes up, what stays on the GPU, and which two kernels replace the host cache in every layer? |
 | 8.32 | A decoding step: fused launches and its CUDA graph | flowchart | When is a step recorded, what does a replay upload, and when does it fall back to plain launches? |
 | 8.33 | Generation with 16-bit weights | flowchart | Which operands are 16-bit, when are the copies made, and what stays float? |
+| 8.34 | How a step's logits leave the GPU | flowchart | When does only the token id come back, when all logits, and which path keeps the same tokens? |
 
 ---
 
@@ -1537,6 +1538,33 @@ flowchart LR
 - **When the copies are made.** After each new prompt they are marked stale and rounded again before the first fused step, outside any graph recording, so the graph always reads current copies at fixed addresses.
 - **What a product does.** It rounds its input rows to the weights' format (one extra launch), multiplies 16-bit by 16-bit with float sums, and writes float rows. The kernels between the products are the fused float kernels of 8.32.
 - **What it buys.** Half the bytes of weights per token: 1.4× for GPT-2 small, where a step is bound by memory bandwidth. The logits change by the rounding, so fp32 stays the default.
+
+---
+
+## 8.34 Flow: how a step's logits leave the GPU
+
+```mermaid
+flowchart TB
+    A["generate / generate_batch: next step"] --> B{"KV cache on the GPU, top-k 1,<br/>no repetition controls,<br/>at least 2^15 logits in the step?"}
+    B -- "no" --> N["continue_generation(_batch)"]
+    B -- "yes" --> G["continue_generation(_batch)_greedy"]
+    N --> L["step on the GPU: logits S × V"]
+    G --> L2["step on the GPU: logits S × V"]
+    L --> P["copy into the page-locked buffer,<br/>one tensor per sequence (parallel)"]
+    L2 --> K["argmax_rows: one block per sequence<br/>first index of the largest logit,<br/>-1 if tied or not finite"]
+    K --> I["copy S token ids (4 bytes each)"]
+    I --> T{"any -1?"}
+    T -- "no" --> D["token = id; the random number is drawn anyway"]
+    T -- "yes" --> P
+    P --> S["sample_token_u per sequence, in parallel<br/>(repetition controls, top-k, top-p)"]
+    D --> O["append tokens, check stop tokens"]
+    S --> O
+```
+
+**How to read it.** The right branch is taken only for greedy decoding (section 3.7, chapter 6.36); every other way of sampling takes the left one, as before, but copies the logits through pinned memory.
+
+- **Why the tokens stay the same.** The kernel applies the rule of `sample_token_u`'s one-pass greedy path: the first index of the largest logit, if it is the only one and every logit is finite. In the other cases it returns -1, the logits come back, and that sequence is sampled as before. The random number is drawn in both branches, so the random stream does not change.
+- **What it saves.** For GPT-2 (50,257 logits) a batch of 8 copies 32 bytes instead of 1.6 MB and skips the host's pass over the logits: 1.23× in bf16. Steps with few logits (character models) keep the left branch, where one more kernel launch would cost more than it saves.
 
 ---
 

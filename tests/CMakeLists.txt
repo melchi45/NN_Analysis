@@ -15,9 +15,10 @@ nn_add_test(test_gradcheck nn_f64)   # double precision for finite differences
 # CUDA backend: cuBLAS vs CPU loops, in float and double (exit code 77 = no GPU).
 if(NN_USE_CUDA)
   nn_add_test(test_cuda nn)
+  target_include_directories(test_cuda PRIVATE ${PROJECT_SOURCE_DIR}/src)  # device_ops.h
   add_executable(test_cuda_f64 test_cuda.cpp)
   target_link_libraries(test_cuda_f64 PRIVATE nn_f64)
-  target_include_directories(test_cuda_f64 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  target_include_directories(test_cuda_f64 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src)
   if(MSVC)
     target_compile_options(test_cuda_f64 PRIVATE /W4 /utf-8)
   endif()

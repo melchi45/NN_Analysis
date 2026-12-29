@@ -837,6 +837,66 @@ void kv_attend(real* out, const real* qkv, real* const* bases, size_t koff, size
     check_launch("kv_attend");
 }
 
+namespace {
+constexpr int kArgThreads = 512;
+
+// One block per row. Each thread scans a strided part of the row in order
+// (keeping the first index of its maximum and whether it saw that maximum
+// again); a tree reduction then merges the threads: equal maxima keep the
+// smaller index and count as a tie. A part without values (V < threads) has
+// the index kNone and loses every merge.
+constexpr int kNone = 0x7fffffff;
+
+__global__ void k_argmax_rows(int* out, const real* z, int V) {
+    __shared__ real sm[kArgThreads];
+    __shared__ int si[kArgThreads];
+    __shared__ unsigned char sf[kArgThreads];  // bit 0: tie, bit 1: a value not finite
+    const real* row = z + static_cast<size_t>(blockIdx.x) * V;
+    real m = 0;
+    int idx = kNone;
+    unsigned char f = 0;
+    for (int v = threadIdx.x; v < V; v += blockDim.x) {
+        const real x = row[v];
+        if (!isfinite(x)) f |= 2;
+        if (idx == kNone || x > m) {
+            m = x;
+            idx = v;
+            f &= 2;
+        } else if (x == m) {
+            f |= 1;
+        }
+    }
+    sm[threadIdx.x] = m;
+    si[threadIdx.x] = idx;
+    sf[threadIdx.x] = f;
+    __syncthreads();
+    for (int h = blockDim.x / 2; h > 0; h /= 2) {
+        const int t = threadIdx.x, o = t + h;
+        if (t < h && si[o] != kNone) {
+            const unsigned char nf = (sf[t] | sf[o]) & 2;
+            if (si[t] == kNone || sm[o] > sm[t]) {
+                sm[t] = sm[o];
+                si[t] = si[o];
+                sf[t] = static_cast<unsigned char>(nf | (sf[o] & 1));
+            } else if (sm[o] == sm[t]) {
+                if (si[o] < si[t]) si[t] = si[o];
+                sf[t] = static_cast<unsigned char>(nf | 1);
+            } else {
+                sf[t] = static_cast<unsigned char>(nf | (sf[t] & 1));
+            }
+        }
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) out[blockIdx.x] = (sf[0] || si[0] == kNone) ? -1 : si[0];
+}
+}  // namespace
+
+void argmax_rows(int* out, const real* z, int S, int V) {
+    if (S <= 0) return;
+    k_argmax_rows<<<S, kArgThreads, 0, g_stream>>>(out, z, V);
+    check_launch("argmax_rows");
+}
+
 void kv_shift(real* dst, const real* src, int blocks, int cap, int rows, int C) {
     const size_t total = static_cast<size_t>(rows > 1 ? rows - 1 : 0) * C * blocks;
     if (!total) return;

@@ -206,6 +206,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | + | fused kernels, a CUDA graph per step, top-k without slow exponentials (6.33) | GPT-2 small: 224 tokens/s for one sequence, 925 for 8 (6.32: 163 and 402); same logits bit for bit |
 | + | 16-bit weights for generation, `--gen-precision` (6.34) | GPT-2 small: 325 instead of 225 tokens/s for one sequence (bf16; fp16 321); held-out loss unchanged to four digits |
 | + | batch sampling in parallel, greedy in one pass (6.35) | GPT-2 small, 8 prompts: 1,935 instead of 1,087 tokens/s (bf16); same tokens |
+| + | greedy token picked on the GPU, logits through pinned memory (6.36) | GPT-2 small, 8 prompts: 2,420 instead of 1,975 tokens/s (bf16); same tokens |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1593,10 +1594,50 @@ With greedy decoding, sampling now takes 0.26 ms per GPT-2 step instead of 3.7 m
 
 1. **The gain follows the vocabulary.** Sampling costs grow with the number of logits. The character models (65 tokens) did not change. In a batch, TinyStories (8,192 tokens) gained 1.4–1.5×, the GPT-2 shape model (13,731 tokens) 1.2–1.3× and GPT-2 small (50,257 tokens) 1.6–1.8×. A single sequence gains 4–11 %: it has no other sequences to sample in parallel, only the one-pass greedy.
 2. **16-bit weights now pay off in a batch too.** After the change, bf16 is 1.25× fp32 for GPT-2's batch (6.34: 1.11×), because the host no longer hides the shorter GPU time. A step now takes about 3.2 ms: the model call 2.9 ms (2.4 ms of it on the GPU) and the sampling 0.26 ms.
-3. **What is left on the host.** About 0.5 ms of the model call is not GPU work: copying 1.6 MB of logits into pageable host memory and splitting them into one tensor per sequence. Pinned memory, or picking the greedy token on the GPU, would remove most of it. Neither is done here.
+3. **What is left on the host.** About 0.5 ms of the model call is not GPU work: copying 1.6 MB of logits into pageable host memory and splitting them into one tensor per sequence. Chapter 6.36 copies them through pinned memory and, for greedy decoding, picks the token on the GPU.
 4. **The CPU path gains a little.** With `NN_CUDA=0 --kv-device cpu`, GPT-2's batch of 8 runs at about 320 instead of 290 tokens/s, because the weight products dominate there.
 
 Reproduce: as in 6.34 (`lm_generate ... --prompts "A|B|...|H" --tokens 200 --top-k 1 --kv-device gpu --gen-precision fp32|bf16`), with a build of each version.
+
+## 6.36 Greedy tokens picked on the GPU, logits through pinned memory
+
+Chapter 6.35 left about 0.5 ms of a GPT-2 batch step on the host after the GPU had finished. Timers around that part of one step (batch of 8, bf16, greedy) measured 2.25 ms waiting for the GPU, then 0.18 ms to copy the 1.6 MB of logits into pageable memory and 0.22 ms to split them into one tensor per sequence. The split copied every row twice: once into a new tensor and again when that tensor was put into the result.
+
+Three changes (section 3.7, section 4.17):
+
+- **Pinned memory.** The logits are copied from the GPU into a page-locked buffer that the model keeps (`cudaHostAlloc`), not into pageable memory, which the driver copies through its own staging buffer. The rows are then copied out once each, on parallel threads, and moved into the result.
+- **The greedy token on the GPU.** With `top_k = 1` and no repetition controls, `generate` and `generate_batch` ask the model for the token instead of the logits (`continue_generation_greedy`, `continue_generation_batch_greedy`). A kernel (`argmax_rows`, one block per sequence) finds the first index of each row's largest logit, the same rule as `sample_token_u`'s one-pass path, and only 4 bytes per sequence come back. Where that maximum is tied, or a logit is not finite, the kernel returns -1: then all logits are copied back and that sequence takes the general path, as before. The random number is drawn either way.
+- **Only where it pays.** A step with fewer than $2^{15}$ logits in all (the character models: 8 × 65) keeps the host's one pass. There, one more kernel launch cost more than it saved (1–5 % slower in a first measurement). A full cache with learned positions is rebuilt by the usual path; with RoPE the window slides as before.
+
+**Setup.** As in 6.35: Windows 11, Xeon w3-2535 (20 threads), MSVC 19.44 Release; RTX 2000 Ada Generation, CUDA 12.9; `lm_generate --kv-device gpu`, graph steps, greedy (`--top-k 1`) unless stated otherwise. Batch: 8 prompts, then 200 tokens each; single: "Once upon a time", then 500 tokens. "Before" is a build of master (6.35); before and after ran alternately, best of five each. The batch rows come from a second run after the $2^{15}$ limit was added; the single-sequence and top-k rows from the first, which the limit does not change except for TinyStories' single sequence (8,192 logits), where neither version was faster.
+
+| Batch of 8, greedy | before, fp32 | after, fp32 | before, bf16 | after, bf16 | after / before (bf16) |
+|---|---|---|---|---|---|
+| C256 L4, char | 12,005 | 12,274 | 12,707 | 13,682 | 1.08× |
+| C384 L6, char | 7,305 | 6,937 | 8,113 | 8,033 | 0.99× |
+| C768 L8, char | 3,198 | 3,374 | 4,211 | 4,340 | 1.03× |
+| TinyStories C512 L8 | 4,378 | 4,766 | 5,133 | **5,707** | 1.11× |
+| GPT-2 small | 1,537 | 1,824 | 1,975 | **2,420** | 1.23× |
+
+| Other cases | before, fp32 | after, fp32 | before, bf16 | after, bf16 |
+|---|---|---|---|---|
+| GPT-2 shape C768 L12, batch | 2,002 | 2,195 | 2,735 | 2,923 |
+| GPT-2 small, single | 238 | 248 | 354 | **372** |
+| TinyStories, single | 775 | 778 | 940 | 939 |
+| GPT-2 small, batch, top-k 40 | 1,437 | 1,522 | 1,805 | 1,876 |
+| TinyStories, batch, top-k 40 | 4,183 | 4,227 | 4,890 | 4,943 |
+
+(tokens per second; the batch counts the tokens of all 8 sequences. The character models' differences are within the spread between runs.)
+
+**Same tokens.** The outputs of GPT-2 and TinyStories (fp32 and bf16; batch and single greedy, and top-k 40 with a fixed seed) are byte-identical to those of master. `test_cuda` checks two things. First, `argmax_rows` against the CPU's greedy rule on 105 rows of 1 to 50,257 logits, 37 of which must go to the general path: ties in one thread's part, in neighbouring threads and far apart, NaN, ±infinity and all values equal. Second, that `generate_batch` and `generate` with the GPU's greedy steps give the same tokens and draw the same random numbers as without them: learned positions, RoPE past the window, with and without the graph, and a model whose logits are all tied.
+
+### Observations
+
+1. **The gain is the host work it removes.** For GPT-2's batch it removes the 1.6 MB copy, the split and the 0.26 ms of sampling: about 0.65 ms of a 4 ms step, which matches 1.2×. A single sequence gains 4–5 %. For top-k sampling only the copy is faster: 1–5 %.
+2. **What is left.** A GPT-2 batch step now takes about 3.3 ms, of which the GPU works about 2.3 ms. Most of the rest comes before the launch (uploading the step's ids and positions, about 0.1 ms) and from the host and the GPU taking turns: the host chooses the next token only after the GPU has finished, and the GPU waits for that token. Overlapping the two would need the next step's input before the token is known, which greedy and sampled decoding do not give.
+3. **Top-k sampling could move to the GPU too.** Selecting the k largest logits on the GPU would also leave only k values per sequence to copy. With top-k 40 the host now spends about 0.7 ms per GPT-2 batch step on sampling (6.35); a GPU selection would bring top-k close to the greedy speed. It is not done here.
+
+Reproduce: as in 6.35, with a build of each version.
 
 ---
 

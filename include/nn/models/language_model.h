@@ -66,6 +66,22 @@ public:
         return out;
     }
 
+    // Greedy steps that leave the logits where they are (chapter 6.36). A
+    // model that can find the largest logit of each new row itself (MiniGPT
+    // with the KV cache on the GPU) appends the token(s) as above, returns
+    // true and sets best to that logit's index, one per sequence. A sequence
+    // whose largest logit is not unique, or that has a logit that is not
+    // finite, gets -1: those are the cases sample_token_u's greedy path leaves
+    // to its general path, which needs the logits, so `logits` then holds
+    // every sequence's logits, as continue_generation(_batch) returns them.
+    // Returning false (the default) changes nothing: the caller continues
+    // with continue_generation(_batch).
+    virtual bool continue_generation_greedy(int /*token*/, int& /*best*/, Tensor& /*logits*/) { return false; }
+    virtual bool continue_generation_batch_greedy(const std::vector<int>& /*tokens*/, std::vector<int>& /*best*/,
+                                                  std::vector<Tensor>& /*logits*/) {
+        return false;
+    }
+
 protected:
     std::vector<int> gen_context_;
     std::vector<std::vector<int>> gen_contexts_;

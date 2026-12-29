@@ -130,17 +130,28 @@ std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max
                           const SamplingOptions& opt, Rng& rng) {
     const bool controls = opt.repetition_penalty != real(1) || opt.no_repeat_ngram > 0;
     const size_t from = opt.penalize_prompt ? 0 : prompt.size();
+    // Greedy without repetition controls: the model may pick the token where
+    // the logits are (chapter 6.36). The random number is drawn all the same.
+    const bool greedy = opt.use_cache && opt.top_k == 1 && !controls;
     for (int step = 0; step < max_new_tokens; ++step) {
         Tensor logits;
+        int best = -1;
+        bool picked = false;
         if (!opt.use_cache) {
             logits = model.next_token_logits(prompt);  // recompute the full context
         } else if (step == 0) {
             logits = model.begin_generation(prompt);   // prefill (fills the KV cache)
-        } else {
+        } else if (!(greedy && (picked = model.continue_generation_greedy(prompt.back(), best, logits)))) {
             logits = model.continue_generation(prompt.back());  // one new token
         }
         if (controls) apply_repetition_controls(logits, prompt, from, opt);
-        const int tok = sample_token(logits, opt, rng);
+        int tok;
+        if (picked && best >= 0) {
+            rng.uniform01();
+            tok = best;
+        } else {
+            tok = sample_token(logits, opt, rng);
+        }
         prompt.push_back(tok);
         if (std::find(opt.stop_tokens.begin(), opt.stop_tokens.end(), tok) != opt.stop_tokens.end()) break;
     }
@@ -158,8 +169,11 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
     if (!opt.penalize_prompt)
         for (size_t i = 0; i < prompts.size(); ++i) from[i] = prompts[i].size();
     size_t running = prompts.size();
+    const bool greedy = opt.use_cache && opt.top_k == 1 && !controls;  // see generate()
+    std::vector<int> best;
     for (int step = 0; step < max_new_tokens && running > 0; ++step) {
         std::vector<Tensor> logits;
+        bool picked = false;
         if (!opt.use_cache) {
             for (auto& p : prompts) logits.push_back(model.next_token_logits(p));
         } else if (step == 0) {
@@ -167,7 +181,8 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
         } else {
             std::vector<int> last;
             for (size_t i = 0; i < prompts.size(); ++i) last.push_back(done[i] ? fed[i] : prompts[i].back());
-            logits = model.continue_generation_batch(last);
+            if (!(greedy && (picked = model.continue_generation_batch_greedy(last, best, logits))))
+                logits = model.continue_generation_batch(last);
         }
         // Random numbers in sequence order, as if sampled one after the other;
         // then each sequence is sampled on its own thread (GPT-2, 8 sequences:
@@ -185,6 +200,10 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
 #pragma omp parallel for schedule(dynamic, 1) if (A > 1 && work >= (1LL << 16))
         for (int a = 0; a < A; ++a) {
             const size_t i = static_cast<size_t>(active[static_cast<size_t>(a)]);
+            if (picked && best[i] >= 0) {
+                toks[i] = best[i];
+                continue;
+            }
             if (controls) apply_repetition_controls(logits[i], prompts[i], from[i], opt);
             toks[i] = sample_token_u(logits[i], opt, u[i]);
         }

@@ -238,6 +238,23 @@ Tensor embedding_forward_ids(const Tensor& W, const int* ids, int n, std::vector
     return y;
 }
 
+std::vector<int> argmax_rows(const Tensor& logits) {
+    const int S = logits.rows(), V = logits.cols();
+    std::vector<int> best(static_cast<size_t>(S));
+    if (!S) return best;
+    const size_t bytes = best.size() * sizeof(int);
+    void* d = ops::cuda_detail::device_alloc(bytes);
+    try {
+        cudak::argmax_rows(static_cast<int*>(d), logits.device_read(), S, V);
+        ops::cuda_detail::copy_to_host(best.data(), d, bytes);
+    } catch (...) {
+        ops::cuda_detail::device_free(d, bytes);
+        throw;
+    }
+    ops::cuda_detail::device_free(d, bytes);
+    return best;
+}
+
 Tensor layernorm_inference(const Tensor& x, const Tensor& gamma, const Tensor& beta, real eps) {
     const int N = x.rows(), C = x.cols();
     Tensor y = Tensor::device(x.shape());
