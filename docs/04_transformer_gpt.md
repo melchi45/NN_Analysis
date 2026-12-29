@@ -218,6 +218,8 @@ Only the logits of the last row of each sequence come back to the host. The sums
 
 The logits of the three variants (one launch per operation, fused, graph) are equal bit for bit.
 
+**16-bit weights for generation** (chapter 6.34). After these changes a step's GPU time is the time to read the weights: every product of a decoding step reads its whole weight matrix for one row per sequence. With `--gen-precision bf16` (or `fp16`) the fused and graph steps read a 16-bit copy instead (section 2.8.2): the weights of the four products of each block and of the head are rounded once, on the GPU, and kept there next to the float weights; each product rounds its input rows to the same format and sums in float (`cublasGemmEx`). The copies are made again after each new prompt, like the graph, so samples taken during training see the current weights. This halves the bytes per token but changes the logits by the rounding, so unlike fusion and the graph it is an option, not the default. With a separate head (no weight tying) every product is a `Linear` layer, and the steps then give the logits of the CPU's mixed-precision path (`--precision bf16`) up to the order of the sums.
+
 ---
 
 ## 4.12 Weight tying

@@ -107,6 +107,16 @@ public:
         graph_.reset();
     }
     long long decode_graph_launches() const { return graph_launches_; }  // steps replayed so far
+    // Format of the weights in fused GPU steps (chapter 6.34). fp32 (default):
+    // the weights as trained. bf16 / fp16: the products of the transformer
+    // blocks and the head read a 16-bit copy of their weights, kept on the GPU
+    // and made again after every reset() (a new generation), and round their
+    // input to the same format; sums stay float. Half the bytes per token, so
+    // faster where a step is bound by memory bandwidth, but the logits change
+    // by the rounding. Plain steps (set_decode_fusion(false)), the KV cache on
+    // the host and mixed-precision training ignore it.
+    void set_decode_precision(Precision p);
+    Precision decode_precision() const { return decode_prec_; }
 
     static GPTConfig config_from(const std::map<std::string, int>& m);
     const GPTConfig& cfg() const { return cfg_; }
@@ -136,6 +146,9 @@ private:
                                               const std::vector<std::vector<int>>& new_ids);
     // Fused GPU forward of one step: the rows after the final LayerNorm [1, N, C].
     Tensor fused_rows_device(const dev::KvStep& step, int N);
+    // The head of a fused step: head_forward, or the 16-bit head weights.
+    Tensor fused_head(const Tensor& rows);
+    void refresh_decode_weights();  // the 16-bit copies, from the current weights
     // A decoding step through the CUDA graph; null when this step runs without it
     // (the first decoding step after a reset, or after a failed capture).
     const Tensor* decode_graph_step(const std::vector<real*>& bases, const std::vector<int>& seq,
@@ -157,6 +170,11 @@ private:
     mutable std::shared_ptr<DecodeGraph> graph_;  // dropped at every reset()
     mutable bool graph_failed_ = false;
     long long graph_launches_ = 0;
+    Precision decode_prec_ = Precision::fp32;
+    // 16-bit weights of the fused steps: per block qkv, proj, fc, fc_proj,
+    // then the head. Rounded again after every reset() (w16_stale_).
+    std::vector<std::unique_ptr<HalfTensor>> w16_;
+    mutable bool w16_stale_ = true;
     KVCache cache_;                      // single-sequence generation
     std::vector<KVCache> batch_caches_;  // batched generation
 };

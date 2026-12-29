@@ -37,6 +37,9 @@ Tensor linear_backward(const Tensor& dy, const Tensor& x, const Tensor& W, Tenso
 // stay float.
 Tensor linear_forward_half(HalfTensor& x, HalfTensor& W, const Tensor* b, int O);
 Tensor linear_backward_half(const Tensor& dy, HalfTensor& x, HalfTensor& W, Tensor& dW, Tensor* db);
+// Generation with 16-bit weights (6.34): W is a kept 16-bit copy on the GPU;
+// x (float, on the GPU) is rounded to W's format for the product, y is float.
+Tensor linear_forward_hw(const Tensor& x, HalfTensor& W, const Tensor* b, int O);
 
 // --- Step 3 (ids and targets are uploaded per call: B*T ints) ---------------
 

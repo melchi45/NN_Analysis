@@ -91,19 +91,24 @@ Tensor TransformerBlock::forward_cached_device(const Tensor& x, const dev::KvSte
 }
 
 Tensor TransformerBlock::forward_cached_device_fused(const Tensor& x, const Tensor& xn, const dev::KvStep& step,
-                                                     int layer, const LayerNorm& next, Tensor& out_n) {
+                                                     int layer, const LayerNorm& next, Tensor& out_n,
+                                                     HalfTensor* const* w16) {
 #ifdef NN_USE_CUDA
     // 9 launches instead of 15: four products, kv_append (+ qkv bias),
     // kv_attend, bias + residual + ln2, bias + GELU, bias + residual + next.
-    const int C = x.cols();
+    // With 16-bit weights each product adds one launch that rounds its input.
     auto bias = [](const Linear& l) { return l.has_bias() ? &l.bias.value : nullptr; };
-    Tensor q3 = dev::linear_forward(xn, attn.qkv.weight.value, nullptr, 3 * C);
+    auto product = [&](const Tensor& in, const Linear& l, int k) {
+        return w16 ? dev::linear_forward_hw(in, *w16[k], nullptr, l.out_features())
+                   : dev::linear_forward(in, l.weight.value, nullptr, l.out_features());
+    };
+    Tensor q3 = product(xn, attn.qkv, 0);
     Tensor a = dev::kv_attention(q3, step, layer, attn.n_head(), attn.rope(), attn.rope_theta(), bias(attn.qkv));
-    Tensor h = dev::linear_forward(a, attn.proj.weight.value, nullptr, C);
+    Tensor h = product(a, attn.proj, 1);
     Tensor hn = dev::bias_residual_layernorm_(h, bias(attn.proj), x, ln2.gamma.value, ln2.beta.value, ln2.eps());
-    Tensor f = dev::linear_forward(hn, fc.weight.value, nullptr, fc.out_features());
+    Tensor f = product(hn, fc, 2);
     dev::bias_gelu_(f, bias(fc));
-    Tensor y = dev::linear_forward(f, fc_proj.weight.value, nullptr, C);
+    Tensor y = product(f, fc_proj, 3);
     out_n = dev::bias_residual_layernorm_(y, bias(fc_proj), h, next.gamma.value, next.beta.value, next.eps());
     return y;
 #else
@@ -113,6 +118,7 @@ Tensor TransformerBlock::forward_cached_device_fused(const Tensor& x, const Tens
     (void)layer;
     (void)next;
     (void)out_n;
+    (void)w16;
     throw std::logic_error("forward_cached_device_fused: CUDA support was not compiled in");
 #endif
 }

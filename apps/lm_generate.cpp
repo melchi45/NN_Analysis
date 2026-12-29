@@ -52,6 +52,9 @@ int main(int argc, char** argv) {
             "                    steps run (gpu: CUDA builds)                    [auto]\n"
             "  --gpu-steps S     plain | fused | graph: how a GPT step with the cache on the\n"
             "                    GPU is launched (chapter 6.33; same numbers)   [graph]\n"
+            "  --gen-precision P fp32 | bf16 | fp16: weights of the GPU steps (fused or graph);\n"
+            "                    16 bits read half the bytes, the logits change by the\n"
+            "                    rounding (chapter 6.34)                         [fp32]\n"
             "  --attention-out F write the attention weights of --prompt (GPT only) to JSON file F\n"
             "                    and exit; plot with tools/plot_attention.py\n"
             "  --seed N          random seed              [1]\n";
@@ -96,6 +99,14 @@ int main(int argc, char** argv) {
                 throw std::runtime_error("unknown --gpu-steps '" + steps + "' (plain, fused or graph)");
             gpt->set_decode_fusion(steps != "plain");
             gpt->set_decode_graph(steps == "graph");
+        }
+        if (args.has("gen-precision")) {
+            auto* gpt = dynamic_cast<MiniGPT*>(model.get());
+            if (!gpt) throw std::runtime_error("--gen-precision needs a GPT checkpoint");
+            const Precision p = parse_precision(args.str("gen-precision", "fp32"));
+            if (p != Precision::fp32 && args.str("gpu-steps", "graph") == "plain")
+                throw std::runtime_error("--gen-precision bf16/fp16 needs --gpu-steps fused or graph");
+            gpt->set_decode_precision(p);
         }
         ops::cuda_enabled();  // initializes CUDA (CUDA builds) before the clock starts
         const auto t0 = std::chrono::steady_clock::now();
