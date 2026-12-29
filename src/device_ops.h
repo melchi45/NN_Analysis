@@ -128,5 +128,15 @@ void kv_drop_first(Tensor& cache, int rows);
 // finite (cudak::argmax_rows). Only the S indices come back to the host.
 std::vector<int> argmax_rows(const Tensor& logits);
 
+// Top-k sampling on the GPU (chapter 6.37): for each row of logits [S, V],
+// the values at least its k-th largest (ties with the k-th included), sorted
+// by id (cudak::top_k_rows). A row gets no ids when it has more than `cap`
+// such values or a value that is not finite. Only these come back to the host.
+struct TopKRows {
+    std::vector<std::vector<int>> ids;
+    std::vector<std::vector<real>> logits;
+};
+TopKRows top_k_rows(const Tensor& logits, int k, int cap);
+
 }  // namespace dev
 }  // namespace nn

@@ -365,14 +365,14 @@ std::vector<Tensor> MiniGPT::split_logits(const Tensor& logits) {
     return out;
 }
 
-bool MiniGPT::greedy_step(const std::vector<KVCache*>& caches, const std::vector<int>& tokens,
-                          std::vector<int>& best, std::vector<Tensor>& logits) {
+const Tensor* MiniGPT::gpu_step(const std::vector<KVCache*>& caches, const std::vector<int>& tokens,
+                                Tensor& storage) {
 #ifdef NN_USE_CUDA
-    if (caches.empty()) return false;
-    if (static_cast<long long>(caches.size()) * cfg_.vocab_size < greedy_min_logits_) return false;
+    if (caches.empty()) return nullptr;
+    if (static_cast<long long>(caches.size()) * cfg_.vocab_size < greedy_min_logits_) return nullptr;
     for (const KVCache* c : caches) {
-        if (!c->gpu) return false;                                       // host cache
-        if (c->len >= cfg_.block_size && !cfg_.rope) return false;  // make_room() rebuilds the cache
+        if (!c->gpu) return nullptr;                                     // host cache
+        if (c->len >= cfg_.block_size && !cfg_.rope) return nullptr;  // make_room() rebuilds the cache
     }
     for (size_t s = 0; s < caches.size(); ++s) {
         Tensor unused;
@@ -380,16 +380,62 @@ bool MiniGPT::greedy_step(const std::vector<KVCache*>& caches, const std::vector
     }
     std::vector<std::vector<int>> ids;
     for (int t : tokens) ids.push_back({t});
+    return &logits_device(caches, ids, storage);
+#else
+    (void)caches;
+    (void)tokens;
+    (void)storage;
+    return nullptr;
+#endif
+}
+
+bool MiniGPT::greedy_step(const std::vector<KVCache*>& caches, const std::vector<int>& tokens,
+                          std::vector<int>& best, std::vector<Tensor>& logits) {
+#ifdef NN_USE_CUDA
     Tensor storage;
-    const Tensor& lg = logits_device(caches, ids, storage);
-    best = dev::argmax_rows(lg);
+    const Tensor* lg = gpu_step(caches, tokens, storage);
+    if (!lg) return false;
+    best = dev::argmax_rows(*lg);
     logits.clear();
-    if (std::find(best.begin(), best.end(), -1) != best.end()) logits = split_logits(lg);
+    if (std::find(best.begin(), best.end(), -1) != best.end()) logits = split_logits(*lg);
     return true;
 #else
     (void)caches;
     (void)tokens;
     (void)best;
+    (void)logits;
+    return false;
+#endif
+}
+
+bool MiniGPT::top_k_step(const std::vector<KVCache*>& caches, const std::vector<int>& tokens, int k,
+                         real temperature, std::vector<TopKRow>& rows, std::vector<Tensor>& logits) {
+#ifdef NN_USE_CUDA
+    const int V = cfg_.vocab_size;
+    if (k <= 1 || k >= V || k > kTopKMax) return false;
+    Tensor storage;
+    const Tensor* lg = gpu_step(caches, tokens, storage);
+    if (!lg) return false;
+    // Room for some ties with the k-th largest; a row with more goes the general way.
+    dev::TopKRows got = dev::top_k_rows(*lg, k, std::min(V, k + 128));
+    rows.assign(caches.size(), TopKRow{});
+    bool all = true;
+    for (size_t s = 0; s < caches.size(); ++s) {
+        TopKRow row{std::move(got.ids[s]), std::move(got.logits[s])};
+        if (top_k_exact(row, temperature))
+            rows[s] = std::move(row);
+        else
+            all = false;
+    }
+    logits.clear();
+    if (!all) logits = split_logits(*lg);
+    return true;
+#else
+    (void)caches;
+    (void)tokens;
+    (void)k;
+    (void)temperature;
+    (void)rows;
     (void)logits;
     return false;
 #endif
@@ -617,6 +663,23 @@ bool MiniGPT::continue_generation_batch_greedy(const std::vector<int>& tokens, s
     std::vector<KVCache*> caches;
     for (KVCache& c : batch_caches_) caches.push_back(&c);
     return greedy_step(caches, tokens, best, logits);
+}
+
+bool MiniGPT::continue_generation_top_k(int token, int k, real temperature, TopKRow& row, Tensor& logits) {
+    std::vector<TopKRow> r;
+    std::vector<Tensor> lg;
+    if (!top_k_step({&cache_}, {token}, k, temperature, r, lg)) return false;
+    row = std::move(r.at(0));
+    if (!lg.empty()) logits = std::move(lg[0]);
+    return true;
+}
+
+bool MiniGPT::continue_generation_batch_top_k(const std::vector<int>& tokens, int k, real temperature,
+                                              std::vector<TopKRow>& rows, std::vector<Tensor>& logits) {
+    if (tokens.size() != batch_caches_.size()) throw std::invalid_argument("continue_generation_batch_top_k: size");
+    std::vector<KVCache*> caches;
+    for (KVCache& c : batch_caches_) caches.push_back(&c);
+    return top_k_step(caches, tokens, k, temperature, rows, logits);
 }
 
 // ---------------------------------------------------------------------------

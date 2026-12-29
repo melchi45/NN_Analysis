@@ -95,6 +95,12 @@ public:
     bool continue_generation_greedy(int token, int& best, Tensor& logits) override;
     bool continue_generation_batch_greedy(const std::vector<int>& tokens, std::vector<int>& best,
                                           std::vector<Tensor>& logits) override;
+    // Top-k the same way (chapter 6.37): only the candidates come back. The
+    // same conditions, and k at most kTopKMax.
+    bool continue_generation_top_k(int token, int k, real temperature, TopKRow& row, Tensor& logits) override;
+    bool continue_generation_batch_top_k(const std::vector<int>& tokens, int k, real temperature,
+                                         std::vector<TopKRow>& rows, std::vector<Tensor>& logits) override;
+    static constexpr int kTopKMax = 1024;
     void set_greedy_min_logits(long long n) { greedy_min_logits_ = n; }  // for tests and measurements
     long long greedy_min_logits() const { return greedy_min_logits_; }
     void reset_cache() { reset(cache_); }
@@ -166,8 +172,15 @@ private:
     std::vector<Tensor> split_logits(const Tensor& logits);
     // The greedy steps of both continue_generation*_greedy (the caches must
     // have room for one more row).
+    // One decoding step whose logits stay on the GPU (make_room, then
+    // logits_device), or null when this step cannot run that way (host cache,
+    // full cache with learned positions, fewer than greedy_min_logits() logits).
+    const Tensor* gpu_step(const std::vector<KVCache*>& caches, const std::vector<int>& tokens, Tensor& storage);
     bool greedy_step(const std::vector<KVCache*>& caches, const std::vector<int>& tokens, std::vector<int>& best,
                      std::vector<Tensor>& logits);
+    // The same for continue_generation*_top_k.
+    bool top_k_step(const std::vector<KVCache*>& caches, const std::vector<int>& tokens, int k, real temperature,
+                    std::vector<TopKRow>& rows, std::vector<Tensor>& logits);
     // Fused GPU forward of one step: the rows after the final LayerNorm [1, N, C].
     Tensor fused_rows_device(const dev::KvStep& step, int N);
     // The head of a fused step: head_forward, or the 16-bit head weights.

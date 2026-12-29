@@ -19,6 +19,14 @@ namespace nn {
 enum class KvDevice { Auto, Cpu, Gpu };
 KvDevice parse_kv_device(const std::string& s);  // "auto" | "cpu" | "gpu"
 
+// The candidates of top-k sampling for one row of logits: every logit at
+// least the k-th largest (ties with the k-th included), sorted by id. The
+// others are the ones sample_token_u sets to -1e9.
+struct TopKRow {
+    std::vector<int> ids;
+    std::vector<real> logits;
+};
+
 class LanguageModel : public Module {
 public:
     virtual std::string type() const = 0;
@@ -82,6 +90,23 @@ public:
         return false;
     }
 
+    // Top-k steps (1 < k < V) that bring back only the candidates (chapter
+    // 6.37): the same contract as the greedy steps, with rows[i] instead of
+    // best[i]: the logits at least the k-th largest of sequence i, which is
+    // all sample_top_k_u needs. A sequence for which that would not give
+    // sample_token_u's token (top_k_exact is false: a logit not finite, too
+    // many ties, or a temperature at which the dropped logits keep some
+    // probability) gets empty rows[i], and `logits` then holds every
+    // sequence's logits. temperature is SamplingOptions::temperature.
+    virtual bool continue_generation_top_k(int /*token*/, int /*k*/, real /*temperature*/, TopKRow& /*row*/,
+                                           Tensor& /*logits*/) {
+        return false;
+    }
+    virtual bool continue_generation_batch_top_k(const std::vector<int>& /*tokens*/, int /*k*/, real /*temperature*/,
+                                                 std::vector<TopKRow>& /*rows*/, std::vector<Tensor>& /*logits*/) {
+        return false;
+    }
+
 protected:
     std::vector<int> gen_context_;
     std::vector<std::vector<int>> gen_contexts_;
@@ -121,6 +146,15 @@ int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng);
 // draws exactly one, rng.uniform01()); logits are overwritten. With top_k = 1
 // and a single largest logit the answer is that token, found in one pass.
 int sample_token_u(Tensor& logits, const SamplingOptions& opt, double u);
+// sample_token_u for a row of V logits of which only the top-k candidates
+// are known (opt.top_k = k with 1 < k < V, row as in TopKRow): the same token
+// when top_k_exact(row, opt.temperature). It computes the softmax over the
+// candidates alone, in id order, which gives the same sums because every
+// other logit, set to -1e9, has probability exactly 0.
+int sample_top_k_u(const TopKRow& row, int V, const SamplingOptions& opt, double u);
+// True when the logits sample_token_u sets to -1e9 get probability exactly 0
+// at this temperature (exp underflows), given the candidates in row.
+bool top_k_exact(const TopKRow& row, real temperature);
 
 // Autoregressive generation: repeatedly predict, sample and append a token,
 // until max_new_tokens or a token of opt.stop_tokens.

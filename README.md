@@ -151,6 +151,7 @@ Next (performance):
 - [x] Generation with 16-bit weights (`--gen-precision bf16|fp16`): GPT-2 small reaches 325 tokens/s for one sequence (fp32: 225); the held-out loss is unchanged to four digits, fp16 keeps the greedy text of fp32 ([chapter 6.34](docs/06_results.md))
 - [x] Batch sampling in parallel and greedy decoding in one pass: GPT-2 small with 8 prompts reaches 1,935 tokens/s in bf16 (before: 1,087), with the same tokens ([chapter 6.35](docs/06_results.md))
 - [x] Greedy token picked on the GPU and logits copied through pinned memory: GPT-2 small with 8 prompts reaches 2,420 tokens/s in bf16 (before: 1,975), one sequence 372, with the same tokens ([chapter 6.36](docs/06_results.md))
+- [x] Top-k candidates selected on the GPU: GPT-2 small with 8 prompts and top-k 40 reaches 2,390 tokens/s in bf16 (before: 1,933), with top-p 0.9 2,386 (before: 1,441), with the same tokens ([chapter 6.37](docs/06_results.md))
 
 Next (tooling and quality):
 - [ ] Register the project on Coverity Scan and add the `COVERITY_SCAN_TOKEN` / `COVERITY_SCAN_EMAIL` secrets (repository owner; [chapter 7.2](docs/07_ci.md))
