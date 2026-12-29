@@ -292,7 +292,94 @@ void check_argmax_rows(Rng& rng) {
                 ok ? "ok" : "FAIL");
 }
 
-// The model behind generate()/generate_batch(), with the greedy steps on or off.
+// Top-k sampling on the GPU (chapter 6.37). dev::top_k_rows must return the
+// logits sample_token_u keeps (those at least the k-th largest, found there by
+// nth_element), sorted by id, or nothing for a row with more than cap of them
+// or a value that is not finite. With those candidates sample_top_k_u must
+// pick sample_token_u's token for every u.
+void check_top_k_rows(Rng& rng) {
+    const real inf = std::numeric_limits<real>::infinity(), nan = std::numeric_limits<real>::quiet_NaN();
+    int rows = 0, general = 0, samples = 0;
+    bool ok = true;
+    for (int V : {3, 511, 1024, 1025, 5000, 50257}) {
+        for (int k : {2, 5, 40, 300}) {
+            if (k >= V) continue;
+            const int cap = std::min(V, k + 128);
+            std::vector<std::vector<real>> r;
+            for (int i = 0; i < 4; ++i) {
+                std::vector<real> z(static_cast<size_t>(V));
+                for (real& x : z) x = static_cast<real>(rng.normal() * 3.0);
+                r.push_back(z);
+            }
+            {  // few distinct values: many ties with the k-th
+                std::vector<real> z(static_cast<size_t>(V));
+                for (real& x : z) x = static_cast<real>(rng.randint(50)) - real(25);
+                r.push_back(z);
+            }
+            {  // the k-th largest is zero, as +0 and -0
+                std::vector<real> z(static_cast<size_t>(V));
+                for (int v = 0; v < V; ++v) z[static_cast<size_t>(v)] = v < k / 2 ? real(1) + v : -real(1) - v;
+                if (k / 2 < V) z[static_cast<size_t>(k / 2)] = real(0);
+                if (k / 2 + 1 < V) z[static_cast<size_t>(k / 2 + 1)] = -real(0);
+                r.push_back(z);
+            }
+            std::vector<real> nz = r[0];
+            nz[1] = nan;
+            r.push_back(nz);
+            nz = r[1];
+            nz[static_cast<size_t>(V - 1)] = -inf;
+            r.push_back(nz);
+            r.push_back(std::vector<real>(static_cast<size_t>(V), real(1)));  // all equal: more than cap
+            const int S = static_cast<int>(r.size());
+            Tensor t({S, V});
+            for (int s = 0; s < S; ++s) std::copy(r[s].begin(), r[s].end(), t.data() + static_cast<size_t>(s) * V);
+            const dev::TopKRows got = dev::top_k_rows(t, k, cap);
+            for (int s = 0; s < S; ++s) {
+                const std::vector<real>& z = r[s];
+                bool finite = true;
+                for (real x : z) finite = finite && std::isfinite(x);
+                std::vector<real> sorted = z;
+                std::nth_element(sorted.begin(), sorted.begin() + (k - 1), sorted.end(),
+                                 [](real a, real b) { return a > b; });
+                const real kth = sorted[static_cast<size_t>(k - 1)];
+                TopKRow want;
+                for (int v = 0; v < V; ++v)
+                    if (!(z[static_cast<size_t>(v)] < kth)) {
+                        want.ids.push_back(v);
+                        want.logits.push_back(z[static_cast<size_t>(v)]);
+                    }
+                if (!finite || static_cast<int>(want.ids.size()) > cap) want = TopKRow{};
+                const bool same = got.ids[s] == want.ids && got.logits[s] == want.logits;
+                CHECK(same);
+                ok = ok && same;
+                ++rows;
+                general += want.ids.empty();
+                if (want.ids.empty()) continue;
+                for (real temp : {real(0.7), real(1), real(1.5)})
+                    for (real top_p : {real(1), real(0.9)}) {
+                        SamplingOptions opt;
+                        opt.top_k = k;
+                        opt.temperature = temp;
+                        opt.top_p = top_p;
+                        if (!top_k_exact(want, temp)) continue;
+                        for (int i = 0; i < 8; ++i) {
+                            const double u = rng.uniform01();
+                            Tensor full({V});
+                            std::copy(z.begin(), z.end(), full.data());
+                            const int a = sample_token_u(full, opt, u), b = sample_top_k_u(want, V, opt, u);
+                            CHECK(a == b);
+                            ok = ok && a == b;
+                            ++samples;
+                        }
+                    }
+            }
+        }
+    }
+    std::printf("  %-34s %8d rows, %d to the general path, %d samples %s\n", "top-k on the GPU vs sample_token", rows,
+                general, samples, ok ? "ok" : "FAIL");
+}
+
+// The model behind generate()/generate_batch(), with the greedy and top-k steps on or off.
 struct GreedySwitch : LanguageModel {
     MiniGPT& m;
     bool allow;
@@ -322,9 +409,20 @@ struct GreedySwitch : LanguageModel {
         used += r;
         return r;
     }
+    bool continue_generation_top_k(int t, int k, real temp, TopKRow& row, Tensor& logits) override {
+        const bool r = allow && m.continue_generation_top_k(t, k, temp, row, logits);
+        used += r;
+        return r;
+    }
+    bool continue_generation_batch_top_k(const std::vector<int>& t, int k, real temp, std::vector<TopKRow>& rows,
+                                         std::vector<Tensor>& logits) override {
+        const bool r = allow && m.continue_generation_batch_top_k(t, k, temp, rows, logits);
+        used += r;
+        return r;
+    }
 };
 
-void compare_greedy_generation(bool rope, bool ties = false) {
+void compare_greedy_generation(bool rope, bool ties = false, int top_k = 1, real top_p = real(1)) {
     GPTConfig cfg;
     cfg.vocab_size = 700;  // more logits than threads per row
     cfg.block_size = 16;
@@ -335,7 +433,9 @@ void compare_greedy_generation(bool rope, bool ties = false) {
     cfg.rope = rope ? 1 : 0;
     const std::vector<std::vector<int>> prompts = {{3, 1, 4}, {1, 5, 9, 2, 6, 5, 3}, {8}, {2, 7}};
     SamplingOptions opt;
-    opt.top_k = 1;
+    opt.top_k = top_k;
+    opt.top_p = top_p;
+    opt.temperature = top_k > 1 ? real(0.9) : real(1);
     opt.stop_tokens = {5};  // a stopped sequence stays in the batch
     auto run = [&](bool allow, bool graph, long long& used) {
         ops::set_cuda_enabled(true);
@@ -367,9 +467,9 @@ void compare_greedy_generation(bool rope, bool ties = false) {
     CHECK(u0 == 0 && u1 > 0 && u2 == u1);
     CHECK(got == ref);
     CHECK(fused == ref);
-    std::printf("  %-34s %8lld greedy steps, same tokens %s\n",
-                ties ? "greedy on the GPU, all tied" : rope ? "greedy on the GPU, rope" : "greedy on the GPU, learned pos", u1,
-                got == ref && fused == ref ? "ok" : "FAIL");
+    const std::string what = std::string(top_k > 1 ? "top-k" : "greedy") + (top_p < real(1) ? "+top-p" : "") +
+                             " on the GPU, " + (ties ? "all tied" : rope ? "rope" : "learned pos");
+    std::printf("  %-34s %8lld steps, same tokens %s\n", what.c_str(), u1, got == ref && fused == ref ? "ok" : "FAIL");
 }
 
 #ifndef NN_REAL_DOUBLE
@@ -895,6 +995,11 @@ int main() {
     compare_greedy_generation(false);
     compare_greedy_generation(true);
     compare_greedy_generation(true, true);
+    check_top_k_rows(rng);
+    compare_greedy_generation(false, false, 40);
+    compare_greedy_generation(true, false, 40);
+    compare_greedy_generation(true, false, 5, real(0.9));
+    compare_greedy_generation(true, true, 40);
 
 #ifndef NN_REAL_DOUBLE
     std::printf("mixed precision: 16-bit products on the GPU vs the CPU\n");

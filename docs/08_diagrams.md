@@ -38,6 +38,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.32 | A decoding step: fused launches and its CUDA graph | flowchart | When is a step recorded, what does a replay upload, and when does it fall back to plain launches? |
 | 8.33 | Generation with 16-bit weights | flowchart | Which operands are 16-bit, when are the copies made, and what stays float? |
 | 8.34 | How a step's logits leave the GPU | flowchart | When does only the token id come back, when all logits, and which path keeps the same tokens? |
+| 8.35 | Top-k candidates selected on the GPU | flowchart | How is the k-th largest logit found, what comes back, and when does a sequence take the full path? |
 
 ---
 
@@ -1565,6 +1566,33 @@ flowchart TB
 
 - **Why the tokens stay the same.** The kernel applies the rule of `sample_token_u`'s one-pass greedy path: the first index of the largest logit, if it is the only one and every logit is finite. In the other cases it returns -1, the logits come back, and that sequence is sampled as before. The random number is drawn in both branches, so the random stream does not change.
 - **What it saves.** For GPT-2 (50,257 logits) a batch of 8 copies 32 bytes instead of 1.6 MB and skips the host's pass over the logits: 1.23× in bf16. Steps with few logits (character models) keep the left branch, where one more kernel launch would cost more than it saves.
+
+---
+
+## 8.35 Flow: top-k candidates selected on the GPU
+
+```mermaid
+flowchart TB
+    A["generate / generate_batch: next step"] --> B{"KV cache on the GPU, 1 < k ≤ 1024,<br/>no repetition controls,<br/>at least 2^15 logits in the step?"}
+    B -- "no" --> N["continue_generation(_batch):<br/>all logits through pinned memory"]
+    B -- "yes" --> G["continue_generation(_batch)_top_k"]
+    G --> L["step on the GPU: logits S × V"]
+    L --> R["top_k_rows: one block per sequence<br/>radix select, one byte of the key per pass:<br/>the exact k-th largest logit"]
+    R --> C["collect every logit ≥ the k-th<br/>(ties included, at most k + 128)"]
+    C --> I["copy ids and logits of the candidates,<br/>sort by id"]
+    I --> E{"top_k_exact for every sequence?<br/>(finite, not too many ties,<br/>-1e9 gets probability 0)"}
+    E -- "yes" --> D["sample_top_k_u: softmax and draw<br/>over the candidates only"]
+    E -- "no" --> P["copy all logits into the page-locked buffer"]
+    P --> S["sample_token_u for the sequences without candidates"]
+    N --> S
+    D --> O["append tokens, check stop tokens"]
+    S --> O
+```
+
+**How to read it.** The right branch is taken for top-k sampling with k > 1, with or without top-p (section 3.7, chapter 6.37). Greedy decoding takes the branch of 8.34, and pure temperature sampling the left one.
+
+- **Why the tokens stay the same.** On the host every logit below the k-th becomes −1e9, whose exponential is exactly 0 in the softmax. Leaving those zeros out changes no sum and no running total, so a softmax and a draw over the candidates in id order give the same token for every random number. `top_k_exact` checks that this holds; where it does not, that step copies all logits back as before.
+- **What it saves.** For GPT-2 with k = 40 and 8 sequences, about 11 KB comes back instead of 1.6 MB, and the host sorts about 40 probabilities instead of 50,257 for top-p: top-k runs within 3 % of the greedy speed.
 
 ---
 

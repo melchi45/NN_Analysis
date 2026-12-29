@@ -207,6 +207,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | + | 16-bit weights for generation, `--gen-precision` (6.34) | GPT-2 small: 325 instead of 225 tokens/s for one sequence (bf16; fp16 321); held-out loss unchanged to four digits |
 | + | batch sampling in parallel, greedy in one pass (6.35) | GPT-2 small, 8 prompts: 1,935 instead of 1,087 tokens/s (bf16); same tokens |
 | + | greedy token picked on the GPU, logits through pinned memory (6.36) | GPT-2 small, 8 prompts: 2,420 instead of 1,975 tokens/s (bf16); same tokens |
+| + | top-k candidates selected on the GPU (6.37) | GPT-2 small, 8 prompts, top-k 40: 2,390 instead of 1,933 tokens/s (bf16), with top-p 0.9 2,386 instead of 1,441; same tokens |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1635,9 +1636,49 @@ Three changes (section 3.7, section 4.17):
 
 1. **The gain is the host work it removes.** For GPT-2's batch it removes the 1.6 MB copy, the split and the 0.26 ms of sampling: about 0.65 ms of a 4 ms step, which matches 1.2×. A single sequence gains 4–5 %. For top-k sampling only the copy is faster: 1–5 %.
 2. **What is left.** A GPT-2 batch step now takes about 3.3 ms, of which the GPU works about 2.3 ms. Most of the rest comes before the launch (uploading the step's ids and positions, about 0.1 ms) and from the host and the GPU taking turns: the host chooses the next token only after the GPU has finished, and the GPU waits for that token. Overlapping the two would need the next step's input before the token is known, which greedy and sampled decoding do not give.
-3. **Top-k sampling could move to the GPU too.** Selecting the k largest logits on the GPU would also leave only k values per sequence to copy. With top-k 40 the host now spends about 0.7 ms per GPT-2 batch step on sampling (6.35); a GPU selection would bring top-k close to the greedy speed. It is not done here.
+3. **Top-k sampling could move to the GPU too.** Selecting the k largest logits on the GPU would also leave only k values per sequence to copy. With top-k 40 the host now spends about 0.7 ms per GPT-2 batch step on sampling (6.35); a GPU selection would bring top-k close to the greedy speed. Chapter 6.37 does this.
 
 Reproduce: as in 6.35, with a build of each version.
+
+---
+
+## 6.37 Top-k candidates selected on the GPU
+
+Chapter 6.36 left top-k sampling on the host: every step copied all logits back (1.6 MB for GPT-2's batch of 8), and the host selected the k largest of 50,257 per sequence, computed a softmax over all of them and drew a token. With top-p on top it also sorted all 50,257 probabilities.
+
+**What changed** (section 3.7, section 4.17):
+
+- **The k-th largest logit on the GPU.** A kernel (`top_k_rows`, one block of 1,024 threads per sequence) finds the exact k-th largest logit by radix select. Each logit gets an unsigned key that orders like the value (−0 counts as +0). The key of the k-th largest is then fixed one byte at a time, from the top, by a 256-bin histogram of the logits that match the bytes fixed so far: four passes for float, eight for double. A last pass collects every logit at least as large, the k largest and any ties with the k-th.
+- **Only the candidates come back.** Their ids and logits come back in one copy (room for k + 128 per sequence: about 11 KB for k = 40 and 8 sequences instead of 1.6 MB) and are sorted by id on the host. With 1 < k ≤ 1024 and no repetition controls, `generate` and `generate_batch` ask for these candidates (`continue_generation_top_k`, `continue_generation_batch_top_k`). The same conditions as the greedy steps apply: the cache on the GPU and at least $2^{15}$ logits in the step.
+- **The same token from the candidates alone.** `sample_top_k_u` runs `sample_token_u`'s steps after the top-k cut over the candidates in id order: the maximum, the exponentials, their sum, the top-p sort and the draw. In the full computation every other logit is set to −1e9, and `softmax_row` gives it exactly 0 (its exponent is below the underflow cut). Adding exact zeros changes no sum and no running total, so the token is the same for every random number. A sequence falls back to the full path when the GPU finds a logit that is not finite, or more than k + 128 candidates through ties. It also falls back when the temperature is so high that −1e9 keeps some probability (`top_k_exact`). Then all logits come back through pinned memory, as in 6.36.
+
+**Setup.** As in 6.36: Windows 11, Xeon w3-2535 (20 threads), MSVC 19.44 Release; RTX 2000 Ada Generation, CUDA 12.9; `lm_generate --kv-device gpu`, graph steps, temperature 0.8. Batch: 8 prompts, then 200 tokens each; single: "Once upon a time", then 500 tokens. "Before" is a build of master (6.36); before and after ran alternately, best of five each.
+
+| GPT-2 small | before, fp32 | after, fp32 | before, bf16 | after, bf16 | after / before (bf16) |
+|---|---|---|---|---|---|
+| batch, top-k 40 | 1,472 | 1,799 | 1,933 | **2,390** | 1.24× |
+| batch, top-k 50, top-p 0.9 | 1,068 | 1,821 | 1,441 | **2,386** | 1.66× |
+| single, top-k 40 | 224 | 247 | 321 | **375** | 1.17× |
+| batch, greedy (unchanged path) | 1,812 | 1,844 | 2,462 | 2,460 | 1.00× |
+
+| TinyStories C512 L8 | before, fp32 | after, fp32 | before, bf16 | after, bf16 |
+|---|---|---|---|---|
+| batch, top-k 40 | 4,227 | 4,576 | 5,079 | **5,563** |
+| batch, top-k 50, top-p 0.9 | 3,821 | 4,692 | 4,336 | **5,569** |
+| single, top-k 40 | 754 | 761 | 880 | 877 |
+| batch, greedy (unchanged path) | 4,838 | 4,787 | 5,659 | 5,679 |
+
+(tokens per second; the batch counts the tokens of all 8 sequences. The character model C256 L4 with top-k 40, 8 × 65 logits per step, keeps the host path: 12,380 vs 12,267 in fp32 and 13,665 vs 13,458 in bf16, within the spread between runs. TinyStories' single sequence has 8,192 logits per step, below $2^{15}$, and also keeps the host path.)
+
+**Same tokens.** The outputs of GPT-2 and TinyStories (fp32 and bf16) are byte-identical to those of master in four cases with fixed seeds: a batch with top-k 40, a batch with top-k 50 and top-p 0.9, a single sequence with top-k 40, and a batch with top-k 5 at temperature 1.3. `test_cuda` (float and double) checks two things. First, `top_k_rows` against `nth_element` on 189 rows of 3 to 50,257 logits with k from 2 to 300: many ties with the k-th, a k-th largest of +0 and −0, NaN, −infinity and all values equal; 66 rows must give no candidates. On the rows that have candidates, `sample_top_k_u` matches `sample_token_u` for 5,904 random numbers at temperatures 0.7, 1 and 1.5, with and without top-p. Second, `generate_batch` and `generate` give the same tokens and draw the same random numbers with and without the GPU's candidates. This covers learned positions, RoPE past the window, with and without the graph, top-p, and a model whose logits are all tied (every step falls back).
+
+### Observations
+
+1. **Top-k now runs at the greedy speed.** For GPT-2's batch, top-k 40 (2,390 tokens/s) and top-p (2,386) are within 3 % of greedy (2,460). The selection kernel and the small copy cost about as much as `argmax_rows` and its copy. What remains is the turn-taking between host and GPU described in 6.36.
+2. **Top-p gains the most.** Before, it sorted all 50,257 probabilities of every sequence on the host. Now it sorts about k of them: 1.66× for GPT-2 in bf16, 1.7× in fp32.
+3. **Pure temperature sampling (`--top-k 0`) still copies everything.** Without a k, every logit can be drawn, so all of them are needed. A GPU softmax with the draw on the GPU would avoid the copy, but it would sum in a different order and change the tokens. It is not done here.
+
+Reproduce: as in 6.36, with a build of each version, for example `lm_generate --ckpt gpt2.ckpt --prompts "…|…" --tokens 200 --top-k 40 --kv-device gpu --gen-precision bf16`.
 
 ---
 

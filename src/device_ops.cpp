@@ -5,6 +5,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include "cuda_kernels.h"
 #include "nn/ops.h"
@@ -253,6 +254,51 @@ std::vector<int> argmax_rows(const Tensor& logits) {
     }
     ops::cuda_detail::device_free(d, bytes);
     return best;
+}
+
+TopKRows top_k_rows(const Tensor& logits, int k, int cap) {
+    const int S = logits.rows(), V = logits.cols();
+    TopKRows out;
+    out.ids.resize(static_cast<size_t>(S));
+    out.logits.resize(static_cast<size_t>(S));
+    if (!S) return out;
+    if (k < 1 || k > V || cap < k) throw std::invalid_argument("top_k_rows: need 1 <= k <= V and cap >= k");
+    // One buffer, one copy back: the values, then the ids, then the counts.
+    const size_t n = static_cast<size_t>(S) * static_cast<size_t>(cap);
+    const size_t bytes = n * sizeof(real) + (n + static_cast<size_t>(S)) * sizeof(int);
+    std::vector<unsigned char> host(bytes);
+    void* d = ops::cuda_detail::device_alloc(bytes);
+    try {
+        real* vals = static_cast<real*>(d);
+        int* ids = reinterpret_cast<int*>(vals + n);
+        cudak::top_k_rows(ids + n, ids, vals, logits.device_read(), S, V, k, cap);
+        ops::cuda_detail::copy_to_host(host.data(), d, bytes);
+    } catch (...) {
+        ops::cuda_detail::device_free(d, bytes);
+        throw;
+    }
+    ops::cuda_detail::device_free(d, bytes);
+    const real* vals = reinterpret_cast<const real*>(host.data());
+    const int* ids = reinterpret_cast<const int*>(vals + n);
+    const int* count = ids + n;
+    for (int s = 0; s < S; ++s) {
+        const int c = count[s];
+        if (c < 0 || c > cap) continue;
+        // The kernel collects in no particular order: sort by id.
+        std::vector<std::pair<int, real>> row;
+        for (int i = 0; i < c; ++i) {
+            const size_t at = static_cast<size_t>(s) * cap + static_cast<size_t>(i);
+            row.emplace_back(ids[at], vals[at]);
+        }
+        std::sort(row.begin(), row.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+        auto& oi = out.ids[static_cast<size_t>(s)];
+        auto& ov = out.logits[static_cast<size_t>(s)];
+        for (const auto& p : row) {
+            oi.push_back(p.first);
+            ov.push_back(p.second);
+        }
+    }
+    return out;
 }
 
 Tensor layernorm_inference(const Tensor& x, const Tensor& gamma, const Tensor& beta, real eps) {

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 
@@ -126,6 +127,72 @@ int sample_token_u(Tensor& logits, const SamplingOptions& opt, double u) {
     return V - 1;
 }
 
+namespace {
+real sampling_temperature(real t) { return t > real(0) ? t : real(1e-6); }
+// ops::softmax_row's cut: below it exp is exactly 0 in `real` (and is skipped).
+real softmax_cut() {
+    static const real cut = std::log(std::numeric_limits<real>::denorm_min()) - real(2);
+    return cut;
+}
+real candidates_max(const TopKRow& row, real temp) {
+    real mx = row.logits[0] / temp;
+    for (size_t i = 1; i < row.logits.size(); ++i) mx = std::max(mx, row.logits[i] / temp);
+    return mx;
+}
+}  // namespace
+
+bool top_k_exact(const TopKRow& row, real temperature) {
+    if (row.ids.empty() || row.ids.size() != row.logits.size()) return false;
+    for (real l : row.logits)
+        if (!std::isfinite(l)) return false;
+    const real temp = sampling_temperature(temperature);
+    // The largest logit is a candidate, so this is softmax_row's maximum; a
+    // dropped logit's exponent there is -1e9 / temp - mx.
+    return real(-1e9) / temp - candidates_max(row, temp) < softmax_cut();
+}
+
+int sample_top_k_u(const TopKRow& row, int V, const SamplingOptions& opt, double u) {
+    // sample_token_u's steps after the top-k cut, over the candidates in id
+    // order; the dropped logits add exact zeros there, here they are left out.
+    const size_t n = row.ids.size();
+    const real temp = sampling_temperature(opt.temperature);
+    const real mx = candidates_max(row, temp), cut = softmax_cut();
+    std::vector<real> probs(n);
+    real sum = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const real z = row.logits[i] / temp - mx;
+        probs[i] = z < cut ? real(0) : std::exp(z);
+        sum += probs[i];
+    }
+    for (size_t i = 0; i < n; ++i) probs[i] /= sum;
+    if (opt.top_p > real(0) && opt.top_p < real(1)) {
+        std::vector<size_t> order(n);
+        std::iota(order.begin(), order.end(), size_t(0));
+        std::sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return probs[a] != probs[b] ? probs[a] > probs[b] : row.ids[a] < row.ids[b];
+        });
+        double kept = 0.0;
+        size_t m = 0;
+        while (m < n && (m == 0 || kept < static_cast<double>(opt.top_p))) kept += probs[order[m++]];
+        for (size_t i = m; i < n; ++i) probs[order[i]] = real(0);
+        double r = u * kept, acc = 0.0;
+        int last = row.ids[order[0]];
+        for (size_t i = 0; i < n; ++i) {
+            if (probs[i] == real(0)) continue;
+            last = row.ids[i];
+            acc += probs[i];
+            if (r < acc) return row.ids[i];
+        }
+        return last;
+    }
+    double r = u, acc = 0.0;
+    for (size_t i = 0; i < n; ++i) {
+        acc += probs[i];
+        if (r < acc) return row.ids[i];
+    }
+    return V - 1;
+}
+
 std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max_new_tokens,
                           const SamplingOptions& opt, Rng& rng) {
     const bool controls = opt.repetition_penalty != real(1) || opt.no_repeat_ngram > 0;
@@ -133,15 +200,22 @@ std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max
     // Greedy without repetition controls: the model may pick the token where
     // the logits are (chapter 6.36). The random number is drawn all the same.
     const bool greedy = opt.use_cache && opt.top_k == 1 && !controls;
+    // Top-k the same way: only the candidates come back (chapter 6.37).
+    const int V = model.vocab_size();
+    const bool topk = opt.use_cache && opt.top_k > 1 && opt.top_k < V && !controls;
     for (int step = 0; step < max_new_tokens; ++step) {
         Tensor logits;
         int best = -1;
-        bool picked = false;
+        TopKRow cand;
+        bool picked = false, top = false;
         if (!opt.use_cache) {
             logits = model.next_token_logits(prompt);  // recompute the full context
         } else if (step == 0) {
             logits = model.begin_generation(prompt);   // prefill (fills the KV cache)
-        } else if (!(greedy && (picked = model.continue_generation_greedy(prompt.back(), best, logits)))) {
+        } else if (greedy && (picked = model.continue_generation_greedy(prompt.back(), best, logits))) {
+        } else if (topk && (top = model.continue_generation_top_k(prompt.back(), opt.top_k, opt.temperature, cand,
+                                                                 logits))) {
+        } else {
             logits = model.continue_generation(prompt.back());  // one new token
         }
         if (controls) apply_repetition_controls(logits, prompt, from, opt);
@@ -149,6 +223,8 @@ std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max
         if (picked && best >= 0) {
             rng.uniform01();
             tok = best;
+        } else if (top && !cand.ids.empty()) {
+            tok = sample_top_k_u(cand, V, opt, rng.uniform01());
         } else {
             tok = sample_token(logits, opt, rng);
         }
@@ -170,10 +246,13 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
         for (size_t i = 0; i < prompts.size(); ++i) from[i] = prompts[i].size();
     size_t running = prompts.size();
     const bool greedy = opt.use_cache && opt.top_k == 1 && !controls;  // see generate()
+    const int V = model.vocab_size();
+    const bool topk = opt.use_cache && opt.top_k > 1 && opt.top_k < V && !controls;
     std::vector<int> best;
+    std::vector<TopKRow> cand;
     for (int step = 0; step < max_new_tokens && running > 0; ++step) {
         std::vector<Tensor> logits;
-        bool picked = false;
+        bool picked = false, top = false;
         if (!opt.use_cache) {
             for (auto& p : prompts) logits.push_back(model.next_token_logits(p));
         } else if (step == 0) {
@@ -181,8 +260,12 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
         } else {
             std::vector<int> last;
             for (size_t i = 0; i < prompts.size(); ++i) last.push_back(done[i] ? fed[i] : prompts[i].back());
-            if (!(greedy && (picked = model.continue_generation_batch_greedy(last, best, logits))))
+            if (greedy && (picked = model.continue_generation_batch_greedy(last, best, logits))) {
+            } else if (topk && (top = model.continue_generation_batch_top_k(last, opt.top_k, opt.temperature, cand,
+                                                                            logits))) {
+            } else {
                 logits = model.continue_generation_batch(last);
+            }
         }
         // Random numbers in sequence order, as if sampled one after the other;
         // then each sequence is sampled on its own thread (GPT-2, 8 sequences:
@@ -197,11 +280,16 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
         std::vector<int> toks(prompts.size(), 0);
         const int A = static_cast<int>(active.size());
         const long long work = static_cast<long long>(A) * (logits.empty() ? 0 : static_cast<long long>(logits[0].size()));
+        // (With the candidates only, logits is empty and the loop runs on one thread.)
 #pragma omp parallel for schedule(dynamic, 1) if (A > 1 && work >= (1LL << 16))
         for (int a = 0; a < A; ++a) {
             const size_t i = static_cast<size_t>(active[static_cast<size_t>(a)]);
             if (picked && best[i] >= 0) {
                 toks[i] = best[i];
+                continue;
+            }
+            if (top && !cand[i].ids.empty()) {
+                toks[i] = sample_top_k_u(cand[i], V, opt, u[i]);
                 continue;
             }
             if (controls) apply_repetition_controls(logits[i], prompts[i], from[i], opt);

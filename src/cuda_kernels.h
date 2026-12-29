@@ -104,6 +104,13 @@ int kv_max_head_size();
 // (the cases sample_token_u leaves to its general path).
 void argmax_rows(int* out, const real* z, int S, int V);
 
+// Top-k sampling without the logits on the host (chapter 6.37): for row s of
+// z [S, V], every value at least the k-th largest (1 <= k <= V; ties with the
+// k-th included), as ids[s * cap + i] and vals[s * cap + i] for i below
+// min(count[s], cap), in no particular order. count[s] is how many there are
+// (it may exceed cap), or -1 when a value of the row is not finite.
+void top_k_rows(int* count, int* ids, real* vals, const real* z, int S, int V, int k, int cap);
+
 // The stream for all kernel launches (null: the default stream). Set only by
 // ops::cuda_detail::graph_begin / graph_end.
 void set_stream(void* stream);

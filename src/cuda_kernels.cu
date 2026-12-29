@@ -897,6 +897,98 @@ void argmax_rows(int* out, const real* z, int S, int V) {
     check_launch("argmax_rows");
 }
 
+namespace {
+// Top-k sampling without the logits on the host (chapter 6.37). One block per
+// row finds the exact k-th largest value by radix select: each value gets an
+// unsigned key that orders like the value (-0 counts as +0), and the key of
+// the k-th largest is fixed one byte at a time, from the top, by a histogram
+// of the values that match the bytes fixed so far. A last pass collects every
+// value whose key is at least that key (the k largest and any ties with the
+// k-th), in no particular order.
+constexpr int kTopThreads = 1024;
+
+#ifndef NN_REAL_DOUBLE
+using TopKey = unsigned int;
+__device__ inline TopKey order_key(float x) {
+    unsigned int u = __float_as_uint(x);
+    if ((u & 0x7fffffffu) == 0) u = 0;  // -0 == +0
+    return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+#else
+using TopKey = unsigned long long;
+__device__ inline TopKey order_key(double x) {
+    unsigned long long u = static_cast<unsigned long long>(__double_as_longlong(x));
+    if ((u & 0x7fffffffffffffffull) == 0) u = 0;
+    return (u >> 63) ? ~u : (u | (1ull << 63));
+}
+#endif
+
+__global__ void k_top_k_rows(int* count, int* ids, real* vals, const real* z, int V, int k, int cap) {
+    __shared__ unsigned int hist[256];
+    __shared__ unsigned int suffix[256];
+    __shared__ int sel, krem, bad, found;
+    const real* row = z + static_cast<size_t>(blockIdx.x) * V;
+    const int t = threadIdx.x;
+    if (t == 0) {
+        krem = k;
+        bad = 0;
+        found = 0;
+    }
+    using K = TopKey;
+    K prefix = 0, mask = 0;
+    for (int d = static_cast<int>(sizeof(K)) - 1; d >= 0; --d) {
+        const int shift = d * 8;
+        if (t < 256) hist[t] = 0;
+        __syncthreads();
+        for (int v = t; v < V; v += blockDim.x) {
+            const real x = row[v];
+            if (d == static_cast<int>(sizeof(K)) - 1 && !isfinite(x)) bad = 1;
+            const K key = order_key(x);
+            if ((key & mask) == prefix) atomicAdd(&hist[static_cast<unsigned int>(key >> shift) & 255u], 1u);
+        }
+        __syncthreads();
+        // suffix[b] = values in bins b..255; the k-th largest is in the bin b
+        // with suffix[b] >= krem > suffix[b + 1].
+        if (t < 256) suffix[t] = hist[t];
+        __syncthreads();
+        for (int off = 1; off < 256; off *= 2) {
+            const unsigned int add = (t < 256 && t + off < 256) ? suffix[t + off] : 0u;
+            __syncthreads();
+            if (t < 256) suffix[t] += add;
+            __syncthreads();
+        }
+        if (t < 256) {
+            const unsigned int above = t < 255 ? suffix[t + 1] : 0u;
+            if (above < static_cast<unsigned int>(krem) && suffix[t] >= static_cast<unsigned int>(krem)) sel = t;
+        }
+        __syncthreads();
+        const int b = sel;
+        if (t == 0) krem -= static_cast<int>(b < 255 ? suffix[b + 1] : 0u);
+        prefix |= static_cast<K>(b) << shift;
+        mask |= static_cast<K>(255) << shift;
+        __syncthreads();
+    }
+    for (int v = t; v < V; v += blockDim.x) {
+        const real x = row[v];
+        if (order_key(x) >= prefix) {
+            const int p = atomicAdd(&found, 1);
+            if (p < cap) {
+                ids[static_cast<size_t>(blockIdx.x) * cap + p] = v;
+                vals[static_cast<size_t>(blockIdx.x) * cap + p] = x;
+            }
+        }
+    }
+    __syncthreads();
+    if (t == 0) count[blockIdx.x] = bad ? -1 : found;
+}
+}  // namespace
+
+void top_k_rows(int* count, int* ids, real* vals, const real* z, int S, int V, int k, int cap) {
+    if (S <= 0) return;
+    k_top_k_rows<<<S, kTopThreads, 0, g_stream>>>(count, ids, vals, z, V, k, cap);
+    check_launch("top_k_rows");
+}
+
 void kv_shift(real* dst, const real* src, int blocks, int cap, int rows, int C) {
     const size_t total = static_cast<size_t>(rows > 1 ? rows - 1 : 0) * C * blocks;
     if (!total) return;
