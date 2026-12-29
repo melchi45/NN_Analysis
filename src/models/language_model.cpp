@@ -1,6 +1,7 @@
 #include "nn/models/language_model.h"
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <stdexcept>
 
@@ -53,7 +54,31 @@ void apply_repetition_controls(Tensor& logits, const std::vector<int>& seq, size
 }
 
 int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng) {
+    // The random number is drawn first: nothing else here uses rng.
+    return sample_token_u(logits, opt, rng.uniform01());
+}
+
+int sample_token_u(Tensor& logits, const SamplingOptions& opt, double u) {
     const int V = static_cast<int>(logits.size());
+    if (opt.top_k == 1 && V > 0) {
+        // Greedy. With one largest logit, the steps below keep only it, give it
+        // probability exactly 1 and return it for every u: find it directly
+        // (GPT-2: one pass over 50,257 logits instead of a selection, a softmax
+        // and a sum). Ties and non-finite values take the general path.
+        const real* z = logits.data();
+        int best = 0;
+        bool tie = false, finite = std::isfinite(z[0]);
+        for (int v = 1; v < V; ++v) {
+            finite = finite && std::isfinite(z[v]);
+            if (z[v] > z[best]) {
+                best = v;
+                tie = false;
+            } else if (z[v] == z[best]) {
+                tie = true;
+            }
+        }
+        if (finite && !tie) return best;
+    }
     if (opt.top_k > 0 && opt.top_k < V) {
         // Keep only the k most likely tokens
         std::vector<real> sorted(logits.data(), logits.data() + V);
@@ -82,7 +107,7 @@ int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng) {
         while (n < order.size() && (n == 0 || kept < static_cast<double>(opt.top_p)))
             kept += probs[static_cast<size_t>(order[n++])];
         for (size_t i = n; i < order.size(); ++i) probs[static_cast<size_t>(order[i])] = real(0);
-        double r = rng.uniform01() * kept, acc = 0.0;
+        double r = u * kept, acc = 0.0;
         int last = order[0];
         for (int v = 0; v < V; ++v) {
             if (probs[static_cast<size_t>(v)] == real(0)) continue;
@@ -93,7 +118,7 @@ int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng) {
         return last;
     }
     // Sample from the categorical distribution
-    double r = rng.uniform01(), acc = 0.0;
+    double r = u, acc = 0.0;
     for (int v = 0; v < V; ++v) {
         acc += probs[static_cast<size_t>(v)];
         if (r < acc) return v;
@@ -144,10 +169,28 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
             for (size_t i = 0; i < prompts.size(); ++i) last.push_back(done[i] ? fed[i] : prompts[i].back());
             logits = model.continue_generation_batch(last);
         }
+        // Random numbers in sequence order, as if sampled one after the other;
+        // then each sequence is sampled on its own thread (GPT-2, 8 sequences:
+        // 3.7 ms per step one after the other, chapter 6.35).
+        std::vector<int> active;
+        std::vector<double> u(prompts.size(), 0.0);
+        for (size_t i = 0; i < prompts.size(); ++i)
+            if (!done[i]) {
+                active.push_back(static_cast<int>(i));
+                u[i] = rng.uniform01();
+            }
+        std::vector<int> toks(prompts.size(), 0);
+        const int A = static_cast<int>(active.size());
+        const long long work = static_cast<long long>(A) * (logits.empty() ? 0 : static_cast<long long>(logits[0].size()));
+#pragma omp parallel for schedule(dynamic, 1) if (A > 1 && work >= (1LL << 16))
+        for (int a = 0; a < A; ++a) {
+            const size_t i = static_cast<size_t>(active[static_cast<size_t>(a)]);
+            if (controls) apply_repetition_controls(logits[i], prompts[i], from[i], opt);
+            toks[i] = sample_token_u(logits[i], opt, u[i]);
+        }
         for (size_t i = 0; i < prompts.size(); ++i) {
             if (done[i]) continue;
-            if (controls) apply_repetition_controls(logits[i], prompts[i], from[i], opt);
-            const int tok = sample_token(logits[i], opt, rng);
+            const int tok = toks[i];
             prompts[i].push_back(tok);
             fed[i] = tok;
             if (std::find(opt.stop_tokens.begin(), opt.stop_tokens.end(), tok) != opt.stop_tokens.end()) {

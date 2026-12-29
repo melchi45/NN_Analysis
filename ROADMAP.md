@@ -37,7 +37,8 @@ Last updated: 2026-12-29.
 | M6 step 4: 29 M base model from scratch on TinyStories (`--val-text`, BPE and encoding of multi-GB text on all threads) | merged (PR #33): exact held-out loss 1.297 nats/token after 4.85 h on one GPU; coherent simple stories | sections 3.3, 5.4, 6.31 |
 | KV cache on the GPU (`--kv-device`) | merged (PR #34): generation 2.4–2.9× faster than the CPU from 29 M parameters (GPT-2 small 163 tokens/s), same greedy text | sections 4.10, 5.2, 5.4, 6.32, 8.31 |
 | Fused kernels and a CUDA graph per decoding step; top-k sampling without slow exponentials | merged (PR #35): GPT-2 small 224 tokens/s (925 for 8 prompts), TinyStories 729; logits equal bit for bit | sections 4.10, 5.4, 6.33, 8.32 |
-| 16-bit weights for generation (`--gen-precision bf16\|fp16`) | this PR: GPT-2 small 325 tokens/s (1.44×), batch of 8 1.1×; held-out loss unchanged to four digits; fp16 keeps the greedy text of fp32 | sections 4.10, 5.4, 6.34, 8.33 |
+| 16-bit weights for generation (`--gen-precision bf16\|fp16`) | merged (PR #36): GPT-2 small 325 tokens/s (1.44×), batch of 8 1.1×; held-out loss unchanged to four digits; fp16 keeps the greedy text of fp32 | sections 4.10, 5.4, 6.34, 8.33 |
+| Batch sampling in parallel, greedy in one pass | this PR: GPT-2 small, 8 prompts, 1,935 tokens/s in bf16 (1.78×), 1,551 in fp32; the same tokens | sections 3.7, 4.17, 6.35 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
 **Folded into step 3:** the CPU loops read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called after the cheap checks. 6.13 finds no measurable difference either way.
@@ -45,7 +46,7 @@ Last updated: 2026-12-29.
 **Known gaps:**
 
 - CI builds and tests the CUDA configuration on runners without a GPU (chapter 7.1 ⑤), so the GPU path itself (`test_cuda`) is still checked only on a local GPU.
-- **Closed (2026-12-28, chapter 6.32).** Generation with the KV cache ran on the CPU only (6.14). The cache now lives in GPU memory with `--kv-device gpu` (`auto` from $2^{23}$ multiply-adds per token). Fused kernels and a CUDA graph per decoding step followed (2026-12-28, chapter 6.33): one launch per token. A step's GPU work was then at the memory bandwidth of the fp32 weights; 16-bit weights for generation (2026-12-29, chapter 6.34, opt-in) read half the bytes: 1.4× for GPT-2 small. Batches gain less (1.1×), not yet profiled.
+- **Closed (2026-12-28, chapter 6.32).** Generation with the KV cache ran on the CPU only (6.14). The cache now lives in GPU memory with `--kv-device gpu` (`auto` from $2^{23}$ multiply-adds per token). Fused kernels and a CUDA graph per decoding step followed (2026-12-28, chapter 6.33): one launch per token. A step's GPU work was then at the memory bandwidth of the fp32 weights; 16-bit weights for generation (2026-12-29, chapter 6.34, opt-in) read half the bytes: 1.4× for GPT-2 small. Batches gained less (1.1×) until the host's sampling was made parallel (2026-12-29, chapter 6.35): now 1.25×. What is left on the host is the 1.6 MB logits copy per step (6.35, observation 3).
 - `bench.json` in the working tree is a local `nn_bench --json` run; it is not tracked and not compared with anything yet.
 
 ## Plan

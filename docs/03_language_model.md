@@ -194,7 +194,7 @@ repeat:
 ```
 
 - **Temperature** $\tau$[^temperature]: $\mathrm{softmax}(z/\tau)$. With $\tau<1$ the distribution gets sharper (safe but repetitive text); with $\tau>1$ it gets flatter (creative but more errors).
-- **Top-k**: sample only among the k most likely tokens[^topk], so unlikely odd characters do not slip in. `top_k=1` always picks the maximum (greedy decoding); a test checks that it is deterministic.
+- **Top-k**: sample only among the k most likely tokens[^topk], so unlikely odd characters do not slip in. `top_k=1` always picks the maximum (greedy decoding); a test checks that it is deterministic. With a single largest logit, top-k keeps only it, the softmax gives it probability exactly 1, and the draw returns it whatever the random number; `sample_token` then finds it in one pass over the logits and skips the selection, the softmax and the sum (ties still take the full path). It still draws its one random number, so the random stream after it is the same (chapter 6.35).
 - **Top-p (nucleus)**[^holtzman]: sort the tokens by probability (after the temperature), keep the smallest set $S$ whose probabilities add up to at least $p$, and sample from it renormalized:
 
 $$

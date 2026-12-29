@@ -356,6 +356,64 @@ static void TestBatchGeneration() {
     }
 }
 
+// The faster sampling of 6.35 gives the same tokens: greedy (top_k = 1) finds
+// the single largest logit directly, ties still go through the general path,
+// and generate_batch, which samples the sequences of a step in parallel, gives
+// the tokens of sampling them one after the other from the same rng.
+static void TestSamplingFastPaths() {
+    std::printf("[sampling fast paths]\n");
+    Rng rng(77);
+    const int V = 5000;
+    SamplingOptions greedy, nucleus;
+    greedy.top_k = 1;
+    nucleus.top_p = real(1e-6);  // no top-k: the general path, keeps only the largest
+    bool argmax_ok = true, tie_ok = true;
+    for (int t = 0; t < 50; ++t) {
+        Tensor z({V});
+        rng.fill_uniform(z, -5, 5);
+        int best = 0;
+        for (int v = 1; v < V; ++v)
+            if (z[static_cast<size_t>(v)] > z[static_cast<size_t>(best)]) best = v;
+        Rng a(t), b(t);
+        argmax_ok = argmax_ok && sample_token(z, greedy, a) == best && sample_token(z, nucleus, b) == best;
+        argmax_ok = argmax_ok && a.uniform01() == b.uniform01();  // one draw each, as before
+        const int other = (best + 1 + t) % V;
+        z[static_cast<size_t>(other)] = z[static_cast<size_t>(best)];  // a tie: either may be drawn
+        const int tok = sample_token(z, greedy, a);
+        tie_ok = tie_ok && (tok == best || tok == other);
+    }
+    std::printf("  greedy = argmax %s, ties %s\n", argmax_ok ? "yes" : "NO", tie_ok ? "ok" : "FAIL");
+    CHECK(argmax_ok);
+    CHECK(tie_ok);
+    // Large enough vocabulary that generate_batch samples in parallel.
+    Rng init(5);
+    MiniGPT model(SmallGPT(16384, 8, 1, 0), init);
+    model.set_training(false);
+    const std::vector<std::vector<int>> prompts = {{1}, {2, 3, 4}, {5, 6}, {7}, {8, 9, 10}};
+    SamplingOptions so;
+    so.temperature = real(1.0);
+    so.top_k = 50;
+    for (int run = 0; run < 2; ++run) {
+        if (run == 1) so.top_k = 1;
+        Rng rb(9);
+        const std::vector<std::vector<int>> batch = generate_batch(model, prompts, 10, so, rb);
+        // Reference: the same steps, sampled one after the other.
+        Rng rs(9);
+        std::vector<std::vector<int>> seq = prompts;
+        std::vector<Tensor> lg = model.begin_generation_batch(seq);
+        for (int step = 0; step < 10; ++step) {
+            if (step > 0) {
+                std::vector<int> last;
+                for (auto& s : seq) last.push_back(s.back());
+                lg = model.continue_generation_batch(last);
+            }
+            for (size_t i = 0; i < seq.size(); ++i) seq[i].push_back(sample_token(lg[i], so, rs));
+        }
+        std::printf("  top_k=%d: parallel batch == one after the other %s\n", so.top_k, batch == seq ? "yes" : "NO");
+        CHECK(batch == seq);
+    }
+}
+
 // BPE: lossless round trip, deterministic training, vocabulary size, and
 // save/load through a checkpoint.
 static void TestBpe(const std::string& dir) {
@@ -1172,6 +1230,7 @@ int main(int argc, char** argv) {
     TestBatchedPrefill();
     TestBpe(dir);
     TestTopP();
+    TestSamplingFastPaths();
     TestRepetitionControls();
     TestByteBpe(dir);
     TestGpt2Import(dir);
