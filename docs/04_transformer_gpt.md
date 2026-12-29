@@ -317,7 +317,7 @@ Because rotations compose, $R(p\theta)^\top R(s\theta) = R((s-p)\theta)$, the sc
 
 Prefill and the steps use the same packed form (`CausalSelfAttention::forward_cached_packed`): sequence $s$ brings $n_s$ new rows (the prompt length for the prefill, 1 for a step), the projections run once over all rows, and row $t$ of sequence $s$ attends to the first $\text{past}_s + t + 1$ rows of cache $s$. The linear layers compute every output row from its input row alone, in a fixed order, so the logits equal those of prefilling each prompt on its own **bit for bit** (`TestBatchedPrefill`, maximum difference 0).
 
-Sampling draws the sequences in order 0..N-1 from one RNG. With greedy decoding the batched result is identical to generating each prompt separately; a test checks this for learned positions and RoPE, across the window boundary. The speed-up comes from turning N matrix-vector products into one matrix-matrix product (chapter 6.9), and for the prefill from one larger matrix product instead of N smaller ones (chapter 6.20).
+Sampling draws the sequences in order 0..N-1 from one RNG. Each sequence takes its random number in that order, and the sequences are then sampled on parallel threads (`sample_token_u`): the same tokens as sampling them one after the other, but for GPT-2's 50,257 tokens and 8 sequences 0.26 ms per step instead of 3.7 ms (chapter 6.35). With greedy decoding the batched result is identical to generating each prompt separately; a test checks this for learned positions and RoPE, across the window boundary. The speed-up comes from turning N matrix-vector products into one matrix-matrix product (chapter 6.9), and for the prefill from one larger matrix product instead of N smaller ones (chapter 6.20).
 
 ---
 

@@ -988,7 +988,7 @@ sequenceDiagram
     B->>C: fill cache i with the keys and values of prompt i
     M->>M: ln_f and head on the last row of each prompt only
     M-->>G: logits for every sequence
-    G->>G: sample next token of sequence 0, 1, ..., N-1
+    G->>G: draw random numbers for sequences 0, 1, ..., N-1 in order, then sample them in parallel
     loop every further step
         G->>M: continue_generation_batch(last tokens)
         M->>C: full cache? RoPE: drop oldest row. Learned positions: rebuild
@@ -1002,7 +1002,7 @@ sequenceDiagram
             B-->>M: x (N x 1 x C)
         end
         M-->>G: N rows of logits
-        G->>G: sample next token of sequence 0, 1, ..., N-1
+        G->>G: draw random numbers in order, sample the N sequences in parallel
     end
 ```
 
@@ -1010,7 +1010,7 @@ sequenceDiagram
 
 - **Why it is faster.** For one sequence, each projection is a matrix-vector product, which is limited by reading the weight matrix from memory. For N sequences, the same weight matrix is read once and used N times (a matrix-matrix product), so the cost per token drops (chapter 6.9).
 - **Different prompt lengths** need no padding (messages 2–5): the positions of all prompts are packed one after another, and each row attends only to the rows of its own prompt. Only the last row of each prompt goes through `ln_f` and the head. The steps use the same packed call with one row per sequence.
-- **Same result as one by one.** Each row goes through exactly the same arithmetic as in single-sequence generation, and the tokens are sampled in a fixed order from one RNG. With greedy decoding the output equals separate `generate()` calls (`TestBatchGeneration`).
+- **Same result as one by one.** Each row goes through exactly the same arithmetic as in single-sequence generation, and the random numbers are drawn in a fixed order from one RNG; the sampling itself then runs on parallel threads, which gives the same tokens (chapter 6.35, `TestSamplingFastPaths`). With greedy decoding the output equals separate `generate()` calls (`TestBatchGeneration`).
 
 ---
 

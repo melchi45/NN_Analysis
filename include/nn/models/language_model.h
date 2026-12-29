@@ -101,6 +101,10 @@ void apply_repetition_controls(Tensor& logits, const std::vector<int>& seq, size
 // temperature, top-p on the probabilities, then a categorical sample from
 // what is left (renormalized).
 int sample_token(Tensor logits, const SamplingOptions& opt, Rng& rng);
+// The same with the random number u in [0, 1) drawn by the caller (sample_token
+// draws exactly one, rng.uniform01()); logits are overwritten. With top_k = 1
+// and a single largest logit the answer is that token, found in one pass.
+int sample_token_u(Tensor& logits, const SamplingOptions& opt, double u);
 
 // Autoregressive generation: repeatedly predict, sample and append a token,
 // until max_new_tokens or a token of opt.stop_tokens.
@@ -108,8 +112,10 @@ std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max
                           const SamplingOptions& opt, Rng& rng);
 
 // Several prompts at once. At every step the sequences that have not stopped
-// are sampled in order 0..N-1 from the shared rng. With greedy sampling (top_k = 1) the result
-// equals calling generate() on each prompt separately.
+// are sampled in order 0..N-1 from the shared rng: each draws its random number
+// in that order, then the sequences are sampled in parallel (the same tokens as
+// one after the other). With greedy sampling (top_k = 1) the result equals
+// calling generate() on each prompt separately.
 std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<std::vector<int>> prompts,
                                              int max_new_tokens, const SamplingOptions& opt, Rng& rng);
 

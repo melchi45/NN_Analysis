@@ -205,6 +205,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | + | KV cache on the GPU (6.32) | GPT-2 small: 163 instead of 69 tokens/s for one sequence, 402 instead of 183 for 8; same greedy text |
 | + | fused kernels, a CUDA graph per step, top-k without slow exponentials (6.33) | GPT-2 small: 224 tokens/s for one sequence, 925 for 8 (6.32: 163 and 402); same logits bit for bit |
 | + | 16-bit weights for generation, `--gen-precision` (6.34) | GPT-2 small: 325 instead of 225 tokens/s for one sequence (bf16; fp16 321); held-out loss unchanged to four digits |
+| + | batch sampling in parallel, greedy in one pass (6.35) | GPT-2 small, 8 prompts: 1,935 instead of 1,087 tokens/s (bf16); same tokens |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1550,11 +1551,52 @@ Chapter 6.33 left a decoding step on the GPU bound by memory bandwidth: its prod
 ### Observations
 
 1. **The gain follows the share of weight reading in a step.** From C768 on (GPT-2 shape, GPT-2 small) a step mostly reads weights, and 16 bits give 1.4×. GPT-2's step gets 1.4 ms shorter (4.4 → 3.1 ms), a bit more than reading 247 MB fewer at the 214 GB/s of 6.33 would save (1.15 ms). For the smaller models the fixed costs dominate: the host's sampling and bookkeeping, and the launches. C256 L4 gets slower, because each product adds a launch that rounds its input, and its matrices are too small to repay it.
-2. **Batches gain less.** A batch of 8 reads the weights once per step as well, but samples 8 times on the host, so reading is a smaller share of the step. GPT-2 saves 0.8 ms per batch step, against 1.4 ms for one sequence; a profile would tell whether cuBLAS's 16-bit kernels for 8 rows are slower than for one.
+2. **Batches gain less.** A batch of 8 reads the weights once per step as well, but samples 8 times on the host, so reading is a smaller share of the step. GPT-2 saves 0.8 ms per batch step, against 1.4 ms for one sequence. (Chapter 6.35 profiled it: the host's sampling took 3.7 ms per step; sampled in parallel, bf16 gains 1.25× in a batch.)
 3. **fp16 is the better default for generation here.** It is as fast as bf16 and three bits more precise: the greedy outputs of GPT-2 and TinyStories equal fp32, and the logits move 8× less. Its narrower range does not matter in these products, whose inputs are LayerNorm outputs, attention outputs and GELU outputs. bf16 keeps float's range, which is what training needs (6.30), not generation. Both stay options: fp32 remains the default, so the logits match the CPU.
 4. **The copy costs memory, not time.** The 16-bit weights sit next to the float ones on the GPU (+248 MB for GPT-2 small), because the embedding gather and the prefill still read float weights. They are rounded again on the GPU after each new prompt, in a few milliseconds for GPT-2 small, so samples taken during training see the current weights.
 
 Reproduce: `lm_generate --ckpt CKPT --prompt "Once upon a time" --tokens 500 --top-k 1 --kv-device gpu --gen-precision fp32|bf16|fp16`; the batch with `--prompts "A|B|...|H" --tokens 200`; `lm_eval --ckpt ts30m.ckpt --text TinyStoriesV2-GPT4-valid.txt --max-tokens 1000000 --precision fp32|bf16|fp16`. Models as in 6.32.
+
+## 6.35 Sampling a batch in parallel, and greedy in one pass
+
+Chapter 6.34 found that a batch of 8 gained only 1.1× from 16-bit weights. A profile of one GPT-2 step (Nsight Systems, batch of 8, bf16) shows why: the GPU works 2.4 ms per step and the logits come back in 0.13 ms, but the host then spends about 4 ms before the next step starts. That time is the sampling: 3.7 ms per step for 8 sequences, measured with a timer around the loop, even with greedy decoding (`--top-k 1`). For each sequence `sample_token` selected the k best of 50,257 logits (`nth_element`), ran a softmax over all of them and summed the probabilities, one sequence after the other.
+
+Two changes, neither of which changes a token (section 3.7, section 4.17):
+
+- **Greedy in one pass.** With `top_k = 1` and a single largest logit, the answer is that token whatever the random number. `sample_token` finds it in one pass; ties and non-finite logits take the full path. The random number is still drawn.
+- **The sequences of a step in parallel.** `generate_batch` draws each active sequence's random number in order, then samples the sequences on separate threads (`sample_token_u`, OpenMP, when there are at least $2^{16}$ logits in the step).
+
+With greedy decoding, sampling now takes 0.26 ms per GPT-2 step instead of 3.7 ms. Top-k 40 takes 0.73 ms.
+
+**Setup.** As in 6.34: Windows 11, Xeon w3-2535 (20 threads), MSVC 19.44 Release; RTX 2000 Ada Generation, CUDA 12.9; `lm_generate --kv-device gpu`, graph steps, greedy (`--top-k 1`) unless stated otherwise. Batch: 8 prompts, then 200 tokens each; single: "Once upon a time", then 500 tokens. "Before" is a build of master (6.34); before and after ran alternately, best of five each. The spread between runs was large, up to 2× for GPT-2's batch, so single runs are not comparable.
+
+| Batch of 8 | before, fp32 | after, fp32 | before, bf16 | after, bf16 | after / before (bf16) |
+|---|---|---|---|---|---|
+| C256 L4, char | 11,851 | 12,406 | 13,515 | 13,759 | 1.02× |
+| C384 L6, char | 7,397 | 7,049 | 8,130 | 8,210 | 1.01× |
+| TinyStories C512 L8 | 3,178 | 4,346 | 3,634 | **5,310** | 1.46× |
+| C768 L8, char | 3,382 | 3,436 | 4,391 | 4,353 | 0.99× |
+| GPT-2 shape C768 L12 | 1,693 | 2,083 | 2,099 | **2,746** | 1.31× |
+| GPT-2 small | 961 | 1,551 | 1,087 | **1,935** | 1.78× |
+| GPT-2 small, top-k 40 | 935 | 1,467 | | | |
+
+| Single sequence | before, fp32 | after, fp32 | before, bf16 | after, bf16 |
+|---|---|---|---|---|
+| TinyStories | 738 | 771 | 883 | **932** |
+| GPT-2 small | 225 | 239 | 313 | **348** |
+
+(tokens per second; the batch counts the tokens of all 8 sequences.)
+
+**Same tokens.** The greedy outputs of GPT-2 and TinyStories (fp32 and bf16, single and batch) are byte-identical to those of 6.34. `test_lm` checks three things: greedy equals the argmax of 50 random rows with 5,000 logits, and draws the same random number as before; ties still give one of the tied tokens; and `generate_batch` with the parallel sampling gives the tokens of sampling the same steps one after the other, with top-k 50 and with greedy decoding.
+
+### Observations
+
+1. **The gain follows the vocabulary.** Sampling costs grow with the number of logits. The character models (65 tokens) did not change. In a batch, TinyStories (8,192 tokens) gained 1.4–1.5×, the GPT-2 shape model (13,731 tokens) 1.2–1.3× and GPT-2 small (50,257 tokens) 1.6–1.8×. A single sequence gains 4–11 %: it has no other sequences to sample in parallel, only the one-pass greedy.
+2. **16-bit weights now pay off in a batch too.** After the change, bf16 is 1.25× fp32 for GPT-2's batch (6.34: 1.11×), because the host no longer hides the shorter GPU time. A step now takes about 3.2 ms: the model call 2.9 ms (2.4 ms of it on the GPU) and the sampling 0.26 ms.
+3. **What is left on the host.** About 0.5 ms of the model call is not GPU work: copying 1.6 MB of logits into pageable host memory and splitting them into one tensor per sequence. Pinned memory, or picking the greedy token on the GPU, would remove most of it. Neither is done here.
+4. **The CPU path gains a little.** With `NN_CUDA=0 --kv-device cpu`, GPT-2's batch of 8 runs at about 320 instead of 290 tokens/s, because the weight products dominate there.
+
+Reproduce: as in 6.34 (`lm_generate ... --prompts "A|B|...|H" --tokens 200 --top-k 1 --kv-device gpu --gen-precision fp32|bf16`), with a build of each version.
 
 ---
 
