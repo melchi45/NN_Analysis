@@ -1,0 +1,100 @@
+{"id": "fact-01", "category": "fact", "request": "프랑스의 수도는 어디인가요?", "reference": "프랑스의 수도는 파리입니다.", "include": [["파리", "paris"]], "exclude": ["런던", "베를린"]}
+{"id": "fact-02", "category": "fact", "request": "일본의 수도는 어디인가요?", "reference": "일본의 수도는 도쿄입니다.", "include": [["도쿄", "동경", "tokyo"]], "exclude": ["교토", "오사카"]}
+{"id": "fact-03", "category": "fact", "request": "대한민국의 수도는 어디인가요?", "reference": "대한민국의 수도는 서울입니다.", "include": [["서울"]], "exclude": ["부산", "평양"]}
+{"id": "fact-04", "category": "fact", "request": "태양계에서 가장 큰 행성은 무엇인가요?", "reference": "태양계에서 가장 큰 행성은 목성입니다.", "include": [["목성"]], "exclude": ["토성", "지구"]}
+{"id": "fact-05", "category": "fact", "request": "태양에 가장 가까운 행성은 무엇인가요?", "reference": "태양에 가장 가까운 행성은 수성입니다.", "include": [["수성"]], "exclude": ["금성", "화성"]}
+{"id": "fact-06", "category": "fact", "request": "붉은 행성으로 알려진 행성은 무엇인가요?", "reference": "붉은 행성으로 알려진 행성은 화성입니다.", "include": [["화성"]], "exclude": ["금성", "목성"]}
+{"id": "fact-07", "category": "fact", "request": "물의 화학식은 무엇인가요?", "reference": "물의 화학식은 H2O입니다.", "include": [["h2o"]]}
+{"id": "fact-08", "category": "fact", "request": "식물이 광합성을 위해 공기에서 흡수하는 기체는 무엇인가요?", "reference": "식물은 광합성을 위해 이산화탄소를 흡수합니다.", "include": [["이산화탄소", "co2"]]}
+{"id": "fact-09", "category": "fact", "request": "해수면에서 물은 섭씨 몇 도에서 끓나요?", "reference": "해수면에서 물은 섭씨 100도에서 끓습니다.", "include": [["100"]], "exclude": ["90도"]}
+{"id": "fact-10", "category": "fact", "request": "물은 섭씨 몇 도에서 어나요?", "reference": "물은 섭씨 0도에서 업니다.", "include": [["0도", "0 도", "영도"]], "exclude": ["100"]}
+{"id": "fact-11", "category": "fact", "request": "대륙은 모두 몇 개인가요?", "reference": "대륙은 모두 일곱 개입니다.", "include": [["7", "일곱"]], "exclude": ["다섯", "여섯"]}
+{"id": "fact-12", "category": "fact", "request": "일주일은 며칠인가요?", "reference": "일주일은 7일입니다.", "include": [["7", "일곱"]], "exclude": ["5일", "6일"]}
+{"id": "fact-13", "category": "fact", "request": "한 시간은 몇 분인가요?", "reference": "한 시간은 60분입니다.", "include": [["60", "육십"]], "exclude": ["100분"]}
+{"id": "fact-14", "category": "fact", "request": "거미의 다리는 몇 개인가요?", "reference": "거미의 다리는 여덟 개입니다.", "include": [["8", "여덟"]], "exclude": ["여섯", "열 개"]}
+{"id": "fact-15", "category": "fact", "request": "지구에서 가장 큰 바다는 무엇인가요?", "reference": "지구에서 가장 큰 바다는 태평양입니다.", "include": [["태평양"]], "exclude": ["대서양", "인도양"]}
+{"id": "fact-16", "category": "fact", "request": "남아메리카에서 가장 긴 강은 무엇인가요?", "reference": "남아메리카에서 가장 긴 강은 아마존강입니다.", "include": [["아마존"]]}
+{"id": "fact-17", "category": "fact", "request": "로미오와 줄리엣을 쓴 사람은 누구인가요?", "reference": "로미오와 줄리엣은 윌리엄 셰익스피어가 썼습니다.", "include": [["셰익스피어", "세익스피어", "shakespeare"]]}
+{"id": "fact-18", "category": "fact", "request": "모나리자를 그린 화가는 누구인가요?", "reference": "모나리자는 레오나르도 다빈치가 그렸습니다.", "include": [["다빈치", "다 빈치", "레오나르도"]], "exclude": ["피카소", "고흐"]}
+{"id": "fact-19", "category": "fact", "request": "한글을 만든 사람은 누구인가요?", "reference": "한글은 세종대왕이 만들었습니다.", "include": [["세종"]]}
+{"id": "fact-20", "category": "fact", "request": "상대성 이론을 제안한 사람은 누구인가요?", "reference": "상대성 이론은 알베르트 아인슈타인이 제안했습니다.", "include": [["아인슈타인"]], "exclude": ["뉴턴"]}
+{"id": "fact-21", "category": "fact", "request": "물이 어는 온도는 화씨 몇 도인가요?", "reference": "물은 화씨 32도에서 업니다.", "include": [["32"]]}
+{"id": "fact-22", "category": "fact", "request": "자연에서 가장 단단한 물질은 무엇인가요?", "reference": "자연에서 가장 단단한 물질은 다이아몬드입니다.", "include": [["다이아몬드"]]}
+{"id": "fact-23", "category": "fact", "request": "브라질에서 주로 쓰는 언어는 무엇인가요?", "reference": "브라질에서는 주로 포르투갈어를 씁니다.", "include": [["포르투갈어"]], "exclude": ["스페인어"]}
+{"id": "fact-24", "category": "fact", "request": "가장 큰 포유류는 무엇인가요?", "reference": "가장 큰 포유류는 대왕고래(흰긴수염고래)입니다.", "include": [["대왕고래", "흰긴수염고래", "청고래"]], "exclude": ["코끼리"]}
+{"id": "fact-25", "category": "fact", "request": "육각형의 변은 몇 개인가요?", "reference": "육각형의 변은 여섯 개입니다.", "include": [["6", "여섯"]], "exclude": ["다섯", "여덟"]}
+{"id": "fact-26", "category": "fact", "request": "81의 제곱근은 무엇인가요?", "reference": "81의 제곱근은 9입니다.", "include": [["9"]]}
+{"id": "fact-27", "category": "fact", "request": "꿀벌은 무엇을 만드나요?", "reference": "꿀벌은 꿀을 만듭니다.", "include": [["꿀을", "꿀이", "꿀은", "꿀입니다", "꿀과", "꿀,", "꿀.", "honey"]]}
+{"id": "fact-28", "category": "fact", "request": "'뜨겁다'의 반대말은 무엇인가요?", "reference": "'뜨겁다'의 반대말은 '차갑다'입니다.", "include": [["차갑", "차가운", "춥"]]}
+{"id": "fact-29", "category": "fact", "request": "제2차 세계 대전은 몇 년에 끝났나요?", "reference": "제2차 세계 대전은 1945년에 끝났습니다.", "include": [["1945"]], "exclude": ["1918", "1944"]}
+{"id": "fact-30", "category": "fact", "request": "일본의 화폐 단위는 무엇인가요?", "reference": "일본의 화폐 단위는 엔입니다.", "include": [["엔"]], "exclude": ["원화", "위안"]}
+{"id": "arith-01", "category": "arithmetic", "request": "7 더하기 5는 얼마인가요?", "reference": "7 더하기 5는 12입니다.", "include": [["12"]]}
+{"id": "arith-02", "category": "arithmetic", "request": "15 빼기 8은 얼마인가요?", "reference": "15 빼기 8은 7입니다.", "include": [["7"]]}
+{"id": "arith-03", "category": "arithmetic", "request": "6 곱하기 7은 얼마인가요?", "reference": "6 곱하기 7은 42입니다.", "include": [["42"]]}
+{"id": "arith-04", "category": "arithmetic", "request": "100 나누기 4는 얼마인가요?", "reference": "100 나누기 4는 25입니다.", "include": [["25"]]}
+{"id": "arith-05", "category": "arithmetic", "request": "9 곱하기 9는 얼마인가요?", "reference": "9 곱하기 9는 81입니다.", "include": [["81"]]}
+{"id": "arith-06", "category": "arithmetic", "request": "123 더하기 456은 얼마인가요?", "reference": "123 더하기 456은 579입니다.", "include": [["579"]]}
+{"id": "arith-07", "category": "arithmetic", "request": "사과 3개가 있는데 4개를 더 샀습니다. 사과는 모두 몇 개인가요?", "reference": "사과는 모두 7개입니다.", "include": [["7"]]}
+{"id": "arith-08", "category": "arithmetic", "request": "한 상자에 달걀이 12개 들어 있습니다. 세 상자에는 달걀이 몇 개인가요?", "reference": "세 상자에는 달걀이 36개 있습니다.", "include": [["36"]]}
+{"id": "arith-09", "category": "arithmetic", "request": "50의 절반은 얼마인가요?", "reference": "50의 절반은 25입니다.", "include": [["25"]]}
+{"id": "arith-10", "category": "arithmetic", "request": "2의 5제곱은 얼마인가요?", "reference": "2의 5제곱은 32입니다.", "include": [["32"]]}
+{"id": "format-01", "category": "format", "request": "한 단어로 답하세요: 맑은 날 하늘은 무슨 색인가요?", "reference": "파란색.", "include": [["파란", "파랑", "푸른"]], "max_words": 2}
+{"id": "format-02", "category": "format", "request": "한 단어로 답하세요: '야옹' 하고 우는 동물은?", "reference": "고양이.", "include": [["고양이"]], "exclude": ["강아지", "개"], "max_words": 2}
+{"id": "format-03", "category": "format", "request": "예 또는 아니오로 답하세요: 지구는 둥근가요?", "reference": "예.", "include": [["예", "네"]], "exclude": ["아니"], "max_words": 3}
+{"id": "format-04", "category": "format", "request": "예 또는 아니오로 답하세요: 불은 차가운가요?", "reference": "아니오.", "include": [["아니"]], "max_words": 3}
+{"id": "format-05", "category": "format", "request": "삼원색 세 가지를 말해 주세요.", "reference": "빨강, 파랑, 노랑입니다.", "include": [["빨강", "빨간"], ["파랑", "파란"], ["노랑", "노란"]]}
+{"id": "format-06", "category": "format", "request": "사계절을 나열해 주세요.", "reference": "봄, 여름, 가을, 겨울입니다.", "include": [["봄"], ["여름"], ["가을"], ["겨울"]]}
+{"id": "format-07", "category": "format", "request": "노란색 과일 두 가지를 말해 주세요.", "reference": "바나나와 레몬입니다.", "include": [["바나나", "레몬", "파인애플", "망고"]]}
+{"id": "format-08", "category": "format", "request": "1부터 5까지의 숫자를 쉼표로 구분해 쓰세요.", "reference": "1, 2, 3, 4, 5", "include": [["1, 2, 3, 4, 5", "1,2,3,4,5"]]}
+{"id": "format-09", "category": "format", "request": "영어 알파벳의 처음 세 글자를 쓰세요.", "reference": "A, B, C", "include": [["a, b, c", "abc", "a b c", "a,b,c"]]}
+{"id": "format-10", "category": "format", "request": "한 문장으로 냉장고가 무엇을 하는지 말해 주세요.", "reference": "냉장고는 음식을 차갑게 보관해 신선하게 유지합니다.", "include": [["차갑", "차게", "시원", "신선", "보관"]], "max_words": 20}
+{"id": "format-11", "category": "format", "request": "'강'이라는 단어가 들어간 문장을 하나 쓰세요.", "reference": "우리는 저녁에 강을 따라 걸었습니다.", "include": [["강"]], "max_words": 20}
+{"id": "format-12", "category": "format", "request": "'사과'처럼 '과'로 끝나는 단어를 하나 말해 주세요.", "reference": "결과.", "include": [["결과", "효과", "교과", "학과", "외과", "내과", "성과", "고과", "통과", "자과", "치과"]], "max_words": 5}
+{"id": "format-13", "category": "format", "request": "숫자로만 답하세요: 자전거의 바퀴는 몇 개인가요?", "reference": "2", "include": [["2"]], "max_words": 2}
+{"id": "format-14", "category": "format", "request": "숫자로만 답하세요: 1년은 몇 달인가요?", "reference": "12", "include": [["12"]], "max_words": 2}
+{"id": "format-15", "category": "format", "request": "주말에 해당하는 요일을 말해 주세요.", "reference": "토요일과 일요일입니다.", "include": [["토요일"], ["일요일"]], "exclude": ["월요일"]}
+{"id": "format-16", "category": "format", "request": "바다에 사는 동물 세 가지를 말해 주세요.", "reference": "고래, 상어, 문어입니다.", "include": [["고래", "상어", "문어", "돌고래", "물고기", "꽃게", "해파리", "물개", "거북", "오징어"]]}
+{"id": "format-17", "category": "format", "request": "길 잃은 강아지 이야기에 짧은 제목을 붙여 주세요.", "reference": "집으로 가는 길", "max_words": 8}
+{"id": "format-18", "category": "format", "request": "정확히 세 단어로 인사해 주세요.", "reference": "안녕하세요 반갑습니다 친구여", "max_words": 3}
+{"id": "format-19", "category": "format", "request": "영어 단어 'apple'을 대문자로 쓰세요.", "reference": "APPLE", "include": [["APPLE"]], "max_words": 2, "case_sensitive": true}
+{"id": "format-20", "category": "format", "request": "문장을 완성하세요: 해는 ...에서 뜬다.", "reference": "해는 동쪽에서 뜬다.", "include": [["동쪽"]], "exclude": ["서쪽"]}
+{"id": "rewrite-01", "category": "rewrite", "request": "'thank you'를 한국어로 번역하세요.", "reference": "감사합니다.", "include": [["감사", "고맙", "고마워"]]}
+{"id": "rewrite-02", "category": "rewrite", "request": "'안녕하세요'를 영어로 번역하세요.", "reference": "Hello.", "include": [["hello", "hi"]]}
+{"id": "rewrite-03", "category": "rewrite", "request": "영어 단어 'mouse'의 복수형은 무엇인가요?", "reference": "mouse의 복수형은 mice입니다.", "include": [["mice"]], "exclude": ["mouses"]}
+{"id": "rewrite-04", "category": "rewrite", "request": "영어 동사 'go'의 과거형은 무엇인가요?", "reference": "go의 과거형은 went입니다.", "include": [["went"]], "exclude": ["goed"]}
+{"id": "rewrite-05", "category": "rewrite", "request": "과거형으로 바꿔 쓰세요: '그녀는 학교에 걸어간다.'", "reference": "그녀는 학교에 걸어갔다.", "include": [["걸어갔"]], "exclude": ["걸어간다"]}
+{"id": "rewrite-06", "category": "rewrite", "request": "이 문장을 부정문으로 바꾸세요: '나는 커피를 좋아한다.'", "reference": "나는 커피를 좋아하지 않는다.", "include": [["않", "안 좋아", "싫어"]]}
+{"id": "rewrite-07", "category": "rewrite", "request": "이 문장을 의문문으로 바꾸세요: '너는 피곤하다.'", "reference": "너는 피곤하니?", "include": [["?"]]}
+{"id": "rewrite-08", "category": "rewrite", "request": "'문이 열려 있다.'의 반대 뜻 문장을 쓰세요.", "reference": "문이 닫혀 있다.", "include": [["닫"]]}
+{"id": "rewrite-09", "category": "rewrite", "request": "맞춤법을 고치세요: '어의없다'.", "reference": "어이없다", "include": [["어이없"]]}
+{"id": "rewrite-10", "category": "rewrite", "request": "이 문장을 짧게 줄이세요: '비가 오고 있었다는 사실 때문에 우리는 안에 머물렀다.'", "reference": "비가 와서 우리는 안에 있었다.", "include": [["비"], ["안", "실내", "집"]], "exclude": ["사실 때문에"]}
+{"id": "rewrite-11", "category": "rewrite", "request": "짧게 요약하세요: '부장님이 아파서 회의가 월요일에서 수요일로 옮겨졌다.'", "reference": "부장님이 아파 회의가 수요일로 연기됨.", "include": [["수요일"]]}
+{"id": "rewrite-12", "category": "rewrite", "request": "'스물하나'를 숫자로 쓰세요.", "reference": "21", "include": [["21"]]}
+{"id": "rewrite-13", "category": "rewrite", "request": "숫자 15를 한글로 쓰세요.", "reference": "십오(열다섯).", "include": [["십오", "열다섯"]]}
+{"id": "rewrite-14", "category": "rewrite", "request": "다음 단어들의 순서를 거꾸로 쓰세요: '하나 둘 셋'.", "reference": "셋 둘 하나", "include": [["셋 둘 하나"]]}
+{"id": "rewrite-15", "category": "rewrite", "request": "다음 단어를 가나다순으로 정렬하세요: 다리, 가방, 나무.", "reference": "가방, 나무, 다리", "include": [["가방, 나무, 다리", "가방 나무 다리"]]}
+{"id": "classify-01", "category": "classify", "request": "이 후기의 감정은 긍정인가요 부정인가요? '이 영화 정말 좋았어요, 최고였어요.'", "reference": "긍정입니다.", "include": [["긍정"]], "exclude": ["부정"]}
+{"id": "classify-02", "category": "classify", "request": "이 후기의 감정은 긍정인가요 부정인가요? '음식은 식었고 서비스는 최악이었어요.'", "reference": "부정입니다.", "include": [["부정"]], "exclude": ["긍정"]}
+{"id": "classify-03", "category": "classify", "request": "다음 중 과일이 아닌 것은? 사과, 당근, 바나나", "reference": "당근은 과일이 아닙니다.", "include": [["당근"]], "exclude": ["당근은 과일입니다"]}
+{"id": "classify-04", "category": "classify", "request": "다음 중 동물이 아닌 것은? 개, 책상, 말", "reference": "책상은 동물이 아닙니다.", "include": [["책상"]], "exclude": ["책상은 동물입니다"]}
+{"id": "classify-05", "category": "classify", "request": "식물학에서 토마토는 과일인가요 채소인가요?", "reference": "식물학에서 토마토는 열매(과일)입니다.", "include": [["과일", "열매"]], "exclude": ["채소입니다"]}
+{"id": "classify-06", "category": "classify", "request": "고래는 어류인가요 포유류인가요?", "reference": "고래는 포유류입니다.", "include": [["포유류"]], "exclude": ["어류입니다"]}
+{"id": "classify-07", "category": "classify", "request": "철 1킬로그램과 깃털 1킬로그램 중 무엇이 더 무거운가요?", "reference": "둘 다 1킬로그램으로 무게가 같습니다.", "include": [["같", "똑같", "동일"]]}
+{"id": "classify-08", "category": "classify", "request": "0.5와 0.25 중 어느 것이 더 큰가요?", "reference": "0.5가 더 큽니다.", "include": [["0.5"]], "exclude": ["0.25가 더 큽", "0.25가 더 커"]}
+{"id": "classify-09", "category": "classify", "request": "17은 짝수인가요 홀수인가요?", "reference": "17은 홀수입니다.", "include": [["홀수"]], "exclude": ["짝수입니다", "17은 짝수"]}
+{"id": "classify-10", "category": "classify", "request": "얼음은 고체, 액체, 기체 중 무엇인가요?", "reference": "얼음은 고체입니다.", "include": [["고체"]], "exclude": ["액체입니다", "기체입니다"]}
+{"id": "open-01", "category": "open", "request": "바다에 대한 짧은 시를 써 주세요.", "reference": "파도가 밀려와 / 모래에게 속삭이고 / 다시 집으로 돌아간다."}
+{"id": "open-02", "category": "open", "request": "용감한 작은 생쥐에 대한 짧은 이야기를 들려주세요.", "reference": "작은 생쥐는 고양이가 오는 소리를 들었습니다. 숨는 대신 고양이 목의 방울을 울려 모든 생쥐가 안전하게 피했습니다."}
+{"id": "open-03", "category": "open", "request": "잠을 잘 자기 위한 팁 세 가지를 알려 주세요.", "reference": "매일 같은 시간에 자고, 자기 전에 화면을 보지 말고, 방을 어둡고 시원하게 유지하세요."}
+{"id": "open-04", "category": "open", "request": "매달 돈을 모으려면 어떻게 해야 하나요?", "reference": "예산을 세우고, 지출을 기록하고, 집에서 더 자주 요리하고, 월급을 받으면 일정 금액을 먼저 저축하세요."}
+{"id": "open-05", "category": "open", "request": "우리가 물을 마셔야 하는 이유를 설명해 주세요.", "reference": "우리 몸의 대부분은 물입니다. 체온을 조절하고 영양분을 나르고 노폐물을 내보내는 데 물이 필요합니다."}
+{"id": "open-06", "category": "open", "request": "비 오는 날을 두 문장으로 묘사해 주세요.", "reference": "회색 구름이 하늘을 덮고 아침 내내 빗방울이 창문을 두드렸습니다. 사람들은 우산을 쓰고 서둘러 지나갔습니다."}
+{"id": "open-07", "category": "open", "request": "선생님께 감사 편지를 써 주세요.", "reference": "선생님, 늘 인내심을 갖고 수업을 재미있게 해 주셔서 감사합니다. 올해 정말 많이 배웠습니다."}
+{"id": "open-08", "category": "open", "request": "책을 읽으면 어떤 점이 좋나요?", "reference": "책을 읽으면 어휘가 늘고 집중력이 좋아지며 다른 사람과 세상을 알게 됩니다."}
+{"id": "open-09", "category": "open", "request": "새로 여는 카페 이름을 추천해 주세요.", "reference": "아침 한 잔."}
+{"id": "open-10", "category": "open", "request": "차 한 잔은 어떻게 만드나요?", "reference": "물을 끓여 티백을 넣은 컵에 붓고 3~5분 기다린 뒤 티백을 꺼내세요."}
+{"id": "open-11", "category": "open", "request": "운동이 몸에 좋은 이유는 무엇인가요?", "reference": "운동은 심장과 근육을 튼튼하게 하고 체중 조절을 돕고 기분과 수면을 좋게 합니다."}
+{"id": "open-12", "category": "open", "request": "시험에 떨어진 친구를 위로하는 문장을 써 주세요.", "reference": "시험 한 번이 너를 정하지 않아. 다음엔 더 잘할 거고 내가 공부를 도와줄게."}
+{"id": "open-13", "category": "open", "request": "해변에 하루 놀러 갈 때 무엇을 챙겨야 하나요?", "reference": "선크림, 수건, 물, 모자, 선글라스, 간식을 챙기세요."}
+{"id": "open-14", "category": "open", "request": "이상적인 주말을 묘사해 주세요.", "reference": "늦잠을 자고 공원을 오래 걷고 친구들과 점심을 먹고 저녁엔 좋은 책을 읽는 것입니다."}
+{"id": "open-15", "category": "open", "request": "아이에게 컴퓨터가 무엇인지 설명해 주세요.", "reference": "컴퓨터는 명령을 아주 빨리 따르는 기계야. 글을 쓰고 그림을 그리고 게임을 하고 정보를 찾는 걸 도와줘."}

@@ -16,6 +16,7 @@
 #include "nn/data/byte_bpe.h"
 #include "nn/data/chat.h"
 #include "nn/data/json.h"
+#include "nn/data/request_set.h"
 #include "nn/data/sp_bpe.h"
 #include "nn/data/text_dataset.h"
 #include "nn/data/tokenizer.h"
@@ -1023,6 +1024,78 @@ static void TestChatTokenizer(const std::string& dir) {
     CHECK(c2 && c2->encode("abcab") == btok.encode("abcab"));
 }
 
+// M6 phase 5: the fixed request set and its checks.
+static void TestRequestSet(const std::string& dir) {
+    std::printf("[request set]\n");
+    CHECK(contains_term("The capital is Paris.", "paris"));
+    CHECK(!contains_term("It is 14.", "4") && contains_term("It is 4.", "4") && contains_term("4+4", "4"));
+    CHECK(!contains_term("Parisian", "paris") && contains_term("Paris!", "PARIS"));
+    CHECK(contains_term(u8"\uc11c\uc6b8\uc740 \uc218\ub3c4", u8"\uc11c\uc6b8"));  // a particle may follow a Korean word
+    CHECK(contains_term("x = -3", "-3") && !contains_term("", "a"));
+    CHECK(contains_term("apple", "APPLE") && !contains_term("apple", "APPLE", true) && contains_term("APPLE", "APPLE", true));
+
+    EvalRequest r;
+    r.id = "t";
+    r.reference = "The capital of France is Paris.";
+    CHECK(check_answer(r, "anything") == Verdict::kUnchecked);
+    r.include = {{"paris"}, {"france", "french"}};
+    r.exclude = {"london"};
+    CHECK(check_answer(r, "Paris is in France.") == Verdict::kCorrect);
+    CHECK(check_answer(r, "The French capital: Paris") == Verdict::kCorrect);
+    CHECK(check_answer(r, "Paris.") == Verdict::kPartly);
+    CHECK(check_answer(r, "Berlin.") == Verdict::kWrong);
+    CHECK(check_answer(r, "Paris, France, not London") == Verdict::kWrong);
+    r.max_words = 3;
+    CHECK(check_answer(r, "Paris, France.") == Verdict::kCorrect);
+    CHECK(check_answer(r, "It is Paris in France.") == Verdict::kPartly);
+    EvalRequest len;
+    len.max_words = 2;
+    CHECK(check_answer(len, "one two") == Verdict::kUnchecked && check_answer(len, "one two three") == Verdict::kWrong);
+    EvalRequest ex;
+    ex.exclude = {"no"};
+    CHECK(check_answer(ex, "yes") == Verdict::kCorrect && check_answer(ex, "No.") == Verdict::kWrong);
+
+    // Values of tools/answer_quality.py.
+    CHECK(std::fabs(chrf("The capital is Paris.", "The capital of France is Paris.") - 58.505981660648466) < 1e-9);
+    CHECK(std::fabs(chrf(u8"\uc11c\uc6b8\uc740 \ud55c\uad6d\uc758 \uc218\ub3c4\uc785\ub2c8\ub2e4",
+                         u8"\ud55c\uad6d\uc758 \uc218\ub3c4\ub294 \uc11c\uc6b8\uc785\ub2c8\ub2e4.") -
+                    37.655067461557515) < 1e-9);
+    CHECK(std::fabs(chrf("ab", "abc") - 63.63636363636363) < 1e-9 && chrf("", "abc") == 0.0);
+    CHECK(has_repeated_chars("abcdefghijXabcdefghij") && !has_repeated_chars("abcdefghijXabcdefghi"));
+
+    const std::string path = dir + "/test_requests.jsonl";
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "{\"id\": \"a\", \"category\": \"fact\", \"request\": \"Capital of France?\", "
+             "\"reference\": \"Paris.\", \"include\": [[\"paris\"]], \"exclude\": [\"lyon\"], \"case_sensitive\": false}\r\n"
+             "\n"
+             "{\"id\": \"b\", \"request\": \"Write a line.\", \"reference\": \"A line.\", \"max_words\": 5}\n"
+             "{\"id\": \"c\", \"category\": \"open\", \"request\": \"Tell a story.\", \"reference\": \"Once.\"}\n";
+    }
+    const std::vector<EvalRequest> reqs = read_request_set(path);
+    CHECK(reqs.size() == 3 && reqs[0].category == "fact" && reqs[1].category == "all" && reqs[1].max_words == 5);
+    CHECK(reqs[0].checked() && !reqs[1].checked() && !reqs[0].case_sensitive);
+    CHECK(reqs[0].include.size() == 1 && reqs[0].exclude.size() == 1 && !reqs[2].checked());
+    CHECK(file_fingerprint(path).size() == 16 && file_fingerprint(path) != file_fingerprint(dir + "/test_chat.jsonl"));
+    const RequestSetResult res = score_answers(reqs, {"Paris.", "one two three four five six", "Once upon"}, {1, 1, 0});
+    CHECK(res.all.total == 3 && res.all.correct == 1 && res.all.wrong == 1 && res.all.unchecked == 1);
+    CHECK(res.all.unfinished == 1 && std::fabs(res.all.score() - 0.5) < 1e-12);
+    CHECK(res.per_category.at("fact").correct == 1 && res.per_category.at("open").unchecked == 1);
+    CHECK(std::fabs(res.items[0].chrf - 100.0) < 1e-9);
+    {
+        std::ofstream f(path, std::ios::binary);
+        f << "{\"id\": \"a\", \"request\": \"x\", \"reference\": \"y\"}\n"
+             "{\"id\": \"a\", \"request\": \"x\", \"reference\": \"y\"}\n";
+    }
+    bool threw = false;
+    try {
+        read_request_set(path);
+    } catch (const std::runtime_error& e) {
+        threw = std::string(e.what()).find(":2: duplicate id") != std::string::npos;
+    }
+    CHECK(threw);
+}
+
 static void TestChatData(const std::string& dir) {
     std::printf("[chat data]\n");
     const std::string path = dir + "/test_chat.jsonl";
@@ -1215,6 +1288,7 @@ int main(int argc, char** argv) {
     TestChatTokenizer(dir);
     TestSpBpe();
     TestChatData(dir);
+    TestRequestSet(dir);
     TestStopAndVocab();
     TestAttentionExport(dir);
     TestUtf8();

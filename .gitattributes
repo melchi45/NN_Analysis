@@ -4,3 +4,6 @@
 *.yml text eol=lf
 *.png binary
 *.ico binary
+# The request sets keep LF everywhere, so their fingerprint (lm_chat --report-out)
+# is the same on every checkout.
+eval/*.jsonl text eol=lf

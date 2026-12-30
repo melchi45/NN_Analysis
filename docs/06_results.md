@@ -208,6 +208,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | + | batch sampling in parallel, greedy in one pass (6.35) | GPT-2 small, 8 prompts: 1,935 instead of 1,087 tokens/s (bf16); same tokens |
 | + | greedy token picked on the GPU, logits through pinned memory (6.36) | GPT-2 small, 8 prompts: 2,420 instead of 1,975 tokens/s (bf16); same tokens |
 | + | top-k candidates selected on the GPU (6.37) | GPT-2 small, 8 prompts, top-k 40: 2,390 instead of 1,933 tokens/s (bf16), with top-p 0.9 2,386 instead of 1,441; same tokens |
+| M6 | fixed request set with automatic checks, `lm_chat --eval-set` (6.38) | the same 100 requests in English and Korean: GPT-2 Dolly SFT 0.214, KoGPT2 SFT 0.208, GPT-2 Korean SFT 0.076; arithmetic 0 for all |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1679,6 +1680,41 @@ Chapter 6.36 left top-k sampling on the host: every step copied all logits back 
 3. **Pure temperature sampling (`--top-k 0`) still copies everything.** Without a k, every logit can be drawn, so all of them are needed. A GPU softmax with the draw on the GPU would avoid the copy, but it would sum in a different order and change the tokens. It is not done here.
 
 Reproduce: as in 6.36, with a build of each version, for example `lm_generate --ckpt gpt2.ckpt --prompts "…|…" --tokens 200 --top-k 40 --kv-device gpu --gen-precision bf16`.
+
+---
+
+## 6.38 A fixed request set for the chat models (M6 phase 5)
+
+**What changed.** Until now every chat experiment was scored on its own test data: exact match on synthetic tasks (6.15, 6.22), loss on Dolly test conversations (6.23–6.25), chrF and repetition on the Korean test answers (6.26, 6.27). These numbers cannot be compared across models or languages. `eval/requests_en.jsonl` and `eval/requests_ko.jsonl` now hold the same 100 requests in both languages, written for this repository: 30 facts, 10 arithmetic, 20 format, 15 rewrite, 10 classify and 15 open. Each has a reference answer, and 83 have automatic checks: texts the answer must contain (groups of alternatives), texts that make it wrong, and a word limit (format in 5.4, "Request sets"). `lm_chat --eval-set` answers them greedily and gives each answer one of four verdicts: *correct*, *partly*, *wrong*, or *unchecked* for the 17 open requests (15 open, plus two format requests with only a word limit). The score is (correct + partly / 2) / checked. `--report-out` writes the result with the checkpoint, the decoding settings, the command and an FNV-1a fingerprint of the set. `--check-set` checks that every reference passes its own checks; ctest runs it on both files.
+
+**Setup.** Windows 11, Xeon w3-2535, MSVC 19.44 Release, CPU build with 20 threads, float32. All runs use greedy decoding with at most 128 tokens and batches of 32 requests, and take 9–37 s each. Set fingerprints: English `daa41822faf3760a`, Korean `6b0b80bb15e0f8b9`. The checkpoints are those of earlier chapters: GPT-2 small after SFT on English Dolly (6.23) and on the synthetic tasks (6.22), GPT-2 small after the same SFT in Korean (6.24), and KoGPT2 after Korean SFT (6.25), also with the repetition controls of 6.26 (`--repetition-penalty 1.2 --no-repeat-ngram 4`).
+
+| Model (set) | correct | partly | wrong | score | fact | arith. | format | rewrite | classify | unfinished | chrF |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| GPT-2 Dolly SFT (en) | 17 | 2 | 65 | **0.214** | 8 / 30 | 0 / 10 | 4 + 2 / 19 | 1 / 15 | 4 / 10 | 8 | 35.4 |
+| GPT-2 synthetic-task SFT (en) | 1 | 0 | 82 | 0.012 | 0 / 30 | 0 / 10 | 1 / 18 | 0 / 15 | 0 / 10 | 0 | 3.5 |
+| GPT-2 Dolly SFT in Korean (ko) | 6 | 1 | 78 | 0.076 | 0 / 30 | 0 / 10 | 1 + 1 / 20 | 1 / 15 | 4 / 10 | 43 | 15.9 |
+| KoGPT2 SFT (ko) | 16 | 3 | 65 | **0.208** | 7 / 30 | 0 / 10 | 4 + 2 / 19 | 1 + 1 / 15 | 4 / 10 | 13 | 20.0 |
+| KoGPT2 SFT + repetition controls (ko) | 15 | 3 | 66 | 0.196 | 7 / 30 | 0 / 10 | 5 + 2 / 19 | 1 + 1 / 15 | 2 / 10 | 0 | 21.3 |
+
+The category columns give correct (+ partly) out of the checked answers; a format request with only a word limit counts as checked when the answer is too long, so 83–85 answers are checked per run. *Unfinished* answers reached 128 tokens without the end token. chrF is the mean over all 100 answers, the open ones included, against the one reference.
+
+**How far the automatic verdicts can be trusted.** Claude read all 83 checked answers of the English Dolly model and of KoGPT2 with the controls and judged each against the request. It disagreed with three verdicts in each set, and every disagreement was a *correct* that should have been *partly* or *wrong*. In two cases the answer repeated the request: "The meeting was moved from Monday to Wednesday…" for "summarize" (rewrite-11, in both languages). In the others it named the right word next to wrong ones: "Einstein and Gottfried Wilhelm Leibniz in 1872", "0.5 or 0.25 is the size of a football field", and a list of sea animals that includes koalas and polar bears. No answer was judged too harshly. Writing the checks against the first runs found four weak checks, which were fixed before the numbers above:
+- `apple` matched although capital letters were asked for; this led to `case_sensitive`.
+- `that` was listed as a rhyme of "cat" and matched an unrelated "that".
+- `꿀` (honey) matched inside `꿀벌` (bee), which is in the request.
+- In some classify requests, an answer that repeated the request's wrong option ("책상은 동물입니다", the desk is an animal) passed. Those requests now exclude it.
+
+`--check-set` now lists the include groups that the request itself already meets: 15 per language, mostly classify and yes/no requests whose options are in the question. There, only the excludes keep an answer from passing by repeating the question.
+
+**Observations.**
+
+1. **The same requests separate the models as the earlier chapters did.** In Korean, GPT-2 after Korean SFT scores 0.076 and leaves 43 of 100 answers unfinished. KoGPT2 scores 0.208, about what English GPT-2 scores on the English requests (0.214). This is the conclusion of 6.24 and 6.25, measured now with one score instead of losses per answer that differ by tokenizer. GPT-2 after the synthetic tasks answers almost nothing (0.012): SFT on six string tasks gives no general ability.
+2. **Facts and arithmetic are where the 124 M models fail.** A quarter of the facts are right for English GPT-2 and for KoGPT2: the capitals of France and Korea and the largest ocean in both languages. Mercury, the boiling point and Leonardo da Vinci are wrong in both. GPT-2 in Korean gets no fact right. No arithmetic request is right in either language, and rewrites (plural, past tense, negation) fail almost always. The answers have the right form and the wrong content, as 6.23 and 6.25 found by reading.
+3. **The repetition controls fix the form, not the content.** With the controls of 6.26, KoGPT2 leaves no answer unfinished (13 before), and chrF rises from 20.0 to 21.3. The score moves from 0.208 to 0.196: one request is 1.2 points, so the two runs differ by one or two requests (two classify answers lost, one format answer gained). This is the same finding as in 6.26, now on requests with checked answers.
+4. **What a difference must be to count.** With about 84 checked answers, one request moves the score by 1.2 points, and the checks are too generous in about 3 of 83. Differences below about 0.05 (four requests) should not be read as a change. The set is a fixed yardstick for the next steps (domain SFT, DPO) and will grow with them. It does not replace reading the answers.
+
+Reproduce: for each checkpoint, `lm_chat --ckpt CKPT --eval-set eval/requests_en.jsonl` (or `requests_ko.jsonl`) `--max-tokens 128 --report-out R.json --answers-out A.jsonl`, plus the decoding options of the row. `lm_chat --eval-set FILE --check-set` checks a set after editing.
 
 ---
 

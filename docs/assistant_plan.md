@@ -97,6 +97,7 @@ Exit: an SFT GPT-2 in `lm_chat` answering the domain test set better than the ph
 - `lm_eval`: perplexity and bits per character on held-out text (done; needed from phase 3 on).
 - Request set: about 100 fixed requests of the target domain with a reference answer and a rubric (correct / partly / wrong, stops properly, follows the format). Scored by hand, or by a stronger model with the rubric, and the scorer is stated next to the numbers.
 - Every result names the checkpoint, data, and command, so it can be rerun.
+- **Done (2026-12-30, chapter 6.38).** A first request set independent of the domain: `eval/requests_en.jsonl` and `eval/requests_ko.jsonl`, 100 parallel requests with references and automatic checks (include, exclude, word limit), scored by `lm_chat --eval-set` with a JSON report. The domain requests are added to it once the target domain is chosen.
 
 ### Phase 6. Retrieval (optional)
 
