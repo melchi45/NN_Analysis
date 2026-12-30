@@ -246,13 +246,20 @@ RequestSetResult score_answers(const std::vector<EvalRequest>& requests, const s
 
 RequestSetResult evaluate_request_set(LanguageModel& model, const ChatTokenizer& tok,
                                       const std::vector<EvalRequest>& requests, int max_new_tokens, int batch,
-                                      const SamplingOptions& controls) {
+                                      const SamplingOptions& controls, bool calculator) {
     std::vector<Conversation> convs;
     convs.reserve(requests.size());
     for (const EvalRequest& r : requests) convs.push_back({{{"user", r.request}, {"assistant", r.reference}}, r.category});
-    const ExactMatch em = evaluate_exact_match(model, tok, convs, max_new_tokens, 0, batch, controls);
+    const ExactMatch em = evaluate_exact_match(model, tok, convs, max_new_tokens, 0, batch, controls, calculator);
     if (em.answers.size() != requests.size()) throw std::logic_error("evaluate_request_set: missing answers");
-    return score_answers(requests, em.answers, em.finished);
+    RequestSetResult res = score_answers(requests, em.answers, em.finished);
+    for (size_t i = 0; i < res.items.size(); ++i) {
+        res.items[i].raw = em.raw[i];
+        res.items[i].calls = em.calls[i];
+    }
+    res.calculator_calls = em.calculator_calls;
+    res.calculator_failed = em.calculator_failed;
+    return res;
 }
 
 std::string file_fingerprint(const std::string& path) {

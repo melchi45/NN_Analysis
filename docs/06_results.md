@@ -210,6 +210,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | + | top-k candidates selected on the GPU (6.37) | GPT-2 small, 8 prompts, top-k 40: 2,390 instead of 1,933 tokens/s (bf16), with top-p 0.9 2,386 instead of 1,441; same tokens |
 | M6 | fixed request set with automatic checks, `lm_chat --eval-set` (6.38) | the same 100 requests in English and Korean: GPT-2 Dolly SFT 0.214, KoGPT2 SFT 0.208, GPT-2 Korean SFT 0.076; arithmetic 0 for all |
 | M6 | SFT on synthetic skill instructions, mixed with Dolly (6.39) | request-set score of GPT-2 Dolly SFT 0.214 → 0.382: rewrites 1 → 10 of 15, Dolly test loss +0.06; arithmetic still 0 of 10 |
+| M6 | calculator calls during generation, `lm_chat --calculator` (6.40) | the same SFT with results written as calls `<<7+5=12>>12`: arithmetic 9 of 10 on the request set (0 without calls, 1 with the calculator off), score 0.382 → 0.494, held-out sums 92 %, Dolly test loss unchanged |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1760,6 +1761,40 @@ Reproduce: `python tools/skill_tasks.py skills --seed 1`, shuffle `skills_train.
 
 ---
 
+## 6.40 A calculator the model calls while it writes
+
+**What changed.** In 6.39 the model learned to answer arithmetic in the trained form with a wrong number ("7 plus 5 is 9."). Here the model leaves the computation to a program. Its training answers write every result as a call, in the notation of the GSM8K solutions:[^gsm8k] "7 plus 5 is <<7+5=12>>12.". At answer time, `lm_chat --calculator` pauses generation when the answer so far ends with an open call "<<expr=". It then computes the expression and appends the result and ">>" as tokens, and the model goes on writing: it copies the result once more and finishes the sentence. The calls are removed from what is printed and scored ("7 plus 5 is 12."). The calculator knows numbers, + − × ÷, powers, parentheses and square roots, nothing else (`include/nn/data/calculator.h`, flow in chapter 8.37). Generation pauses at every token that contains "=". The paused answers continue in one new batch, each re-read from its prompt. An "=" outside a call, or a call that is no expression, leaves the answer to the model.
+
+**Data and run.** `tools/skill_tasks.py --calculator` writes the files of 6.39 with the same random draws, so the requests are the same. The only change is that the 2,756 arithmetic and word-problem answers of the training file carry a call. Mixed with the Dolly conversations in the same order as run A of 6.39, the training file differs from A's only by these calls. The run is A's: same checkpoint of 6.23, CUDA build, 1,500 steps, lr 5e-5, block 256, batch 8, 906 s at 4,044 tokens/s. The validation loss was again lowest at the last step. The model was scored twice, with the calculator and without it. Without it, the model writes the result of its own calls ("<<7+5=9>>9").
+
+| | Dolly SFT (6.23) | A: skills (6.39) | C: skills with calls, calculator on | C, calculator off |
+|---|---|---|---|---|
+| **Request set score** | 0.214 | 0.382 | **0.494** | 0.388 |
+| arithmetic (of 10) | 0 | 0 | **9** | 1 |
+| fact (of 30) | 8 | 9 | 9 | 8 |
+| format (correct + partly, of 20) | 4 + 2 | 7 + 1 | 8 + 1 | 8 + 1 |
+| rewrite (of 15) | 1 | 10 | 10 + 1 | 10 + 1 |
+| classify (of 10) | 4 | 6 | 5 | 5 |
+| unfinished answers (of 100) | 8 | 5 | 4 | 4 |
+| calculator results appended | — | — | 10 | — |
+| Skill test, exact match (600) | 1.2 % | 57.7 % | **90.5 %** | 60.0 % |
+| held-out arithmetic (123) | 0 | 1 | **113** | 4 |
+| held-out word problems (89) | 0 | 8 | **89** | 15 |
+| Dolly test loss (nats per answer token) | 2.654 | 2.714 | 2.714 (the same weights) | 2.714 |
+
+**Observations.**
+
+1. **The model learned when to call, not how to compute.** With the calculator, 9 of the 10 arithmetic requests are right, among them "123 plus 456 is 579." and "There are 36 eggs in 3 boxes.". The request-set operands were never trained, and the eggs request has other words than the training templates. Without the calculator the same weights get 1 of 10. "Half of 50 is 25." is right either way. The 211 calls on the skill test and the 10 on the request set were all valid expressions. The only arithmetic request left wrong is "I have 3 apples and buy 4 more. How many apples do I have?". The model answers "You have 3 apples." without a call: training asked "gets 4 more", never "buy". The calculator helps only where the model recognizes a computation.
+2. **The remaining errors are copying errors.** Ten of the 123 held-out sums fail with the calculator on. Seven copy a three-digit operand wrongly into the call ("902 minus 681 is <<902-651=251>>"), and one copies the result wrongly after it ("<<352+939=1291>>951"). The other two compute a square root as "<<64/2=32>>" or break off the call ("<<sqrt>>"). The calculator is always right; what fails is the 124 M model's copying of numbers it has seen once, the same weakness as in 6.22.
+3. **The call does not make the model's own arithmetic better.** Without the calculator, the held-out sums are right 4 times in 123 against 1 for A: writing the expression first ("<<6*7=") does not help the model find 42 (it writes 30). The answer form was learned in both runs. The computation is what the program supplies.
+4. **Nothing else was lost.** The Dolly test loss is that of A to the third decimal (2.7135 against 2.7144), and the other categories move by one request each way. Classify loses "0.5 is bigger." to "0.25 is bigger.", format gains "12" for the months of a year, and one fact answer turns wrong. Answers without calls are the same with and without `--calculator`. Of the 10 answers with a call, 9 changed (in "Half of 50" the model's own result was already right), and fact-26 ("The square root of 81 is 9.") is one of them.
+
+A tool turns a skill the model cannot learn at this size into one it only has to recognize and copy. For the assistant of M6, other tools fit the same loop: a call the model writes, a result the program appends.
+
+Reproduce: `python tools/skill_tasks.py calc --seed 1 --calculator`, the training file of run A in 6.39 with `calc_train.jsonl` in place of `skills_train.jsonl`, the `gpt_train` command of 6.39 with `--chat-val calc_val.jsonl`, then `lm_chat --ckpt gpt.ckpt --eval-set eval/requests_en.jsonl --max-tokens 128 --calculator` and `lm_chat --ckpt gpt.ckpt --eval calc_test.jsonl --max-tokens 48 --calculator`, each also without `--calculator`.
+
+---
+
 ### Sources
 
 Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
@@ -1778,3 +1813,4 @@ Full bibliography, patents and licensing: see [chapter 9](09_references_ip.md).
 [^dollyko]: nlpai-lab, *databricks-dolly-15k-ko*, https://huggingface.co/datasets/nlpai-lab/databricks-dolly-15k-ko (Korean translation of databricks-dolly-15k by the DeepL API; CC BY-SA 3.0; gated, access after accepting the dataset's conditions; file `databricks-dolly-15k-ko.jsonl`, 15,212,862 bytes, December 2026).
 [^popovic]: M. Popović, "chrF: character n-gram F-score for automatic MT evaluation," *Proc. 10th Workshop on Statistical Machine Translation (WMT)*, 2015, pp. 392–395.
 [^dpop]: A. Pal, D. Karkhanis, S. Dooley, M. Roberts, S. Naidu and C. White, "Smaug: Fixing failure modes of preference optimisation with DPO-Positive," arXiv:2402.13228, 2024.
+[^gsm8k]: K. Cobbe et al., "Training verifiers to solve math word problems," arXiv:2110.14168, 2021 (GSM8K; calculator annotations `<<48/2=24>>` in the solutions, evaluated at sampling time).

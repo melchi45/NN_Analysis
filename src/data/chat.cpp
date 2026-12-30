@@ -8,6 +8,7 @@
 #include <sstream>
 #include <stdexcept>
 
+#include "nn/data/calculator.h"
 #include "nn/data/json.h"
 #include "nn/loss.h"
 #include "nn/serialize.h"
@@ -314,13 +315,90 @@ std::string answer_text(const ChatTokenizer& tok, const std::vector<int>& out, s
 
 }  // namespace
 
-std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
-                       int max_new_tokens, const SamplingOptions& opt, Rng& rng) {
+std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const ChatTokenizer& tok,
+                                                    std::vector<std::vector<int>> prompts, int max_new_tokens,
+                                                    const SamplingOptions& opt, Rng& rng, bool calculator,
+                                                    std::vector<int>* calls, std::vector<int>* failed) {
+    const size_t n = prompts.size();
+    if (calls) calls->assign(n, 0);
+    if (failed) failed->assign(n, 0);
+    const int end_id = tok.special_id(ChatTokenizer::kEnd);
     SamplingOptions so = opt;
-    so.stop_tokens = {tok.special_id(ChatTokenizer::kEnd)};
+    so.stop_tokens = {end_id};
+    if (!calculator || n == 0) return generate_batch(model, std::move(prompts), max_new_tokens, so, rng);
+
+    // Generation also pauses after every token whose text contains '=': the
+    // end of an open call, if the answer so far ends with "<<expr=".
+    std::vector<char> pause(static_cast<size_t>(tok.vocab_size()), 0);
+    for (int id = 0; id < tok.vocab_size(); ++id)
+        if (!tok.is_special(id) && tok.decode({id}).find('=') != std::string::npos) {
+            pause[static_cast<size_t>(id)] = 1;
+            so.stop_tokens.push_back(id);
+        }
+    std::vector<size_t> limit(n);
+    std::vector<size_t> plen(n);
+    for (size_t i = 0; i < n; ++i) {
+        plen[i] = prompts[i].size();
+        limit[i] = plen[i] + static_cast<size_t>(std::max(0, max_new_tokens));
+    }
+    std::vector<std::vector<int>> seqs = std::move(prompts);
+    std::vector<char> done(n, max_new_tokens <= 0 ? 1 : 0);
+    for (;;) {
+        std::vector<size_t> active;
+        size_t budget = 0;
+        for (size_t i = 0; i < n; ++i)
+            if (!done[i]) {
+                active.push_back(i);
+                budget = std::max(budget, limit[i] - seqs[i].size());
+            }
+        if (active.empty()) break;
+        // One batch for all paused answers, each re-read from the start (its
+        // prompt and answer so far). A sequence that runs past its own limit
+        // is cut there: greedy, that is what it would have generated alone.
+        std::vector<std::vector<int>> in;
+        in.reserve(active.size());
+        for (size_t i : active) in.push_back(seqs[i]);
+        std::vector<std::vector<int>> outs = generate_batch(model, std::move(in), static_cast<int>(budget), so, rng);
+        for (size_t a = 0; a < active.size(); ++a) {
+            const size_t i = active[a];
+            std::vector<int>& out = outs[a];
+            if (out.size() > limit[i]) out.resize(limit[i]);
+            seqs[i] = std::move(out);
+            const std::vector<int>& s = seqs[i];
+            if (s.size() >= limit[i] || s.size() == plen[i] || s.back() == end_id ||
+                !pause[static_cast<size_t>(s.back())]) {
+                done[i] = 1;
+                continue;
+            }
+            std::string expr;
+            const std::string text =
+                tok.decode(std::vector<int>(s.begin() + static_cast<std::ptrdiff_t>(plen[i]), s.end()));
+            if (!open_calculator_call(text, expr)) continue;  // an '=' of the text: go on
+            double v = 0;
+            if (!evaluate_expression(expr, v)) {
+                if (failed) ++(*failed)[i];
+                continue;  // the model writes the result itself
+            }
+            if (calls) ++(*calls)[i];
+            for (int t : tok.encode(format_number(v) + ">>")) {
+                if (seqs[i].size() >= limit[i]) break;
+                seqs[i].push_back(t);
+            }
+            if (seqs[i].size() >= limit[i]) done[i] = 1;
+        }
+    }
+    return seqs;
+}
+
+std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
+                       int max_new_tokens, const SamplingOptions& opt, Rng& rng, bool calculator, std::string* raw) {
     std::vector<int> prompt = chat_prompt(tok, history);
     const size_t n = prompt.size();
-    return answer_text(tok, generate(model, std::move(prompt), max_new_tokens, so, rng), n);
+    std::vector<std::vector<int>> out =
+        generate_chat_answers(model, tok, {std::move(prompt)}, max_new_tokens, opt, rng, calculator);
+    const std::string text = answer_text(tok, out[0], n);
+    if (raw) *raw = text;
+    return strip_calculator_calls(text);
 }
 
 bool has_repeated_ngram(const std::vector<int>& ids, size_t from, int n) {
@@ -336,14 +414,13 @@ bool has_repeated_ngram(const std::vector<int>& ids, size_t from, int n) {
 
 ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
                                 const std::vector<Conversation>& convs, int max_new_tokens, int limit, int batch,
-                                const SamplingOptions& controls) {
+                                const SamplingOptions& controls, bool calculator) {
     ExactMatch r;
     SamplingOptions so;
     so.top_k = 1;  // greedy: the most likely answer, no randomness
     so.repetition_penalty = controls.repetition_penalty;
     so.no_repeat_ngram = controls.no_repeat_ngram;
     so.penalize_prompt = controls.penalize_prompt;
-    so.stop_tokens = {tok.special_id(ChatTokenizer::kEnd)};
     Rng rng(1);  // unused by greedy decoding, required by the interface
     size_t n = convs.size();
     if (limit > 0) n = std::min(n, static_cast<size_t>(limit));
@@ -364,7 +441,9 @@ ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
             refs.push_back(m[last - 1].content);
         }
         if (prompts.empty()) continue;
-        std::vector<std::vector<int>> outs = generate_batch(model, prompts, max_new_tokens, so, rng);
+        std::vector<int> calls, failed;
+        std::vector<std::vector<int>> outs =
+            generate_chat_answers(model, tok, prompts, max_new_tokens, so, rng, calculator, &calls, &failed);
         size_t k = 0;
         for (size_t i = start; i < end; ++i) {
             const auto& m = convs[i].messages;
@@ -375,8 +454,13 @@ ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
             r.unfinished += ended ? 0 : 1;
             r.repeated += has_repeated_ngram(outs[k], plen[k], 4) ? 1 : 0;
             r.answer_tokens += static_cast<long long>(outs[k].size() - plen[k]);
-            std::string answer = answer_text(tok, outs[k], plen[k]);
-            const bool ok = answer == refs[k];
+            std::string raw = answer_text(tok, outs[k], plen[k]);
+            std::string answer = strip_calculator_calls(raw);
+            const bool ok = answer == strip_calculator_calls(refs[k]);
+            r.calls.push_back(calls[k]);
+            r.calculator_calls += calls[k];
+            r.calculator_failed += failed[k];
+            r.raw.push_back(std::move(raw));
             ++k;
             ++r.total;
             r.correct += ok ? 1 : 0;

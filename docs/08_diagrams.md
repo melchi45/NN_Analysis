@@ -40,6 +40,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.34 | How a step's logits leave the GPU | flowchart | When does only the token id come back, when all logits, and which path keeps the same tokens? |
 | 8.35 | Top-k candidates selected on the GPU | flowchart | How is the k-th largest logit found, what comes back, and when does a sequence take the full path? |
 | 8.36 | Scoring the fixed request set | flowchart | How is an answer judged correct, partly, wrong or left open, and what does a report contain? |
+| 8.37 | Calculator calls during generation | flowchart | When does generation pause, what does the program append, and what is scored? |
 
 ---
 
@@ -1626,6 +1627,31 @@ flowchart TB
 - **Groups of alternatives.** Each `include` group lists ways to say one required part of the answer (`["autumn", "fall"]`). An answer that has some parts and misses others is *partly*. An `exclude` text, typically the common wrong answer, makes it *wrong* even if the right one is there too, so an answer that lists every option does not pass.
 - **Open requests stay open.** Poems, stories and advice have no checks; they get chrF against one reference, which rewards wording close to that reference rather than a good answer. A word limit alone can make such an answer wrong but never correct, so a short piece of nonsense does not score.
 - **The report names its inputs.** The fingerprint of the request set, the checkpoint, the decoding settings and the command line are written next to the numbers, so a score can be traced and compared only with scores of the same set.
+
+---
+
+## 8.37 Flow: calculator calls during generation
+
+```mermaid
+flowchart TB
+    P["chat prompts, one per request<br/>(lm_chat --calculator)"] --> GB["generate_batch on every answer not yet done,<br/>stops at end token, at each token that contains '=',<br/>or at the answer's own token limit"]
+    GB --> S{"why did this answer stop?"}
+    S -- "end token or token limit" --> D["done"]
+    S -- "a token with '='" --> O{"answer so far ends with<br/>an open call &lt;&lt;expr= ?"}
+    O -- "no (an '=' of the text)" --> GB
+    O -- "yes" --> E{"evaluate_expression(expr):<br/>numbers, + - * / ^, ( ), sqrt"}
+    E -- "not an expression" --> F["failed call: the model<br/>writes the result itself"] --> GB
+    E -- "value v" --> AP["append tokens of format_number(v) + '&gt;&gt;'<br/>(within the token limit)"] --> GB
+    D --> R["raw answer: 17 times 23 is &lt;&lt;17*23=391&gt;&gt;391."]
+    R --> ST["strip_calculator_calls:<br/>17 times 23 is 391."]
+    ST --> SC["printed and scored: --eval exact match,<br/>--eval-set checks; --answers-out keeps raw"]
+```
+
+**How to read it.** `lm_chat --calculator` follows this loop (section 5.4, `include/nn/data/calculator.h`, chapter 6.40). The model is the same; only the generation around it changes.
+
+- **Pausing costs a re-read.** Generation pauses at every token whose text contains '=', because only then can an open call `<<expr=` end. The paused answers are continued together in one new batch, each re-read from its prompt: simple, and cheap for answers of a few calls.
+- **The program writes only the result.** It appends the value and `>>`; the model writes the call before it and copies the value after it. An '=' outside a call, or a call that is no expression, leaves the answer to the model.
+- **What is scored has no calls.** The calls are removed from the answer and from the reference before exact match and the request-set checks, so answers with and without the calculator are scored alike.
 
 ---
 

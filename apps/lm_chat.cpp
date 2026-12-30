@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "nn/args.h"
+#include "nn/data/calculator.h"
 #include "nn/data/chat.h"
 #include "nn/data/json.h"
 #include "nn/data/request_set.h"
@@ -80,7 +81,9 @@ int RunRequestSet(const Args& args, int argc, char** argv, LanguageModel& model,
                   int max_tokens, const SamplingOptions& so) {
     const std::string path = args.str("eval-set", "");
     const std::vector<EvalRequest> reqs = read_request_set(path);
-    const RequestSetResult res = evaluate_request_set(model, tok, reqs, max_tokens, args.i("batch", 32), so);
+    const bool calculator = args.has("calculator");
+    const RequestSetResult res =
+        evaluate_request_set(model, tok, reqs, max_tokens, args.i("batch", 32), so, calculator);
     std::printf("%-10s %5s %7s %6s %6s %9s %7s %10s %8s\n", "category", "n", "correct", "partly", "wrong",
                 "unchecked", "score", "unfinished", "chrF");
     auto row = [](const std::string& name, const RequestSetResult::Tally& t) {
@@ -92,6 +95,9 @@ int RunRequestSet(const Args& args, int argc, char** argv, LanguageModel& model,
     std::printf("score = (correct + partly/2) / checked; unfinished = no end token in %d; "
                 "repeated phrase (character 10-gram) in %d answers\n",
                 max_tokens, res.all.repeated);
+    if (calculator)
+        std::printf("calculator: %d results appended, %d calls that were not expressions\n", res.calculator_calls,
+                    res.calculator_failed);
 
     std::string command;
     for (int i = 0; i < argc; ++i) command += (i ? " " : "") + std::string(argv[i]);
@@ -113,7 +119,9 @@ int RunRequestSet(const Args& args, int argc, char** argv, LanguageModel& model,
             << "  \"command\": \"" << json::escape(command) << "\",\n"
             << "  \"max_tokens\": " << max_tokens << ", \"repetition_penalty\": " << so.repetition_penalty
             << ", \"no_repeat_ngram\": " << so.no_repeat_ngram
-            << ", \"penalize_prompt\": " << (so.penalize_prompt ? "true" : "false") << ",\n"
+            << ", \"penalize_prompt\": " << (so.penalize_prompt ? "true" : "false")
+            << ", \"calculator\": " << (calculator ? "true" : "false") << ", \"calculator_calls\": "
+            << res.calculator_calls << ",\n"
             << "  \"all\": " << tally(res.all) << ",\n  \"categories\": {";
         bool first = true;
         for (const auto& kv : res.per_category) {
@@ -133,7 +141,9 @@ int RunRequestSet(const Args& args, int argc, char** argv, LanguageModel& model,
                 << "\", \"request\": \"" << json::escape(r.request) << "\", \"reference\": \""
                 << json::escape(r.reference) << "\", \"answer\": \"" << json::escape(it.answer)
                 << "\", \"verdict\": \"" << verdict_name(it.verdict) << "\", \"chrf\": " << num
-                << ", \"finished\": " << (it.finished ? "true" : "false") << "}\n";
+                << ", \"finished\": " << (it.finished ? "true" : "false");
+            if (it.raw != it.answer) out << ", \"raw\": \"" << json::escape(it.raw) << "\", \"calls\": " << it.calls;
+            out << "}\n";
         }
     }
     int shown = 0;
@@ -172,6 +182,8 @@ int main(int argc, char** argv) {
                      "  --batch N         --eval-set: requests answered together  [32]\n"
                      "  --answers-out F   --eval / --eval-set: request, reference and answer as JSON Lines\n"
                      "  --pairs-out F     --eval: DPO pairs (chosen = reference, rejected = answer) where they differ\n"
+                     "  --calculator      compute the model's calls <<expr=  (calculator.h)\n"
+                     "  --show-calls      --ask / interactive: print the answer with its calls\n"
                      "  --max-tokens N    longest answer                        [64]\n"
                      "  --top-k N         sample among the k best (1 = greedy)  [1]\n"
                      "  --top-p P         nucleus sampling                      [1 = off]\n"
@@ -209,12 +221,14 @@ int main(int argc, char** argv) {
         so.repetition_penalty = static_cast<real>(args.d("repetition-penalty", 1.0));
         so.no_repeat_ngram = args.i("no-repeat-ngram", 0);
         so.penalize_prompt = args.has("penalize-prompt");
+        const bool calculator = args.has("calculator");
 
         if (args.has("eval-set")) return RunRequestSet(args, argc, argv, *model, *tok, max_tokens, so);
 
         if (args.has("eval")) {
             const std::vector<Conversation> convs = read_chat_jsonl(args.str("eval", ""));
-            const ExactMatch em = evaluate_exact_match(*model, *tok, convs, max_tokens, args.i("limit", 0), 64, so);
+            const ExactMatch em =
+                evaluate_exact_match(*model, *tok, convs, max_tokens, args.i("limit", 0), 64, so, calculator);
             for (const auto& t : em.per_task)
                 std::printf("%-10s %5d / %5d = %.3f\n", t.first.c_str(), t.second.first, t.second.second,
                             t.second.second ? static_cast<double>(t.second.first) / t.second.second : 0.0);
@@ -222,6 +236,9 @@ int main(int argc, char** argv) {
             std::printf("unfinished (no end token in %d) %d, repeated 4-gram %d, %.1f tokens per answer\n",
                         max_tokens, em.unfinished, em.repeated,
                         em.total ? static_cast<double>(em.answer_tokens) / em.total : 0.0);
+            if (calculator)
+                std::printf("calculator: %d results appended, %d calls that were not expressions\n",
+                            em.calculator_calls, em.calculator_failed);
             if (args.has("answers-out")) {
                 std::ofstream out(args.str("answers-out", ""), std::ios::binary);
                 if (!out) throw std::runtime_error("cannot write " + args.str("answers-out", ""));
@@ -229,7 +246,9 @@ int main(int argc, char** argv) {
                     const Conversation& c = convs[em.index[k]];
                     out << "{\"request\": \"" << json::escape(c.messages[c.messages.size() - 2].content)
                         << "\", \"reference\": \"" << json::escape(c.messages.back().content)
-                        << "\", \"answer\": \"" << json::escape(em.answers[k]) << "\"}\n";
+                        << "\", \"answer\": \"" << json::escape(em.answers[k]) << "\"";
+                    if (em.raw[k] != em.answers[k]) out << ", \"raw\": \"" << json::escape(em.raw[k]) << "\"";
+                    out << "}\n";
                 }
             }
             if (args.has("pairs-out")) {
@@ -240,11 +259,11 @@ int main(int argc, char** argv) {
                 int pairs = 0;
                 for (size_t k = 0; k < em.answers.size(); ++k) {
                     const Conversation& c = convs[em.index[k]];
-                    if (em.answers[k] == c.messages.back().content) continue;
+                    if (em.answers[k] == strip_calculator_calls(c.messages.back().content)) continue;
                     PreferencePair p;
                     p.prompt.assign(c.messages.begin(), c.messages.end() - 1);
                     p.chosen = c.messages.back().content;
-                    p.rejected = em.answers[k];
+                    p.rejected = em.raw[k];
                     p.task = c.task;
                     out << preference_to_json(p) << "\n";
                     ++pairs;
@@ -255,7 +274,7 @@ int main(int argc, char** argv) {
             const int show = args.i("show", 10);
             for (size_t k = 0; k < em.answers.size() && shown < show; ++k) {
                 const Conversation& c = convs[em.index[k]];
-                const std::string& ref = c.messages[c.messages.size() - 1].content;
+                const std::string ref = strip_calculator_calls(c.messages[c.messages.size() - 1].content);
                 if (em.answers[k] == ref) continue;
                 if (shown++ == 0) std::printf("wrong answers (request | expected | generated):\n");
                 std::printf("  %s | %s | %s\n", c.messages[c.messages.size() - 2].content.c_str(), ref.c_str(),
@@ -267,7 +286,10 @@ int main(int argc, char** argv) {
         Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
 
         if (args.has("ask")) {
-            std::printf("%s\n", chat_reply(*model, *tok, {{"user", args.str("ask", "")}}, max_tokens, so, rng).c_str());
+            std::string raw;
+            const std::string answer =
+                chat_reply(*model, *tok, {{"user", args.str("ask", "")}}, max_tokens, so, rng, calculator, &raw);
+            std::printf("%s\n", (args.has("show-calls") ? raw : answer).c_str());
             return 0;
         }
 
@@ -289,9 +311,10 @@ int main(int argc, char** argv) {
             if (!keep_history) history.clear();
             history.push_back({"user", line});
             FitHistory(*tok, history, model->context_size(), max_tokens);
-            const std::string answer = chat_reply(*model, *tok, history, max_tokens, so, rng);
-            std::printf("%s\n", answer.c_str());
-            history.push_back({"assistant", answer});
+            std::string raw;
+            const std::string answer = chat_reply(*model, *tok, history, max_tokens, so, rng, calculator, &raw);
+            std::printf("%s\n", (args.has("show-calls") ? raw : answer).c_str());
+            history.push_back({"assistant", raw});  // the model's own text, calls included
         }
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n";

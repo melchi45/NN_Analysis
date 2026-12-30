@@ -14,6 +14,7 @@
 
 #include "nn/data/bpe_tokenizer.h"
 #include "nn/data/byte_bpe.h"
+#include "nn/data/calculator.h"
 #include "nn/data/chat.h"
 #include "nn/data/json.h"
 #include "nn/data/request_set.h"
@@ -1025,6 +1026,122 @@ static void TestChatTokenizer(const std::string& dir) {
 }
 
 // M6 phase 5: the fixed request set and its checks.
+// A scripted chat model for the calculator loop. Request "a": the answer is
+// "3 times 4 is <<3*4=X>>X." where X is the result already after "<<3*4="
+// and ">>" in the answer, else 13 (the model's own, wrong product). Request
+// "b": "Hi = hello." (an '=' that is no call). Request "c": "<<3*=1>>1."
+// (no valid expression). Each step puts all weight on the next character.
+struct ScriptedChat : LanguageModel {
+    const ChatTokenizer& tok;
+    explicit ScriptedChat(const ChatTokenizer& t) : tok(t) {}
+    std::string type() const override { return "scripted"; }
+    std::map<std::string, int> config() const override { return {}; }
+    int vocab_size() const override { return tok.vocab_size(); }
+    int context_size() const override { return 1 << 20; }
+    Tensor next_token_logits(const std::vector<int>& c) override {
+        const int user = tok.special_id(ChatTokenizer::kUser), asst = tok.special_id(ChatTokenizer::kAssistant);
+        size_t a = c.size(), u = 0;
+        while (a > 0 && c[a - 1] != asst) --a;
+        for (size_t i = 0; i < a; ++i)
+            if (c[i] == user) u = i + 1;
+        const std::string req = tok.decode(std::vector<int>(c.begin() + static_cast<std::ptrdiff_t>(u),
+                                                            c.begin() + static_cast<std::ptrdiff_t>(a - 1)));
+        const std::string ans = tok.decode(std::vector<int>(c.begin() + static_cast<std::ptrdiff_t>(a), c.end()));
+        std::string target;
+        if (req == "a") {
+            std::string x = "13";
+            const size_t eq = ans.find("<<3*4="), close = ans.find(">>");
+            if (eq != std::string::npos && close != std::string::npos && close > eq + 6) x = ans.substr(eq + 6, close - eq - 6);
+            target = "3 times 4 is <<3*4=" + x + ">>" + x + ".";
+        } else if (req == "b") {
+            target = "Hi = hello.";
+        } else {
+            target = "<<3*=1>>1.";
+        }
+        Tensor logits({vocab_size()});
+        int next = tok.special_id(ChatTokenizer::kEnd);
+        if (ans.size() < target.size() && target.compare(0, ans.size(), ans) == 0)
+            next = tok.encode(target.substr(ans.size(), 1))[0];
+        logits.data()[next] = real(1);
+        return logits;
+    }
+};
+
+static void TestCalculator() {
+    std::printf("[calculator]\n");
+    double v = 0;
+    CHECK(evaluate_expression("7+5", v) && v == 12);
+    CHECK(evaluate_expression(" 2 + 3 * 4 ", v) && v == 14);
+    CHECK(evaluate_expression("(2+3)*4", v) && v == 20);
+    CHECK(evaluate_expression("2^3^2", v) && v == 512);  // right-associative
+    CHECK(evaluate_expression("-2^2", v) && v == -4);
+    CHECK(evaluate_expression("10-4-3", v) && v == 3);
+    CHECK(evaluate_expression("100/4/5", v) && v == 5);
+    CHECK(evaluate_expression("sqrt(144)", v) && v == 12);
+    CHECK(evaluate_expression("2.5*4", v) && v == 10 && evaluate_expression("2^-1", v) && v == 0.5);
+    CHECK(!evaluate_expression("1/0", v) && !evaluate_expression("sqrt(-1)", v));
+    CHECK(!evaluate_expression("", v) && !evaluate_expression("3*", v) && !evaluate_expression("(1+2", v));
+    CHECK(!evaluate_expression("1..2", v) && !evaluate_expression("2 3", v) && !evaluate_expression("10^400", v));
+    CHECK(!evaluate_expression(std::string(200, '-') + "1", v));
+    CHECK(format_number(12) == "12" && format_number(-3) == "-3" && format_number(-0.0) == "0");
+    CHECK(format_number(2.5) == "2.5" && format_number(1.0 / 3) == "0.333333" && format_number(1e20) == "100000000000000000000");
+
+    std::string e;
+    CHECK(open_calculator_call("It is <<7+5=", e) && e == "7+5");
+    CHECK(!open_calculator_call("It is <<7+5=12>> and x=", e));  // the last call is closed
+    CHECK(!open_calculator_call("a = ", e) && !open_calculator_call("<<=", e) && !open_calculator_call("<<a+b=", e));
+    CHECK(strip_calculator_calls("7 plus 5 is <<7+5=12>>12.") == "7 plus 5 is 12.");
+    CHECK(strip_calculator_calls("<<2*3=6>>6 and <<6-1=5>>5") == "6 and 5");
+    CHECK(strip_calculator_calls("cout << x; a<<b=c>>") == "cout << x; a<<b=c>>");  // no calls
+    CHECK(strip_calculator_calls("<<1+1=") == "<<1+1=" && strip_calculator_calls("") == "");
+
+    ChatTokenizer tok(std::make_unique<CharTokenizer>(CharTokenizer::build("abcdefghijklmnopqrstuvwxyzH0123456789 <>=*+-./")));
+    ScriptedChat model(tok);
+    std::vector<std::vector<int>> prompts;
+    for (const char* r : {"a", "b", "c"}) prompts.push_back(chat_prompt(tok, {{"user", r}}));
+    const std::vector<size_t> plen = {prompts[0].size(), prompts[1].size(), prompts[2].size()};
+    auto answer = [&](const std::vector<int>& out, size_t n) {
+        std::vector<int> a(out.begin() + static_cast<std::ptrdiff_t>(n), out.end());
+        if (!a.empty() && a.back() == tok.special_id(ChatTokenizer::kEnd)) a.pop_back();
+        return tok.decode(a);
+    };
+    SamplingOptions greedy;
+    greedy.top_k = 1;
+    Rng rng(1);
+    std::vector<int> calls, failed;
+    std::vector<std::vector<int>> off = generate_chat_answers(model, tok, prompts, 64, greedy, rng, false, &calls, &failed);
+    CHECK(answer(off[0], plen[0]) == "3 times 4 is <<3*4=13>>13." && calls[0] == 0);
+    std::vector<std::vector<int>> on = generate_chat_answers(model, tok, prompts, 64, greedy, rng, true, &calls, &failed);
+    CHECK(answer(on[0], plen[0]) == "3 times 4 is <<3*4=12>>12." && calls[0] == 1 && failed[0] == 0);
+    CHECK(answer(on[1], plen[1]) == "Hi = hello." && calls[1] == 0 && failed[1] == 0);
+    CHECK(answer(on[2], plen[2]) == "<<3*=1>>1." && calls[2] == 0 && failed[2] == 1);
+    CHECK(on[1] == off[1] && on[2] == off[2]);
+    for (size_t i = 0; i < 3; ++i) CHECK(on[i].back() == tok.special_id(ChatTokenizer::kEnd));
+    // The appended tokens count toward max_new_tokens: the call is open after
+    // 19 answer tokens (no room left for a result), 20 end inside "12>>" and
+    // 23 just after it.
+    on = generate_chat_answers(model, tok, prompts, 19, greedy, rng, true, &calls);
+    CHECK(answer(on[0], plen[0]) == "3 times 4 is <<3*4=" && calls[0] == 0);
+    on = generate_chat_answers(model, tok, prompts, 20, greedy, rng, true, &calls);
+    CHECK(answer(on[0], plen[0]) == "3 times 4 is <<3*4=1" && on[0].size() == plen[0] + 20 && calls[0] == 1);
+    on = generate_chat_answers(model, tok, prompts, 23, greedy, rng, true, &calls);
+    CHECK(answer(on[0], plen[0]) == "3 times 4 is <<3*4=12>>" && calls[0] == 1);
+    CHECK(answer(on[1], plen[1]) == "Hi = hello.");
+    std::string raw;
+    CHECK(chat_reply(model, tok, {{"user", "a"}}, 64, greedy, rng, true, &raw) == "3 times 4 is 12." &&
+          raw == "3 times 4 is <<3*4=12>>12.");
+    CHECK(chat_reply(model, tok, {{"user", "a"}}, 64, greedy, rng) == "3 times 4 is 13.");
+
+    // Exact match compares answers and references without their calls.
+    std::vector<Conversation> convs = {{{{"user", "a"}, {"assistant", "3 times 4 is <<3*4=12>>12."}}, "arithmetic"},
+                                       {{{"user", "b"}, {"assistant", "Hi = hello."}}, "other"}};
+    ExactMatch em = evaluate_exact_match(model, tok, convs, 64);
+    CHECK(em.correct == 1 && em.calculator_calls == 0 && em.answers[0] == "3 times 4 is 13.");
+    em = evaluate_exact_match(model, tok, convs, 64, 0, 64, SamplingOptions(), true);
+    CHECK(em.correct == 2 && em.calculator_calls == 1 && em.calls[0] == 1 && em.raw[0] == "3 times 4 is <<3*4=12>>12.");
+    std::printf("  calculator calls in generation ok\n");
+}
+
 static void TestRequestSet(const std::string& dir) {
     std::printf("[request set]\n");
     CHECK(contains_term("The capital is Paris.", "paris"));
@@ -1289,6 +1406,7 @@ int main(int argc, char** argv) {
     TestSpBpe();
     TestChatData(dir);
     TestRequestSet(dir);
+    TestCalculator();
     TestStopAndVocab();
     TestAttentionExport(dir);
     TestUtf8();

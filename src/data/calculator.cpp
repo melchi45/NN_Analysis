@@ -1,0 +1,175 @@
+#include "nn/data/calculator.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+
+namespace nn {
+
+namespace {
+
+// Recursive descent:
+//   sum     = product (('+' | '-') product)*
+//   product = unary (('*' | '/') unary)*
+//   unary   = '-' unary | power
+//   power   = atom ('^' unary)?      (so -2^2 = -4 and 2^3^2 = 2^9)
+//   atom    = number | '(' sum ')' | "sqrt" '(' sum ')'
+struct Parser {
+    const std::string& s;
+    size_t i = 0;
+    bool ok = true;
+    int depth = 0;
+
+    void skip() {
+        while (i < s.size() && s[i] == ' ') ++i;
+    }
+    bool eat(char c) {
+        skip();
+        if (i < s.size() && s[i] == c) {
+            ++i;
+            return true;
+        }
+        return false;
+    }
+    double fail() {
+        ok = false;
+        return 0.0;
+    }
+    double sum() {
+        double v = product();
+        while (ok) {
+            if (eat('+'))
+                v += product();
+            else if (eat('-'))
+                v -= product();
+            else
+                break;
+        }
+        return v;
+    }
+    double product() {
+        double v = unary();
+        while (ok) {
+            if (eat('*')) {
+                v *= unary();
+            } else if (eat('/')) {
+                const double d = unary();
+                if (d == 0.0) return fail();
+                v /= d;
+            } else {
+                break;
+            }
+        }
+        return v;
+    }
+    double power() {
+        const double b = atom();
+        if (ok && eat('^')) return std::pow(b, unary());
+        return b;
+    }
+    double unary() {
+        if (++depth > 64) return fail();  // "-----..." or deep parentheses
+        double v;
+        if (eat('-'))
+            v = -unary();
+        else
+            v = power();
+        --depth;
+        return v;
+    }
+    double atom() {
+        skip();
+        if (i >= s.size()) return fail();
+        if (s.compare(i, 4, "sqrt") == 0) {
+            i += 4;
+            if (!eat('(')) return fail();
+            const double v = sum();
+            if (!eat(')') || v < 0) return fail();
+            return std::sqrt(v);
+        }
+        if (eat('(')) {
+            const double v = sum();
+            if (!eat(')')) return fail();
+            return v;
+        }
+        const size_t start = i;
+        while (i < s.size() && ((s[i] >= '0' && s[i] <= '9') || s[i] == '.')) ++i;
+        if (i == start) return fail();
+        const std::string num = s.substr(start, i - start);
+        if (num.find('.') != num.rfind('.') || num == ".") return fail();
+        return std::strtod(num.c_str(), nullptr);
+    }
+};
+
+bool expression_char(char c) {
+    return (c >= '0' && c <= '9') || c == '.' || c == '+' || c == '-' || c == '*' || c == '/' || c == '^' ||
+           c == '(' || c == ')' || c == ' ' || c == 's' || c == 'q' || c == 'r' || c == 't';
+}
+
+}  // namespace
+
+bool evaluate_expression(const std::string& expr, double& value) {
+    Parser p{expr};
+    const double v = p.sum();
+    p.skip();
+    if (!p.ok || p.i != expr.size() || !std::isfinite(v)) return false;
+    value = v;
+    return true;
+}
+
+std::string format_number(double v) {
+    if (v == 0.0) v = 0.0;  // no "-0"
+    const double r = std::round(v);
+    char buf[64];
+    if (std::fabs(v) < 1e15 && r == v) {
+        std::snprintf(buf, sizeof buf, "%.0f", v);
+        return buf;
+    }
+    std::snprintf(buf, sizeof buf, "%.6f", v);
+    std::string s = buf;
+    while (!s.empty() && s.back() == '0') s.pop_back();
+    if (!s.empty() && s.back() == '.') s.pop_back();
+    if (s == "-0") s = "0";
+    return s;
+}
+
+bool open_calculator_call(const std::string& text, std::string& expr) {
+    if (text.empty() || text.back() != '=') return false;
+    const size_t open = text.rfind("<<");
+    if (open == std::string::npos) return false;
+    if (text.find(">>", open) != std::string::npos) return false;
+    expr = text.substr(open + 2, text.size() - open - 3);
+    if (expr.empty()) return false;
+    for (char c : expr)
+        if (!expression_char(c)) return false;
+    return true;
+}
+
+std::string strip_calculator_calls(const std::string& text) {
+    std::string out;
+    size_t i = 0;
+    while (i < text.size()) {
+        const size_t open = text.find("<<", i);
+        if (open == std::string::npos) break;
+        // expr '=' value '>>', expr of calculator characters, value of a number.
+        size_t j = open + 2;
+        while (j < text.size() && expression_char(text[j])) ++j;
+        bool call = j > open + 2 && j < text.size() && text[j] == '=';
+        size_t k = j + 1;
+        if (call) {
+            while (k < text.size() && ((text[k] >= '0' && text[k] <= '9') || text[k] == '.' || text[k] == '-')) ++k;
+            call = text.compare(k, 2, ">>") == 0;
+        }
+        if (call) {
+            out.append(text, i, open - i);
+            i = k + 2;
+        } else {
+            out.append(text, i, open + 2 - i);
+            i = open + 2;
+        }
+    }
+    out.append(text, i, std::string::npos);
+    return out;
+}
+
+}  // namespace nn
