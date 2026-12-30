@@ -145,6 +145,7 @@ struct ExactMatch {
     std::map<std::string, std::pair<int, int>> per_task;  // task -> (correct, total)
     std::vector<size_t> index;         // conversation scored, in order
     std::vector<std::string> answers;  // the generated answer for each
+    std::vector<char> finished;        // 1 if that answer ended with the end token
     // Repetition: answers that hit max_new_tokens without the end token, and
     // answers in which some 4-gram of tokens occurs twice; generated tokens in all.
     int unfinished = 0, repeated = 0;

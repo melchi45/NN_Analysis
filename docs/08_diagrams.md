@@ -39,6 +39,7 @@ This chapter shows the structure and the runtime behaviour of the project as [Me
 | 8.33 | Generation with 16-bit weights | flowchart | Which operands are 16-bit, when are the copies made, and what stays float? |
 | 8.34 | How a step's logits leave the GPU | flowchart | When does only the token id come back, when all logits, and which path keeps the same tokens? |
 | 8.35 | Top-k candidates selected on the GPU | flowchart | How is the k-th largest logit found, what comes back, and when does a sequence take the full path? |
+| 8.36 | Scoring the fixed request set | flowchart | How is an answer judged correct, partly, wrong or left open, and what does a report contain? |
 
 ---
 
@@ -1593,6 +1594,38 @@ flowchart TB
 
 - **Why the tokens stay the same.** On the host every logit below the k-th becomes −1e9, whose exponential is exactly 0 in the softmax. Leaving those zeros out changes no sum and no running total, so a softmax and a draw over the candidates in id order give the same token for every random number. `top_k_exact` checks that this holds; where it does not, that step copies all logits back as before.
 - **What it saves.** For GPT-2 with k = 40 and 8 sequences, about 11 KB comes back instead of 1.6 MB, and the host sorts about 40 probabilities instead of 50,257 for top-p: top-k runs within 3 % of the greedy speed.
+
+## 8.36 Flow: scoring the fixed request set
+
+```mermaid
+flowchart TB
+    F["eval/requests_en.jsonl or requests_ko.jsonl<br/>100 requests: id, category, request,<br/>reference, include, exclude, max_words"] --> RD["read_request_set:<br/>unique ids, groups of alternatives"]
+    RD --> G["evaluate_request_set: one chat prompt per request,<br/>greedy answers in batches (repetition controls optional)"]
+    G --> A["answer text, ended with the end token or not"]
+    A --> X{"include or exclude given?"}
+    X -- "no (open request)" --> U{"longer than max_words?"}
+    U -- "yes" --> W["wrong"]
+    U -- "no" --> UN["unchecked: for a person<br/>or a stronger model"]
+    X -- "yes" --> EX{"an exclude matched?"}
+    EX -- "yes" --> W
+    EX -- "no" --> IN{"include groups matched"}
+    IN -- "none of them" --> W
+    IN -- "all, within max_words" --> C["correct"]
+    IN -- "some, or all but too long" --> P["partly"]
+    A --> CH["chrF against the reference,<br/>repeated 10-character phrase"]
+    C --> T["per category and overall:<br/>score = (correct + partly / 2) / checked,<br/>unfinished, mean chrF"]
+    P --> T
+    W --> T
+    UN --> T
+    CH --> T
+    T --> O["table on stdout; --report-out JSON with checkpoint,<br/>set fingerprint, settings and command;<br/>--answers-out one line per request"]
+```
+
+**How to read it.** `lm_chat --eval-set` follows this flow for every request of a set (M6 phase 5, section 5.4 "Request sets", chapter 6.38). The checks only look for texts in the answer; they do not understand it.
+
+- **Groups of alternatives.** Each `include` group lists ways to say one required part of the answer (`["autumn", "fall"]`). An answer that has some parts and misses others is *partly*. An `exclude` text, typically the common wrong answer, makes it *wrong* even if the right one is there too, so an answer that lists every option does not pass.
+- **Open requests stay open.** Poems, stories and advice have no checks; they get chrF against one reference, which rewards wording close to that reference rather than a good answer. A word limit alone can make such an answer wrong but never correct, so a short piece of nonsense does not score.
+- **The report names its inputs.** The fingerprint of the request set, the checkpoint, the decoding settings and the command line are written next to the numbers, so a score can be traced and compared only with scores of the same set.
 
 ---
 

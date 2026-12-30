@@ -3,6 +3,8 @@
 //   lm_chat --ckpt chat.ckpt                          interactive
 //   lm_chat --ckpt chat.ckpt --ask "reverse: hello"   one answer
 //   lm_chat --ckpt chat.ckpt --eval tasks_test.jsonl  exact match per task
+//   lm_chat --ckpt chat.ckpt --eval-set eval/requests_en.jsonl --report-out r.json
+//                                                     fixed request set, checked answers
 //
 // The checkpoint must have a chat tokenizer (gpt_train --chat). Answers are
 // greedy by default; --top-k / --temperature sample instead, and
@@ -20,6 +22,7 @@
 #include "nn/args.h"
 #include "nn/data/chat.h"
 #include "nn/data/json.h"
+#include "nn/data/request_set.h"
 #include "nn/models/language_model.h"
 
 #ifdef _WIN32
@@ -41,17 +44,133 @@ void FitHistory(const ChatTokenizer& tok, std::vector<ChatMessage>& history, int
     }
 }
 
+// --check-set: every reference must pass its own checks, so a mistake in a
+// check is found before it scores a model. Needs no checkpoint.
+int CheckRequestSet(const std::string& path) {
+    const std::vector<EvalRequest> reqs = read_request_set(path);
+    std::vector<std::string> refs;
+    for (const EvalRequest& r : reqs) refs.push_back(r.reference);
+    const RequestSetResult res = score_answers(reqs, refs);
+    // A check that an answer can pass by repeating the request is weak:
+    // list the include groups that are met by the request text itself.
+    int echo = 0;
+    for (const EvalRequest& r : reqs)
+        for (size_t g = 0; g < r.include.size(); ++g)
+            if (std::any_of(r.include[g].begin(), r.include[g].end(),
+                            [&](const std::string& a) { return contains_term(r.request, a, r.case_sensitive); })) {
+                std::printf("note: %s include group %zu is met by the request itself\n", r.id.c_str(), g + 1);
+                ++echo;
+            }
+    int bad = 0;
+    for (const auto& it : res.items)
+        if (it.verdict != Verdict::kCorrect && it.verdict != Verdict::kUnchecked) {
+            std::printf("reference fails its checks: %s (%s) %s\n", reqs[it.request].id.c_str(),
+                        verdict_name(it.verdict), reqs[it.request].reference.c_str());
+            ++bad;
+        }
+    std::printf("%s: %zu requests, %zu categories, %d checked, %d open; %d references fail their checks; "
+                "%d include groups met by the request\n",
+                path.c_str(), reqs.size(), res.per_category.size(), res.all.checked(), res.all.unchecked, bad, echo);
+    return bad ? 1 : 0;
+}
+
+// The fixed request set (M6 phase 5): per-category table, optional report
+// and answers as JSON.
+int RunRequestSet(const Args& args, int argc, char** argv, LanguageModel& model, const ChatTokenizer& tok,
+                  int max_tokens, const SamplingOptions& so) {
+    const std::string path = args.str("eval-set", "");
+    const std::vector<EvalRequest> reqs = read_request_set(path);
+    const RequestSetResult res = evaluate_request_set(model, tok, reqs, max_tokens, args.i("batch", 32), so);
+    std::printf("%-10s %5s %7s %6s %6s %9s %7s %10s %8s\n", "category", "n", "correct", "partly", "wrong",
+                "unchecked", "score", "unfinished", "chrF");
+    auto row = [](const std::string& name, const RequestSetResult::Tally& t) {
+        std::printf("%-10s %5d %7d %6d %6d %9d %7.3f %10d %8.1f\n", name.c_str(), t.total, t.correct, t.partly,
+                    t.wrong, t.unchecked, t.score(), t.unfinished, t.chrf_mean());
+    };
+    for (const auto& kv : res.per_category) row(kv.first, kv.second);
+    row("all", res.all);
+    std::printf("score = (correct + partly/2) / checked; unfinished = no end token in %d; "
+                "repeated phrase (character 10-gram) in %d answers\n",
+                max_tokens, res.all.repeated);
+
+    std::string command;
+    for (int i = 0; i < argc; ++i) command += (i ? " " : "") + std::string(argv[i]);
+    if (args.has("report-out")) {
+        std::ofstream out(args.str("report-out", ""), std::ios::binary);
+        if (!out) throw std::runtime_error("cannot write " + args.str("report-out", ""));
+        auto tally = [](const RequestSetResult::Tally& t) {
+            char b[512];
+            std::snprintf(b, sizeof b,
+                          "{\"n\": %d, \"correct\": %d, \"partly\": %d, \"wrong\": %d, \"unchecked\": %d, "
+                          "\"score\": %.4f, \"unfinished\": %d, \"repeated\": %d, \"chrf\": %.2f}",
+                          t.total, t.correct, t.partly, t.wrong, t.unchecked, t.score(), t.unfinished, t.repeated,
+                          t.chrf_mean());
+            return std::string(b);
+        };
+        out << "{\n  \"checkpoint\": \"" << json::escape(args.str("ckpt", "")) << "\",\n"
+            << "  \"request_set\": \"" << json::escape(path) << "\",\n"
+            << "  \"request_set_fnv1a\": \"" << file_fingerprint(path) << "\",\n"
+            << "  \"command\": \"" << json::escape(command) << "\",\n"
+            << "  \"max_tokens\": " << max_tokens << ", \"repetition_penalty\": " << so.repetition_penalty
+            << ", \"no_repeat_ngram\": " << so.no_repeat_ngram
+            << ", \"penalize_prompt\": " << (so.penalize_prompt ? "true" : "false") << ",\n"
+            << "  \"all\": " << tally(res.all) << ",\n  \"categories\": {";
+        bool first = true;
+        for (const auto& kv : res.per_category) {
+            out << (first ? "\n" : ",\n") << "    \"" << json::escape(kv.first) << "\": " << tally(kv.second);
+            first = false;
+        }
+        out << "\n  }\n}\n";
+    }
+    if (args.has("answers-out")) {
+        std::ofstream out(args.str("answers-out", ""), std::ios::binary);
+        if (!out) throw std::runtime_error("cannot write " + args.str("answers-out", ""));
+        for (const auto& it : res.items) {
+            const EvalRequest& r = reqs[it.request];
+            char num[64];
+            std::snprintf(num, sizeof num, "%.2f", it.chrf);
+            out << "{\"id\": \"" << json::escape(r.id) << "\", \"category\": \"" << json::escape(r.category)
+                << "\", \"request\": \"" << json::escape(r.request) << "\", \"reference\": \""
+                << json::escape(r.reference) << "\", \"answer\": \"" << json::escape(it.answer)
+                << "\", \"verdict\": \"" << verdict_name(it.verdict) << "\", \"chrf\": " << num
+                << ", \"finished\": " << (it.finished ? "true" : "false") << "}\n";
+        }
+    }
+    int shown = 0;
+    const int show = args.i("show", 10);
+    for (const auto& it : res.items) {
+        if (shown >= show) break;
+        if (it.verdict != Verdict::kWrong && it.verdict != Verdict::kPartly) continue;
+        if (shown++ == 0) std::printf("answers not fully correct (id, verdict | request | answer):\n");
+        std::printf("  %s %s | %s | %s\n", reqs[it.request].id.c_str(), verdict_name(it.verdict),
+                    reqs[it.request].request.c_str(), it.answer.c_str());
+    }
+    return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     Args args(argc, argv);
+    if (args.has("eval-set") && args.has("check-set")) {
+        try {
+            return CheckRequestSet(args.str("eval-set", ""));
+        } catch (const std::exception& e) {
+            std::cerr << "error: " << e.what() << "\n";
+            return 1;
+        }
+    }
     if (args.has("help") || !args.has("ckpt")) {
         std::cout << "usage: lm_chat --ckpt FILE [options]\n"
                      "  --ask TEXT        answer one request and exit\n"
                      "  --eval FILE       exact match on JSON Lines conversations, per task\n"
                      "  --limit N         --eval: only the first N conversations [all]\n"
-                     "  --show N          --eval: print up to N wrong answers   [10]\n"
-                     "  --answers-out F   --eval: write request, reference and answer as JSON Lines\n"
+                     "  --show N          --eval / --eval-set: print up to N wrong answers [10]\n"
+                     "  --eval-set FILE   fixed request set with checks (eval/requests_*.jsonl)\n"
+                     "  --report-out F    --eval-set: summary as JSON (checkpoint, set fingerprint, command)\n"
+                     "  --check-set       with --eval-set, no --ckpt: check that every reference passes\n"
+                     "  --batch N         --eval-set: requests answered together  [32]\n"
+                     "  --answers-out F   --eval / --eval-set: request, reference and answer as JSON Lines\n"
                      "  --pairs-out F     --eval: DPO pairs (chosen = reference, rejected = answer) where they differ\n"
                      "  --max-tokens N    longest answer                        [64]\n"
                      "  --top-k N         sample among the k best (1 = greedy)  [1]\n"
@@ -90,6 +209,8 @@ int main(int argc, char** argv) {
         so.repetition_penalty = static_cast<real>(args.d("repetition-penalty", 1.0));
         so.no_repeat_ngram = args.i("no-repeat-ngram", 0);
         so.penalize_prompt = args.has("penalize-prompt");
+
+        if (args.has("eval-set")) return RunRequestSet(args, argc, argv, *model, *tok, max_tokens, so);
 
         if (args.has("eval")) {
             const std::vector<Conversation> convs = read_chat_jsonl(args.str("eval", ""));

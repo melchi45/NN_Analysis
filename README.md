@@ -132,6 +132,7 @@ Done:
 - [x] Repetition controls in decoding (repetition penalty, no repeated n-gram): no more endless answers on the Korean assistant ([chapter 6.26](docs/06_results.md))
 - [x] DPO preference tuning in the engine (`dpo_train`); measured on pairs from the model's own mistakes, which do not beat SFT ([chapter 6.27](docs/06_results.md))
 - [x] A 29 M parameter base model trained from scratch on TinyStories (2.2 GB): 4.85 hours on one GPU in bf16, exact held-out loss 1.297 nats/token, coherent simple stories; tokenizer training and encoding of multi-GB text on all threads, `gpt_train --val-text` ([chapter 6.31](docs/06_results.md))
+- [x] Fixed request set for the chat models (M6 step 5): the same 100 requests in English and Korean with reference answers and automatic checks (`eval/`, `lm_chat --eval-set`, JSON report with the set's fingerprint); GPT-2 Dolly SFT scores 0.214, KoGPT2 SFT 0.208, GPT-2 in Korean 0.076, no model gets arithmetic right ([chapter 6.38](docs/06_results.md))
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)

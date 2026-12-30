@@ -382,6 +382,7 @@ ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
             r.correct += ok ? 1 : 0;
             r.index.push_back(i);
             r.answers.push_back(std::move(answer));
+            r.finished.push_back(ended ? 1 : 0);
             auto& t = r.per_task[convs[i].task.empty() ? "all" : convs[i].task];
             t.first += ok ? 1 : 0;
             ++t.second;

@@ -110,7 +110,7 @@ Every program prints its options with `--help`. They assume they are run from th
 | `lm_eval` | 4·5 | exact loss, perplexity and bits per character of a checkpoint on a text |
 | `gpt2_import` | M6 | convert OpenAI's GPT-2 weights and vocabulary into a GPT checkpoint |
 | `chat_tasks` | M6 | write synthetic instruction tasks as JSON Lines conversations |
-| `lm_chat` | M6 | chat with a fine-tuned checkpoint, or score it by exact match |
+| `lm_chat` | M6 | chat with a fine-tuned checkpoint, or score it by exact match or on the fixed request set |
 | `dpo_train` | M6 | preference tuning (DPO) of a chat checkpoint on chosen/rejected answer pairs |
 | `nn_bench` | 5 | measure matrix-product GFLOP/s, GPT training speed, generation and prefill throughput, write JSON |
 
@@ -307,10 +307,13 @@ The script loads the PyTorch file with `weights_only=True` (no pickled code runs
 ./build/bin/lm_chat --ckpt chat.ckpt --eval tasks_test.jsonl --show 10   # exact match per task
 ./build/bin/lm_chat --ckpt ko.ckpt --eval ko_test.jsonl --max-tokens 128 --no-repeat-ngram 4 --answers-out ans.jsonl
 python tools/answer_quality.py ans.jsonl   # chrF against the references, repeated phrases
+./build/bin/lm_chat --ckpt en.ckpt --eval-set eval/requests_en.jsonl --max-tokens 128 --report-out en.json --answers-out en_ans.jsonl
+./build/bin/lm_chat --eval-set eval/requests_ko.jsonl --check-set   # no checkpoint: every reference passes its checks
 ```
 `--repetition-penalty X` (X > 1) and `--no-repeat-ngram N` work against loops in the answer (section 3.7); they look at the answer's own tokens, and `--penalize-prompt` makes them count the request too. They apply in every mode, `--eval` included (which stays greedy). `--eval` also prints how many answers ran to `--max-tokens` without the end token and how many contain a repeated 4-gram of tokens, and `--answers-out F` writes `{"request", "reference", "answer"}` per line for `tools/answer_quality.py` (chapter 6.26).
 
 Needs a checkpoint written by `gpt_train --chat` (a chat tokenizer). Answers are greedy (`--top-k 1`) unless `--top-k` / `--top-p` / `--temperature` say otherwise, and end at `<|end|>` or after `--max-tokens`. In interactive mode the history is kept and the oldest exchanges are dropped when the prompt and the longest answer would not fit into the context; `--no-history` answers every line on its own. `--eval` prints the wrong answers as `request | expected | generated`. On Windows the apps declare UTF-8 as their code page (`apps/utf8.manifest`, Windows 10 1903 or later), so Korean text in `--ask` and in file names arrives as UTF-8; before chapter 6.25 it arrived in the system code page (CP949 on Korean Windows) and was garbled.
+`--eval-set FILE` answers the fixed request set of M6 phase 5 (`eval/requests_en.jsonl`, `eval/requests_ko.jsonl`; format below) greedily, with the repetition controls if given, and checks every answer: *correct*, *partly*, *wrong*, or *unchecked* for open requests that only a person or a stronger model can judge. It prints per category the counts, the score (correct + partly / 2) / checked, the unfinished answers and the mean chrF against the references (the chrF of `tools/answer_quality.py`, computed in C++). `--report-out F` writes the same as JSON together with the checkpoint, the request set's FNV-1a fingerprint, the decoding settings and the command line, so a number can be traced and rerun. `--answers-out F` writes one line per request with its id, category, answer, verdict, chrF and whether it finished. `--batch N` (32) answers N requests together. With `--check-set` and no `--ckpt`, `lm_chat` only reads the set and fails if a reference does not pass its own checks. It also lists, as notes, the include groups that the request already meets, where an answer could pass by repeating the question. Run it after editing a set (chapter 6.38).
 `--pairs-out F` (with `--eval`) writes DPO preference pairs from the model's own mistakes: for every answer that differs from the reference, one line `{"messages", "chosen", "rejected"}` with the reference as chosen and the generated answer as rejected (section 4.20).
 
 ### dpo_train
@@ -392,6 +395,14 @@ One conversation per line; roles alternate, starting with `user`. `task` is opti
 Strings may use the JSON escapes (`\n`, `\"`, `\uXXXX`, surrogate pairs); text is UTF-8. A new tokenizer is built from all message contents; with `--init-from`, characters the checkpoint does not know are skipped.
 
 Other fields (such as `id`) are ignored. `tools/dolly_to_chat.py` writes such files from databricks-dolly-15k or a translation with the same fields: `python tools/dolly_to_chat.py databricks-dolly-15k.jsonl dolly --max-chars 900` makes `dolly_train/val/test.jsonl` with the Dolly category as `task` (chapter 6.23). `--ids-from dolly` splits a translation into the same records.
+
+### Request sets (JSON Lines)
+One request per line, for `lm_chat --eval-set` (M6 phase 5, chapter 6.38):
+
+```json
+{"id": "fact-01", "category": "fact", "request": "What is the capital of France?", "reference": "The capital of France is Paris.", "include": [["paris"]], "exclude": ["london", "berlin"]}
+```
+`id` (unique), `request` and `reference` are required; `category` defaults to `all`. `include` is a list of groups: the answer must contain one alternative of every group. `exclude` lists texts that make an answer wrong. Matching ignores the case of ASCII letters, and an alternative that starts or ends with an ASCII letter or digit only matches where the neighbouring character is not one, so `4` does not match inside `14` and `banana` does not match `bananas` (list both). Korean words match inside longer words, so `서울` matches `서울은`. `"case_sensitive": true` makes ASCII letters match exactly (for a request such as "write 'apple' in capital letters"). `max_words` > 0 limits the answer to that many words (runs of non-space characters): all groups matched but too long is *partly*. A request with neither `include` nor `exclude` is *unchecked* (open), and too long makes it *wrong*. The two sets in `eval/` hold the same 100 requests in English and Korean, written for this repository: 30 facts, 10 arithmetic, 20 format, 15 rewrite, 10 classify and 15 open requests. `eval/README.md` says how to extend them.
 
 ---
 

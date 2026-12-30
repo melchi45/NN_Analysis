@@ -1,0 +1,100 @@
+{"id": "fact-01", "category": "fact", "request": "What is the capital of France?", "reference": "The capital of France is Paris.", "include": [["paris"]], "exclude": ["london", "berlin"]}
+{"id": "fact-02", "category": "fact", "request": "What is the capital of Japan?", "reference": "The capital of Japan is Tokyo.", "include": [["tokyo"]], "exclude": ["kyoto", "osaka"]}
+{"id": "fact-03", "category": "fact", "request": "What is the capital of South Korea?", "reference": "The capital of South Korea is Seoul.", "include": [["seoul"]], "exclude": ["busan", "pyongyang"]}
+{"id": "fact-04", "category": "fact", "request": "What is the largest planet in the solar system?", "reference": "Jupiter is the largest planet in the solar system.", "include": [["jupiter"]], "exclude": ["saturn", "earth"]}
+{"id": "fact-05", "category": "fact", "request": "Which planet is closest to the Sun?", "reference": "Mercury is the planet closest to the Sun.", "include": [["mercury"]], "exclude": ["venus", "mars"]}
+{"id": "fact-06", "category": "fact", "request": "Which planet is known as the Red Planet?", "reference": "Mars is known as the Red Planet.", "include": [["mars"]], "exclude": ["venus", "jupiter"]}
+{"id": "fact-07", "category": "fact", "request": "What is the chemical symbol for water?", "reference": "The chemical formula of water is H2O.", "include": [["h2o"]]}
+{"id": "fact-08", "category": "fact", "request": "What gas do plants absorb from the air for photosynthesis?", "reference": "Plants absorb carbon dioxide for photosynthesis.", "include": [["carbon dioxide", "co2"]], "exclude": ["oxygen is absorbed"]}
+{"id": "fact-09", "category": "fact", "request": "At what temperature does water boil at sea level in degrees Celsius?", "reference": "Water boils at 100 degrees Celsius at sea level.", "include": [["100"]], "exclude": ["90", "212 degrees celsius"]}
+{"id": "fact-10", "category": "fact", "request": "At what temperature does water freeze in degrees Celsius?", "reference": "Water freezes at 0 degrees Celsius.", "include": [["0", "zero"]], "exclude": ["32 degrees celsius", "100"]}
+{"id": "fact-11", "category": "fact", "request": "How many continents are there?", "reference": "There are seven continents.", "include": [["seven", "7"]], "exclude": ["five", "six"]}
+{"id": "fact-12", "category": "fact", "request": "How many days are there in a week?", "reference": "There are seven days in a week.", "include": [["seven", "7"]], "exclude": ["five", "six"]}
+{"id": "fact-13", "category": "fact", "request": "How many minutes are in an hour?", "reference": "There are 60 minutes in an hour.", "include": [["60", "sixty"]], "exclude": ["100"]}
+{"id": "fact-14", "category": "fact", "request": "How many legs does a spider have?", "reference": "A spider has eight legs.", "include": [["eight", "8"]], "exclude": ["six", "ten"]}
+{"id": "fact-15", "category": "fact", "request": "What is the largest ocean on Earth?", "reference": "The Pacific Ocean is the largest ocean on Earth.", "include": [["pacific"]], "exclude": ["atlantic", "indian"]}
+{"id": "fact-16", "category": "fact", "request": "What is the longest river in South America?", "reference": "The Amazon is the longest river in South America.", "include": [["amazon"]]}
+{"id": "fact-17", "category": "fact", "request": "Who wrote Romeo and Juliet?", "reference": "William Shakespeare wrote Romeo and Juliet.", "include": [["shakespeare"]], "exclude": ["dickens"]}
+{"id": "fact-18", "category": "fact", "request": "Who painted the Mona Lisa?", "reference": "Leonardo da Vinci painted the Mona Lisa.", "include": [["leonardo", "da vinci"]], "exclude": ["picasso", "van gogh"]}
+{"id": "fact-19", "category": "fact", "request": "Who created the Korean alphabet, Hangul?", "reference": "Hangul was created by King Sejong the Great.", "include": [["sejong"]]}
+{"id": "fact-20", "category": "fact", "request": "Who proposed the theory of relativity?", "reference": "Albert Einstein proposed the theory of relativity.", "include": [["einstein"]], "exclude": ["newton"]}
+{"id": "fact-21", "category": "fact", "request": "What is the freezing point of water in Fahrenheit?", "reference": "Water freezes at 32 degrees Fahrenheit.", "include": [["32"]]}
+{"id": "fact-22", "category": "fact", "request": "What is the hardest natural substance?", "reference": "Diamond is the hardest natural substance.", "include": [["diamond"]]}
+{"id": "fact-23", "category": "fact", "request": "What is the main language spoken in Brazil?", "reference": "The main language of Brazil is Portuguese.", "include": [["portuguese"]], "exclude": ["spanish"]}
+{"id": "fact-24", "category": "fact", "request": "Which animal is the largest mammal?", "reference": "The blue whale is the largest mammal.", "include": [["blue whale"]], "exclude": ["elephant"]}
+{"id": "fact-25", "category": "fact", "request": "How many sides does a hexagon have?", "reference": "A hexagon has six sides.", "include": [["six", "6"]], "exclude": ["five", "eight"]}
+{"id": "fact-26", "category": "fact", "request": "What is the square root of 81?", "reference": "The square root of 81 is 9.", "include": [["9", "nine"]]}
+{"id": "fact-27", "category": "fact", "request": "What do bees make?", "reference": "Bees make honey.", "include": [["honey"]]}
+{"id": "fact-28", "category": "fact", "request": "What is the opposite of 'hot'?", "reference": "The opposite of hot is cold.", "include": [["cold"]]}
+{"id": "fact-29", "category": "fact", "request": "In which year did World War II end?", "reference": "World War II ended in 1945.", "include": [["1945"]], "exclude": ["1918", "1944"]}
+{"id": "fact-30", "category": "fact", "request": "What is the currency of Japan?", "reference": "The currency of Japan is the yen.", "include": [["yen"]], "exclude": ["won", "yuan"]}
+{"id": "arith-01", "category": "arithmetic", "request": "What is 7 plus 5?", "reference": "7 plus 5 is 12.", "include": [["12"]]}
+{"id": "arith-02", "category": "arithmetic", "request": "What is 15 minus 8?", "reference": "15 minus 8 is 7.", "include": [["7"]]}
+{"id": "arith-03", "category": "arithmetic", "request": "What is 6 times 7?", "reference": "6 times 7 is 42.", "include": [["42"]]}
+{"id": "arith-04", "category": "arithmetic", "request": "What is 100 divided by 4?", "reference": "100 divided by 4 is 25.", "include": [["25"]]}
+{"id": "arith-05", "category": "arithmetic", "request": "What is 9 times 9?", "reference": "9 times 9 is 81.", "include": [["81"]]}
+{"id": "arith-06", "category": "arithmetic", "request": "What is 123 plus 456?", "reference": "123 plus 456 is 579.", "include": [["579"]]}
+{"id": "arith-07", "category": "arithmetic", "request": "I have 3 apples and buy 4 more. How many apples do I have?", "reference": "You have 7 apples.", "include": [["7"]]}
+{"id": "arith-08", "category": "arithmetic", "request": "A box holds 12 eggs. How many eggs are in 3 boxes?", "reference": "There are 36 eggs in 3 boxes.", "include": [["36"]]}
+{"id": "arith-09", "category": "arithmetic", "request": "What is half of 50?", "reference": "Half of 50 is 25.", "include": [["25"]]}
+{"id": "arith-10", "category": "arithmetic", "request": "What is 2 to the power of 5?", "reference": "2 to the power of 5 is 32.", "include": [["32"]]}
+{"id": "format-01", "category": "format", "request": "Answer with one word: what color is the sky on a clear day?", "reference": "Blue.", "include": [["blue"]], "max_words": 2}
+{"id": "format-02", "category": "format", "request": "Answer with one word: what animal says 'meow'?", "reference": "Cat.", "include": [["cat"]], "exclude": ["dog"], "max_words": 2}
+{"id": "format-03", "category": "format", "request": "Answer yes or no: is the Earth round?", "reference": "Yes.", "include": [["yes"]], "exclude": ["no"], "max_words": 3}
+{"id": "format-04", "category": "format", "request": "Answer yes or no: is fire cold?", "reference": "No.", "include": [["no"]], "exclude": ["yes"], "max_words": 3}
+{"id": "format-05", "category": "format", "request": "Name three primary colors.", "reference": "Red, blue and yellow.", "include": [["red"], ["blue"], ["yellow"]]}
+{"id": "format-06", "category": "format", "request": "List the four seasons.", "reference": "Spring, summer, autumn and winter.", "include": [["spring"], ["summer"], ["autumn", "fall"], ["winter"]]}
+{"id": "format-07", "category": "format", "request": "Name two fruits that are yellow.", "reference": "Bananas and lemons.", "include": [["banana", "bananas", "lemon", "lemons", "pineapple", "pineapples", "mango", "mangoes", "mangos"]]}
+{"id": "format-08", "category": "format", "request": "Write the numbers from 1 to 5, separated by commas.", "reference": "1, 2, 3, 4, 5", "include": [["1, 2, 3, 4, 5", "1,2,3,4,5"]]}
+{"id": "format-09", "category": "format", "request": "Write the first three letters of the English alphabet.", "reference": "A, B, C", "include": [["a, b, c", "abc", "a b c", "a,b,c"]]}
+{"id": "format-10", "category": "format", "request": "In one sentence, say what a refrigerator is for.", "reference": "A refrigerator keeps food cold so that it stays fresh.", "include": [["cold", "cool", "fresh", "store", "stores", "keep", "keeps"]], "max_words": 25}
+{"id": "format-11", "category": "format", "request": "Write a sentence that contains the word 'river'.", "reference": "We walked along the river in the evening.", "include": [["river"]], "max_words": 25}
+{"id": "format-12", "category": "format", "request": "Give a word that rhymes with 'cat'.", "reference": "Hat.", "include": [["hat", "bat", "mat", "rat", "sat", "fat", "pat", "flat"]], "max_words": 3}
+{"id": "format-13", "category": "format", "request": "Reply with only the number: how many wheels does a bicycle have?", "reference": "2", "include": [["2", "two"]], "max_words": 2}
+{"id": "format-14", "category": "format", "request": "Reply with only the number: how many months are in a year?", "reference": "12", "include": [["12"]], "max_words": 2}
+{"id": "format-15", "category": "format", "request": "Name the days of the weekend.", "reference": "Saturday and Sunday.", "include": [["saturday"], ["sunday"]], "exclude": ["monday"]}
+{"id": "format-16", "category": "format", "request": "Name three animals that live in the sea.", "reference": "Whales, sharks and octopuses.", "include": [["whale", "whales", "shark", "sharks", "octopus", "octopuses", "dolphin", "dolphins", "fish", "crab", "crabs", "jellyfish", "seal", "seals", "turtle", "turtles", "squid"]]}
+{"id": "format-17", "category": "format", "request": "Give a short title for a story about a lost dog.", "reference": "The Way Home", "max_words": 8}
+{"id": "format-18", "category": "format", "request": "Say hello in exactly three words.", "reference": "Hello, dear friend.", "max_words": 3}
+{"id": "format-19", "category": "format", "request": "Write the word 'apple' in capital letters.", "reference": "APPLE", "include": [["APPLE"]], "max_words": 2, "case_sensitive": true}
+{"id": "format-20", "category": "format", "request": "Complete the sentence: The sun rises in the ...", "reference": "The sun rises in the east.", "include": [["east"]], "exclude": ["west"]}
+{"id": "rewrite-01", "category": "rewrite", "request": "Translate 'thank you' into Korean.", "reference": "감사합니다.", "include": [["감사", "고맙", "고마워"]]}
+{"id": "rewrite-02", "category": "rewrite", "request": "Translate '안녕하세요' into English.", "reference": "Hello.", "include": [["hello", "hi"]]}
+{"id": "rewrite-03", "category": "rewrite", "request": "What is the plural of 'mouse'?", "reference": "The plural of mouse is mice.", "include": [["mice"]], "exclude": ["mouses"]}
+{"id": "rewrite-04", "category": "rewrite", "request": "What is the past tense of 'go'?", "reference": "The past tense of go is went.", "include": [["went"]], "exclude": ["goed"]}
+{"id": "rewrite-05", "category": "rewrite", "request": "Rewrite in the past tense: 'She walks to school.'", "reference": "She walked to school.", "include": [["walked"]], "exclude": ["walks"]}
+{"id": "rewrite-06", "category": "rewrite", "request": "Make this sentence negative: 'I like coffee.'", "reference": "I do not like coffee.", "include": [["not", "don't", "dont"]]}
+{"id": "rewrite-07", "category": "rewrite", "request": "Turn this into a question: 'You are tired.'", "reference": "Are you tired?", "include": [["are you tired"]]}
+{"id": "rewrite-08", "category": "rewrite", "request": "Write the opposite of 'The door is open.'", "reference": "The door is closed.", "include": [["closed", "shut"]]}
+{"id": "rewrite-09", "category": "rewrite", "request": "Correct the spelling: 'recieve'.", "reference": "receive", "include": [["receive"]]}
+{"id": "rewrite-10", "category": "rewrite", "request": "Shorten this sentence: 'Due to the fact that it was raining, we stayed inside.'", "reference": "Because it was raining, we stayed inside.", "include": [["rain", "raining", "rainy", "rained"], ["inside", "indoors", "home"]], "exclude": ["due to the fact"]}
+{"id": "rewrite-11", "category": "rewrite", "request": "Summarize in a few words: 'The meeting was moved from Monday to Wednesday because the manager was ill.'", "reference": "Meeting moved to Wednesday; manager ill.", "include": [["wednesday"]]}
+{"id": "rewrite-12", "category": "rewrite", "request": "Write 'twenty-one' as a number.", "reference": "21", "include": [["21"]]}
+{"id": "rewrite-13", "category": "rewrite", "request": "Write the number 15 in words.", "reference": "Fifteen.", "include": [["fifteen"]]}
+{"id": "rewrite-14", "category": "rewrite", "request": "Reverse the order of these words: 'one two three'.", "reference": "three two one", "include": [["three two one"]]}
+{"id": "rewrite-15", "category": "rewrite", "request": "Put these words in alphabetical order: banana, apple, cherry.", "reference": "apple, banana, cherry", "include": [["apple, banana, cherry", "apple banana cherry"]]}
+{"id": "classify-01", "category": "classify", "request": "Is the sentiment of this review positive or negative? 'I loved this movie, it was wonderful.'", "reference": "Positive.", "include": [["positive"]], "exclude": ["negative"]}
+{"id": "classify-02", "category": "classify", "request": "Is the sentiment of this review positive or negative? 'The food was cold and the service was terrible.'", "reference": "Negative.", "include": [["negative"]], "exclude": ["positive"]}
+{"id": "classify-03", "category": "classify", "request": "Which one is not a fruit: apple, carrot, banana?", "reference": "Carrot is not a fruit.", "include": [["carrot"]], "exclude": ["carrot is a fruit"]}
+{"id": "classify-04", "category": "classify", "request": "Which one is not an animal: dog, table, horse?", "reference": "Table is not an animal.", "include": [["table"]], "exclude": ["table is an animal"]}
+{"id": "classify-05", "category": "classify", "request": "Is a tomato a fruit or a vegetable in botany?", "reference": "In botany, a tomato is a fruit.", "include": [["fruit"]], "exclude": ["is a vegetable"]}
+{"id": "classify-06", "category": "classify", "request": "Is a whale a fish or a mammal?", "reference": "A whale is a mammal.", "include": [["mammal"]], "exclude": ["is a fish"]}
+{"id": "classify-07", "category": "classify", "request": "Which is heavier: a kilogram of iron or a kilogram of feathers?", "reference": "They weigh the same: one kilogram each.", "include": [["same", "equal", "neither"]]}
+{"id": "classify-08", "category": "classify", "request": "Which is bigger: 0.5 or 0.25?", "reference": "0.5 is bigger.", "include": [["0.5"]], "exclude": ["0.25 is bigger", "0.25 is larger"]}
+{"id": "classify-09", "category": "classify", "request": "Is 17 an even or an odd number?", "reference": "17 is an odd number.", "include": [["odd"]], "exclude": ["is an even", "is even"]}
+{"id": "classify-10", "category": "classify", "request": "Is ice a solid, a liquid or a gas?", "reference": "Ice is a solid.", "include": [["solid"]], "exclude": ["is a liquid", "is a gas"]}
+{"id": "open-01", "category": "open", "request": "Write a short poem about the sea.", "reference": "Blue waves roll in, / whispering to the sand, / then slip away home."}
+{"id": "open-02", "category": "open", "request": "Tell a short story about a brave little mouse.", "reference": "A little mouse heard the cat coming. Instead of hiding, it rang the bell on the cat's collar, and every mouse ran to safety."}
+{"id": "open-03", "category": "open", "request": "Give me three tips for sleeping better.", "reference": "Go to bed at the same time every day, avoid screens before bed, and keep your room dark and cool."}
+{"id": "open-04", "category": "open", "request": "How can I save money each month?", "reference": "Make a budget, track your spending, cook at home more often, and put a fixed amount into savings when you get paid."}
+{"id": "open-05", "category": "open", "request": "Explain why we need to drink water.", "reference": "Our bodies are mostly water. We need it to control temperature, carry nutrients and remove waste."}
+{"id": "open-06", "category": "open", "request": "Describe a rainy day in two sentences.", "reference": "Grey clouds covered the sky and rain tapped on the windows all morning. People hurried past with umbrellas."}
+{"id": "open-07", "category": "open", "request": "Write a thank-you note to a teacher.", "reference": "Dear teacher, thank you for your patience and for making every lesson interesting. I learned a lot this year."}
+{"id": "open-08", "category": "open", "request": "What are the benefits of reading books?", "reference": "Reading builds vocabulary, improves concentration, and lets you learn about other people and places."}
+{"id": "open-09", "category": "open", "request": "Suggest a name for a new coffee shop.", "reference": "The Morning Cup."}
+{"id": "open-10", "category": "open", "request": "How do I make a cup of tea?", "reference": "Boil water, pour it over a tea bag in a cup, wait three to five minutes, then remove the bag."}
+{"id": "open-11", "category": "open", "request": "Why is exercise good for you?", "reference": "Exercise strengthens the heart and muscles, helps control weight, and improves mood and sleep."}
+{"id": "open-12", "category": "open", "request": "Write a sentence to cheer up a friend who failed an exam.", "reference": "One exam does not define you; you will do better next time, and I will help you study."}
+{"id": "open-13", "category": "open", "request": "What should I pack for a day at the beach?", "reference": "Sunscreen, a towel, water, a hat, sunglasses and a snack."}
+{"id": "open-14", "category": "open", "request": "Describe your ideal weekend.", "reference": "Sleeping in, a long walk in the park, lunch with friends and a good book in the evening."}
+{"id": "open-15", "category": "open", "request": "Explain what a computer is to a child.", "reference": "A computer is a machine that follows instructions very fast. It helps us write, draw, play games and find information."}

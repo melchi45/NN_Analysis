@@ -137,6 +137,22 @@ add_test(NAME lm_chat_eval
 add_test(NAME lm_chat_ask
   COMMAND lm_chat --ckpt ${CMAKE_CURRENT_BINARY_DIR}/chat.ckpt --ask "upper: abc")
 set_tests_properties(lm_chat_eval lm_chat_ask PROPERTIES DEPENDS gpt_chat_sft)
+# M6 phase 5: the fixed request sets. Every reference passes its own checks,
+# and a model (here the tiny one above, which knows none of the answers) can
+# be scored on them with a JSON report.
+foreach(lang en ko)
+  add_test(NAME request_set_${lang}
+    COMMAND lm_chat --eval-set ${PROJECT_SOURCE_DIR}/eval/requests_${lang}.jsonl --check-set)
+  set_tests_properties(request_set_${lang} PROPERTIES
+    PASS_REGULAR_EXPRESSION "100 requests, 6 categories, 83 checked, 17 open; 0 references fail")
+endforeach()
+add_test(NAME lm_chat_eval_set
+  COMMAND lm_chat --ckpt ${CMAKE_CURRENT_BINARY_DIR}/chat.ckpt
+          --eval-set ${PROJECT_SOURCE_DIR}/eval/requests_en.jsonl --max-tokens 8 --show 0
+          --report-out ${CMAKE_CURRENT_BINARY_DIR}/eval_report.json
+          --answers-out ${CMAKE_CURRENT_BINARY_DIR}/eval_answers.jsonl)
+set_tests_properties(lm_chat_eval_set PROPERTIES DEPENDS gpt_chat_sft
+  PASS_REGULAR_EXPRESSION "all +100 ")
 # Fine-tuning a plain-text checkpoint: the chat tokens are added to its vocabulary.
 add_test(NAME gpt_chat_init_from
   COMMAND gpt_train --init-from ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt
