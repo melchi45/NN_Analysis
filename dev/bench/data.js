@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798626487026,
+  "lastUpdate": 1798630872712,
   "repoUrl": "https://github.com/melchi45/NN_Analysis",
   "entries": {
     "nn_bench throughput": [
@@ -3419,6 +3419,95 @@ window.BENCHMARK_DATA = {
           {
             "name": "gpt L4 C128 T64 B8 prefill 8 prompts (batched)",
             "value": 26818.8,
+            "unit": "tokens/s"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "melchi45@gmail.com",
+            "name": "Youngho Kim",
+            "username": "melchi45"
+          },
+          "committer": {
+            "email": "noreply@github.com",
+            "name": "GitHub",
+            "username": "web-flow"
+          },
+          "distinct": true,
+          "id": "4c5c9964b4d3e240c5b6e60edcbb1b293d1536b2",
+          "message": "Merge pull request #46 from melchi45/feature/skills-ko\n\nKorean skills and calculator on KoGPT2; calculator fix for Metaspace tokenizers",
+          "timestamp": "2026-12-30T20:40:13+09:00",
+          "tree_id": "53d9de8e0d28561250a878801b08b53d4e1eece0",
+          "url": "https://github.com/melchi45/NN_Analysis/commit/4c5c9964b4d3e240c5b6e60edcbb1b293d1536b2"
+        },
+        "date": 1798630872323,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "linear 256x256x256 forward",
+            "value": 123.962,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 256x256x256 backward",
+            "value": 151.744,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 forward",
+            "value": 198.908,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x256x1024 backward",
+            "value": 187.239,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 forward",
+            "value": 189.341,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "linear 1024x512x512 backward",
+            "value": 185.082,
+            "unit": "GFLOP/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 train throughput",
+            "value": 19851.7,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (recompute)",
+            "value": 891.18,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate (KV cache)",
+            "value": 4492.77,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (one by one)",
+            "value": 4489.78,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 generate 8 prompts (batched)",
+            "value": 10491.2,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 prefill 8 prompts (one by one)",
+            "value": 17589.4,
+            "unit": "tokens/s"
+          },
+          {
+            "name": "gpt L4 C128 T64 B8 prefill 8 prompts (batched)",
+            "value": 34618.2,
             "unit": "tokens/s"
           }
         ]
