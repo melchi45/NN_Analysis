@@ -135,6 +135,7 @@ Done:
 - [x] Fixed request set for the chat models (M6 step 5): the same 100 requests in English and Korean with reference answers and automatic checks (`eval/`, `lm_chat --eval-set`, JSON report with the set's fingerprint); GPT-2 Dolly SFT scores 0.214, KoGPT2 SFT 0.208, GPT-2 in Korean 0.076, no model gets arithmetic right ([chapter 6.38](docs/06_results.md))
 - [x] SFT on synthetic skill instructions (`tools/skill_tasks.py`: arithmetic, formats, rewrites, classification) mixed with Dolly: request-set score of GPT-2 0.214 → 0.382, rewrites 1 → 10 of 15, Dolly test loss +0.06; arithmetic stays wrong ([chapter 6.39](docs/06_results.md))
 - [x] Calculator calls during generation (`lm_chat --calculator`, `tools/skill_tasks.py --calculator`): the model writes `<<7+5=`, the program appends `12>>`; arithmetic on the request set 0 → 9 of 10, held-out sums 92 %, score 0.382 → 0.494 ([chapter 6.40](docs/06_results.md))
+- [x] The same skills and calculator in Korean on KoGPT2 (`tools/skill_tasks.py --lang ko`): request-set score 0.208 → 0.345, arithmetic 0 → 7 of 10, held-out sums 80 %; rewrites transfer little (1 → 3 of 15); calculator results now appended without a space for Metaspace tokenizers ([chapter 6.41](docs/06_results.md))
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)

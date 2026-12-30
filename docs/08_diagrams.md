@@ -1638,10 +1638,12 @@ flowchart TB
     GB --> S{"why did this answer stop?"}
     S -- "end token or token limit" --> D["done"]
     S -- "a token with '='" --> O{"answer so far ends with<br/>an open call &lt;&lt;expr= ?"}
-    O -- "no (an '=' of the text)" --> GB
+    O -- "no" --> M{"does the answer end with &lt;&lt;expr= <br/>up to the '=' of the last token?<br/>(a token such as '=1' of KoGPT2)"}
+    M -- "no (an '=' of the text)" --> GB
+    M -- "yes: drop that token,<br/>keep its text up to '='" --> E
     O -- "yes" --> E{"evaluate_expression(expr):<br/>numbers, + - * / ^, ( ), sqrt"}
     E -- "not an expression" --> F["failed call: the model<br/>writes the result itself"] --> GB
-    E -- "value v" --> AP["append tokens of format_number(v) + '&gt;&gt;'<br/>(within the token limit)"] --> GB
+    E -- "value v" --> AP["append tokens that continue the answer with<br/>format_number(v) + '&gt;&gt;' and no added space<br/>(within the token limit)"] --> GB
     D --> R["raw answer: 17 times 23 is &lt;&lt;17*23=391&gt;&gt;391."]
     R --> ST["strip_calculator_calls:<br/>17 times 23 is 391."]
     ST --> SC["printed and scored: --eval exact match,<br/>--eval-set checks; --answers-out keeps raw"]
@@ -1651,6 +1653,7 @@ flowchart TB
 
 - **Pausing costs a re-read.** Generation pauses at every token whose text contains '=', because only then can an open call `<<expr=` end. The paused answers are continued together in one new batch, each re-read from its prompt: simple, and cheap for answers of a few calls.
 - **The program writes only the result.** It appends the value and `>>`; the model writes the call before it and copies the value after it. An '=' outside a call, or a call that is no expression, leaves the answer to the model.
+- **The appended tokens read as the training text did.** A Metaspace tokenizer (KoGPT2) puts "▁" in front of any text it encodes, so "12>>" encoded alone would read " 12>>". The result is therefore encoded after a character whose tokens are dropped, and kept only if the answer then reads exactly as the text plus the result. A token that holds the call's '=' and more ("=1") is replaced by its text up to the '=' before the result is appended (chapter 6.41).
 - **What is scored has no calls.** The calls are removed from the answer and from the reference before exact match and the request-set checks, so answers with and without the calculator are scored alike.
 
 ---
