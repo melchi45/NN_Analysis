@@ -1,0 +1,327 @@
+"""Synthetic English instructions for skills the request set of chapter 6.38
+finds missing: arithmetic, answer formats, rewrites and simple
+classification. Writes chat JSON Lines for gpt_train --chat and lm_chat.
+
+    python tools/skill_tasks.py runs/skills --train 8000 --val 300 --test 600 --seed 1
+
+writes PREFIX_train.jsonl, PREFIX_val.jsonl and PREFIX_test.jsonl, one
+conversation per line with "task" set to the template family
+(arithmetic, word_problem, format, list, rewrite, classify).
+
+Every template differs from the wording of a request in eval/ or uses other
+operands and words: the eval items themselves (7 + 5, mouse -> mice, the
+door that is open, ...) are excluded, so the request set measures transfer,
+not memory. The words and facts below were written for this repository.
+"""
+import argparse
+import json
+import random
+
+# ---- arithmetic ---------------------------------------------------------
+# Operand pairs that appear in eval/requests_*.jsonl are never generated.
+EVAL_PAIRS = {("+", 7, 5), ("-", 15, 8), ("*", 6, 7), ("/", 100, 4), ("*", 9, 9), ("+", 123, 456),
+              ("+", 3, 4), ("*", 12, 3), ("half", 50, 0), ("pow", 2, 5)}
+
+ITEMS = ["apples", "pencils", "books", "marbles", "cookies", "stickers", "coins", "cards", "balloons", "shells"]
+NAMES = ["Tom", "Mia", "Sam", "Lena", "Ravi", "Anna", "Ben", "Yuna", "Omar", "Kate"]
+
+
+def arithmetic(rng):
+    while True:
+        op = rng.choice(["+", "-", "*", "/", "half", "pow", "sqrt"])
+        if op == "+":
+            a, b = (rng.randint(2, 99), rng.randint(2, 99)) if rng.random() < 0.6 else (rng.randint(100, 999), rng.randint(100, 999))
+            c, word = a + b, rng.choice(["plus", "+"])
+        elif op == "-":
+            a = rng.randint(5, 999)
+            b = rng.randint(1, a - 1)
+            c, word = a - b, rng.choice(["minus", "-"])
+        elif op == "*":
+            a, b = rng.randint(2, 20), rng.randint(2, 20)
+            c, word = a * b, rng.choice(["times", "multiplied by", "*"])
+        elif op == "/":
+            b = rng.randint(2, 12)
+            c = rng.randint(2, 30)
+            a, word = b * c, "divided by"
+        elif op == "half":
+            a, b = 2 * rng.randint(3, 200), 0
+            c = a // 2
+        elif op == "pow":
+            a, b = rng.choice([(2, 3), (2, 4), (2, 6), (2, 7), (2, 8), (3, 2), (3, 3), (3, 4), (4, 2), (4, 3), (5, 2), (5, 3), (10, 2), (10, 3)])
+            c = a ** b
+        else:  # sqrt
+            r = rng.choice([4, 5, 6, 7, 8, 10, 11, 12, 13, 15, 20])
+            a, b, c = r * r, 0, r
+        if (op, a, b) in EVAL_PAIRS:
+            continue
+        if op == "half":
+            q = rng.choice(["What is half of {a}?", "Calculate half of {a}.", "How much is half of {a}?"]).format(a=a)
+            return "arithmetic", q, "Half of {} is {}.".format(a, c)
+        if op == "pow":
+            q = rng.choice(["What is {a} to the power of {b}?", "Calculate {a} to the power of {b}."]).format(a=a, b=b)
+            return "arithmetic", q, "{} to the power of {} is {}.".format(a, b, c)
+        if op == "sqrt":
+            return "arithmetic", "What is the square root of {}?".format(a), "The square root of {} is {}.".format(a, c)
+        q = rng.choice(["What is {a} {w} {b}?", "Calculate {a} {w} {b}.", "How much is {a} {w} {b}?",
+                        "Compute {a} {w} {b}.", "{a} {w} {b} = ?"]).format(a=a, w=word, b=b)
+        return "arithmetic", q, "{} {} {} is {}.".format(a, word, b, c)
+
+
+def word_problem(rng):
+    item, name = rng.choice(ITEMS), rng.choice(NAMES)
+    while True:
+        kind = rng.randrange(4)
+        a, b = rng.randint(2, 20), rng.randint(2, 15)
+        if kind == 0 and ("+", a, b) not in EVAL_PAIRS:
+            return ("word_problem", "{} has {} {} and gets {} more. How many {} does {} have now?".format(name, a, item, b, item, name),
+                    "{} has {} {} now.".format(name, a + b, item))
+        if kind == 1 and a - b >= 2:
+            return ("word_problem", "{} had {} {} and gave {} away. How many {} are left?".format(name, a, item, b, item),
+                    "{} {} are left.".format(a - b, item))
+        if kind == 2 and ("*", a, b) not in EVAL_PAIRS:
+            return ("word_problem", "A bag holds {} {}. How many {} are in {} bags?".format(a, item, item, b),
+                    "There are {} {} in {} bags.".format(a * b, item, b))
+        if kind == 3:
+            return ("word_problem", "{} {} are shared equally among {} friends. How many does each friend get?".format(a * b, item, b),
+                    "Each friend gets {} {}.".format(a, item))
+
+
+# ---- formats ------------------------------------------------------------
+COLORS = [("grass", "Green"), ("snow", "White"), ("coal", "Black"), ("a ripe banana", "Yellow"), ("a ripe tomato", "Red"),
+          ("milk", "White"), ("a carrot", "Orange"), ("a lemon", "Yellow"), ("charcoal", "Black"), ("a fire truck", "Red"),
+          ("a leaf in summer", "Green"), ("chocolate", "Brown")]
+SOUNDS = [("woof", "Dog"), ("moo", "Cow"), ("quack", "Duck"), ("baa", "Sheep"), ("oink", "Pig"), ("neigh", "Horse"),
+          ("hoot", "Owl"), ("roar", "Lion")]
+YES_NO = [("Is the sun hot?", "Yes."), ("Is snow cold?", "Yes."), ("Can fish swim?", "Yes."), ("Is ice hot?", "No."),
+          ("Can a dog fly?", "No."), ("Is water wet?", "Yes."), ("Is the moon made of cheese?", "No."),
+          ("Do birds have feathers?", "Yes."), ("Is a rock alive?", "No."), ("Is the ocean salty?", "Yes."),
+          ("Do cows lay eggs?", "No."), ("Is a circle square?", "No.")]
+NUMBER_FACTS = [("how many legs does a dog have", 4), ("how many wheels does a car have", 4),
+                ("how many wheels does a tricycle have", 3), ("how many hours are in a day", 24),
+                ("how many sides does a triangle have", 3), ("how many sides does a square have", 4),
+                ("how many fingers are on one hand", 5), ("how many seconds are in a minute", 60),
+                ("how many legs does a bird have", 2), ("how many eyes does a person have", 2)]
+CAPS_WORDS = ["banana", "river", "house", "garden", "music", "planet", "window", "summer", "orange", "table", "pencil"]
+CATEGORIES = {
+    "vegetables": ["carrots", "potatoes", "onions", "peas", "cabbage", "spinach", "beans"],
+    "farm animals": ["cows", "pigs", "sheep", "horses", "chickens", "goats"],
+    "musical instruments": ["piano", "guitar", "violin", "drums", "flute", "trumpet"],
+    "things in a kitchen": ["a stove", "a sink", "a fridge", "a kettle", "plates", "spoons"],
+    "colors of the rainbow": ["red", "orange", "yellow", "green", "blue", "indigo", "violet"],
+    "planets": ["Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune"],
+    "sports": ["football", "tennis", "swimming", "basketball", "running", "golf"],
+}
+NUMWORDS = {2: "two", 3: "three", 4: "four"}
+
+
+def join_and(xs):
+    return ", ".join(xs[:-1]) + " and " + xs[-1]
+
+
+def fmt(rng):
+    k = rng.randrange(8)
+    if k == 0:
+        obj, col = rng.choice(COLORS)
+        return "format", "Answer with one word: what color is {}?".format(obj), col + "."
+    if k == 1:
+        s, a = rng.choice(SOUNDS)
+        return "format", "Answer with one word: what animal says '{}'?".format(s), a + "."
+    if k == 2:
+        q, a = rng.choice(YES_NO)
+        return "format", "Answer yes or no: " + q[0].lower() + q[1:], a
+    if k == 3:
+        q, n = rng.choice(NUMBER_FACTS)
+        return "format", "Reply with only the number: {}?".format(q), str(n)
+    if k == 4:
+        w = rng.choice(CAPS_WORDS)
+        return "format", "Write the word '{}' in capital letters.".format(w), w.upper()
+    if k == 5:
+        while True:
+            a = rng.randint(1, 20)
+            b = a + rng.randint(3, 6)
+            if (a, b) != (1, 5):
+                break
+        return ("format", "Write the numbers from {} to {}, separated by commas.".format(a, b),
+                ", ".join(str(i) for i in range(a, b + 1)))
+    if k == 6:
+        n = rng.choice([2, 4, 5, 6])
+        letters = [chr(ord("A") + i) for i in range(n)]
+        return "format", "Write the first {} letters of the English alphabet.".format(n), ", ".join(letters)
+    cat = rng.choice(sorted(CATEGORIES))
+    n = rng.choice([2, 3, 4])
+    xs = rng.sample(CATEGORIES[cat], n)
+    return "list", "Name {} {}.".format(NUMWORDS[n], cat), join_and(xs)[0].upper() + join_and(xs)[1:] + "."
+
+
+# ---- rewrites -----------------------------------------------------------
+PLURALS = [("child", "children"), ("foot", "feet"), ("tooth", "teeth"), ("man", "men"), ("woman", "women"),
+           ("goose", "geese"), ("person", "people"), ("box", "boxes"), ("city", "cities"), ("leaf", "leaves"),
+           ("knife", "knives"), ("baby", "babies"), ("fish", "fish"), ("sheep", "sheep"), ("cat", "cats")]
+PASTS = [("eat", "ate"), ("see", "saw"), ("run", "ran"), ("write", "wrote"), ("take", "took"), ("come", "came"),
+         ("make", "made"), ("swim", "swam"), ("buy", "bought"), ("think", "thought"), ("sing", "sang"),
+         ("play", "played"), ("jump", "jumped"), ("walk", "walked")]
+SUBJECTS = [("He", "s"), ("She", "s"), ("My friend", "s"), ("The boy", "s"), ("We", ""), ("They", "")]
+REGULAR = [("cook", "cooked", "dinner"), ("paint", "painted", "the fence"), ("clean", "cleaned", "the room"),
+           ("visit", "visited", "the museum"), ("watch", "watched", "a film"), ("open", "opened", "the window")]
+LIKES = ["tea", "music", "football", "rain", "math", "apples", "winter", "trains"]
+ADJS = ["happy", "hungry", "ready", "late", "busy", "cold", "sure", "angry"]
+OPPOSITES = [("The room is dark.", "The room is bright."), ("The water is hot.", "The water is cold."),
+             ("The box is heavy.", "The box is light."), ("The street is quiet.", "The street is noisy."),
+             ("The shop is closed.", "The shop is open."), ("The glass is full.", "The glass is empty."),
+             ("The road is wide.", "The road is narrow."), ("The answer is right.", "The answer is wrong.")]
+MISSPELLED = [("beleive", "believe"), ("wierd", "weird"), ("definately", "definitely"), ("seperate", "separate"),
+              ("occured", "occurred"), ("untill", "until"), ("tommorow", "tomorrow"), ("freind", "friend"),
+              ("acheive", "achieve"), ("begining", "beginning")]
+SORT_WORDS = ["grape", "lemon", "peach", "melon", "kiwi", "plum", "mango", "fig", "dog", "zebra", "otter",
+              "camel", "tiger", "horse", "eagle"]
+ORDER_WORDS = ["red", "green", "blue", "four", "five", "six", "sun", "moon", "star", "up", "down", "left"]
+ONES = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
+        "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen"]
+TENS = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"]
+
+
+def words(n):
+    if n < 20:
+        return ONES[n]
+    t, o = divmod(n, 10)
+    return TENS[t] + ("-" + ONES[o] if o else "")
+
+
+def rewrite(rng):
+    k = rng.randrange(10)
+    if k == 0:
+        s, p = rng.choice(PLURALS)
+        return "rewrite", "What is the plural of '{}'?".format(s), "The plural of {} is {}.".format(s, p)
+    if k == 1:
+        v, p = rng.choice(PASTS)
+        return "rewrite", "What is the past tense of '{}'?".format(v), "The past tense of {} is {}.".format(v, p)
+    if k == 2:
+        (subj, s), (v, past, obj) = rng.choice(SUBJECTS), rng.choice(REGULAR)
+        return ("rewrite", "Rewrite in the past tense: '{} {}{} {}.'".format(subj, v, s, obj),
+                "{} {} {}.".format(subj, past, obj))
+    if k == 3:
+        x = rng.choice(LIKES)
+        subj = rng.choice(["I", "We", "They"])
+        return ("rewrite", "Make this sentence negative: '{} like {}.'".format(subj, x),
+                "{} do not like {}.".format(subj, x))
+    if k == 4:
+        adj = rng.choice(ADJS)
+        subj, verb = rng.choice([("You", "are"), ("He", "is"), ("She", "is"), ("They", "are")])
+        return ("rewrite", "Turn this into a question: '{} {} {}.'".format(subj, verb, adj),
+                "{} {} {}?".format(verb.capitalize(), subj.lower(), adj))
+    if k == 5:
+        a, b = rng.choice(OPPOSITES)
+        return "rewrite", "Write the opposite of '{}'".format(a), b
+    if k == 6:
+        w, c = rng.choice(MISSPELLED)
+        return "rewrite", "Correct the spelling: '{}'.".format(w), c
+    if k == 7:
+        xs = rng.sample(ORDER_WORDS, rng.choice([3, 4]))
+        return ("rewrite", "Reverse the order of these words: '{}'.".format(" ".join(xs)), " ".join(reversed(xs)))
+    if k == 8:
+        xs = rng.sample(SORT_WORDS, 3)
+        return ("rewrite", "Put these words in alphabetical order: {}.".format(", ".join(xs)), ", ".join(sorted(xs)))
+    while True:
+        n = rng.randint(2, 99)
+        if n not in (15, 21):
+            break
+    if rng.random() < 0.5:
+        return "rewrite", "Write the number {} in words.".format(n), words(n).capitalize() + "."
+    return "rewrite", "Write '{}' as a number.".format(words(n)), str(n)
+
+
+# ---- classification -----------------------------------------------------
+POSITIVE = ["The hotel was clean and the staff were very kind.", "What a great book, I could not put it down.",
+            "The concert was amazing and the sound was perfect.", "I am very happy with this phone.",
+            "Delicious food and a lovely view."]
+NEGATIVE = ["The train was late again and nobody told us why.", "This chair broke after two days.",
+            "The film was boring and far too long.", "I waited an hour and the pizza arrived cold.",
+            "Rude staff and a dirty room."]
+ODD = [("pear", "grape", "hammer", "Hammer is not a fruit."), ("cat", "lamp", "horse", "Lamp is not an animal."),
+       ("red", "blue", "chair", "Chair is not a color."), ("piano", "violin", "spoon", "Spoon is not an instrument."),
+       ("Monday", "Friday", "April", "April is not a day of the week.")]
+STATES = [("steam", "a gas"), ("milk", "a liquid"), ("a stone", "a solid"), ("oxygen", "a gas"), ("juice", "a liquid"),
+          ("wood", "a solid")]
+
+
+def classify(rng):
+    k = rng.randrange(5)
+    if k == 0:
+        pos = rng.random() < 0.5
+        t = rng.choice(POSITIVE if pos else NEGATIVE)
+        return ("classify", "Is the sentiment of this review positive or negative? '{}'".format(t),
+                "Positive." if pos else "Negative.")
+    if k == 1:
+        a, b, c, ans = rng.choice(ODD)
+        xs = [a, b, c]
+        rng.shuffle(xs)
+        kind = ans.split(" is not ")[1].rstrip(".")
+        return "classify", "Which one is not {}: {}?".format(kind, ", ".join(xs)), ans
+    if k == 2:
+        while True:
+            n = rng.randint(2, 99)
+            if n != 17:
+                break
+        return ("classify", "Is {} an even or an odd number?".format(n),
+                "{} is an {} number.".format(n, "even" if n % 2 == 0 else "odd"))
+    if k == 3:
+        while True:
+            a, b = rng.randint(1, 9) / 10, rng.randint(1, 99) / 100
+            if a != b and (a, b) != (0.5, 0.25):
+                break
+        xs = [a, b]
+        rng.shuffle(xs)
+        return "classify", "Which is bigger: {} or {}?".format(*xs), "{} is bigger.".format(max(a, b))
+    thing, state = rng.choice(STATES)
+    return "classify", "Is {} a solid, a liquid or a gas?".format(thing), "{} is {}.".format(thing.capitalize(), state)
+
+
+GENERATORS = [(arithmetic, 3), (word_problem, 2), (fmt, 3), (rewrite, 3), (classify, 2)]
+
+
+# Families with thousands of distinct requests: their test and validation
+# requests never occur in training. The other families have only tens to a
+# few hundred distinct requests and are drawn freely in every split, so their
+# test accuracy measures fit; the request set in eval/ measures transfer.
+HELD_OUT_TASKS = {"arithmetic", "word_problem"}
+
+
+def make(rng, n, held_out, unique):
+    """n conversations; arithmetic and word problems not in held_out. unique:
+    no such request twice, and each is added to held_out (test, validation)."""
+    out = []
+    weights = [w for _, w in GENERATORS]
+    while len(out) < n:
+        g = rng.choices([g for g, _ in GENERATORS], weights)[0]
+        task, q, a = g(rng)
+        if task in HELD_OUT_TASKS:
+            if q in held_out:
+                continue
+            if unique:
+                held_out.add(q)
+        out.append({"task": task, "messages": [{"role": "user", "content": q}, {"role": "assistant", "content": a}]})
+    return out
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("out_prefix", help="writes PREFIX_train.jsonl, PREFIX_val.jsonl, PREFIX_test.jsonl")
+    ap.add_argument("--train", type=int, default=8000)
+    ap.add_argument("--val", type=int, default=300)
+    ap.add_argument("--test", type=int, default=600)
+    ap.add_argument("--seed", type=int, default=1)
+    args = ap.parse_args()
+    rng = random.Random(args.seed)
+    held_out = set()
+    # Test and validation first, so that their arithmetic requests are held out.
+    splits = {"test": make(rng, args.test, held_out, True), "val": make(rng, args.val, held_out, True),
+              "train": make(rng, args.train, held_out, False)}
+    for name, rows in splits.items():
+        with open("{}_{}.jsonl".format(args.out_prefix, name), "w", encoding="utf-8", newline="\n") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        print("{}_{}.jsonl: {} conversations".format(args.out_prefix, name, len(rows)))
+
+
+if __name__ == "__main__":
+    main()

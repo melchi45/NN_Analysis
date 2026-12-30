@@ -209,6 +209,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | + | greedy token picked on the GPU, logits through pinned memory (6.36) | GPT-2 small, 8 prompts: 2,420 instead of 1,975 tokens/s (bf16); same tokens |
 | + | top-k candidates selected on the GPU (6.37) | GPT-2 small, 8 prompts, top-k 40: 2,390 instead of 1,933 tokens/s (bf16), with top-p 0.9 2,386 instead of 1,441; same tokens |
 | M6 | fixed request set with automatic checks, `lm_chat --eval-set` (6.38) | the same 100 requests in English and Korean: GPT-2 Dolly SFT 0.214, KoGPT2 SFT 0.208, GPT-2 Korean SFT 0.076; arithmetic 0 for all |
+| M6 | SFT on synthetic skill instructions, mixed with Dolly (6.39) | request-set score of GPT-2 Dolly SFT 0.214 → 0.382: rewrites 1 → 10 of 15, Dolly test loss +0.06; arithmetic still 0 of 10 |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1715,6 +1716,47 @@ The category columns give correct (+ partly) out of the checked answers; a forma
 4. **What a difference must be to count.** With about 84 checked answers, one request moves the score by 1.2 points, and the checks are too generous in about 3 of 83. Differences below about 0.05 (four requests) should not be read as a change. The set is a fixed yardstick for the next steps (domain SFT, DPO) and will grow with them. It does not replace reading the answers.
 
 Reproduce: for each checkpoint, `lm_chat --ckpt CKPT --eval-set eval/requests_en.jsonl` (or `requests_ko.jsonl`) `--max-tokens 128 --report-out R.json --answers-out A.jsonl`, plus the decoding options of the row. `lm_chat --eval-set FILE --check-set` checks a set after editing.
+
+---
+
+## 6.39 SFT on synthetic skill instructions, measured on the request set
+
+**What changed.** On the request set of 6.38, GPT-2 after Dolly SFT got no arithmetic request right, 1 of 15 rewrites and 4 of 10 classifications. `tools/skill_tasks.py` writes synthetic English instructions for exactly these skills: arithmetic, word problems, answer formats (one word, yes/no, only the number, capital letters, a comma list), lists, rewrites (irregular plurals and past tenses, tense, negation, questions, opposites, spelling, word order, alphabetical order, numbers and number words) and classification (sentiment, odd one out, even/odd, the bigger decimal, state of matter). The templates use other words than the request set, and the request set's own items are excluded. No training request mentions 7 + 5, mouse, go, "recieve" or the open door. A score on the request set therefore measures whether the skill transfers, not whether the answer was memorized.
+
+**Data.** 8,000 training, 300 validation and 600 test conversations, seed 1. By family the training file has 2,765 arithmetic, 2,427 word problems, 1,708 formats, 240 lists, 1,942 rewrites and 1,354 classifications. Arithmetic and word-problem requests of the test file never occur in training. The smaller families have only tens to hundreds of distinct requests, so they are drawn in every file and their test accuracy measures fit.
+
+**Runs.** CUDA build on the machine of 6.38 (RTX 2000 Ada, CUDA 12.9), float32. Both runs start from the Dolly SFT checkpoint of 6.23: `gpt_train --init-from en.ckpt --chat TRAIN --chat-val skills_val.jsonl --block 256 --batch 8 --steps 1500 --lr 5e-5 --warmup 50 --eval-every 250 --eval-batches 16`. They ran at about 4,000 tokens/s and took 15–16 minutes each. The validation loss fell until the last step in both runs, so the saved checkpoint is that of step 1,500.
+
+- **A:** the Dolly training conversations of 6.23 and the skill conversations, shuffled together (17,999 conversations; 1,500 steps are 0.67 epochs)
+- **B:** the skill conversations only (1.5 epochs)
+
+The request set was scored as in 6.38 (CPU build, greedy, 128 tokens). The skill test file was scored by exact match with `lm_chat --eval`. The Dolly test loss is that of 6.23 (`--steps 0`, 500 test conversations).
+
+| | Dolly SFT (6.23) | A: Dolly + skills | B: skills only |
+|---|---|---|---|
+| **Request set score** | 0.214 | **0.382** | 0.361 |
+| fact (correct of 30) | 8 | 9 | 7 |
+| arithmetic (of 10) | 0 | 0 | 2 |
+| format (correct + partly / checked) | 4 + 2 / 19 | 7 + 1 / 20 | 7 + 1 / 18 |
+| rewrite (of 15) | 1 | 10 | 8 + 1 |
+| classify (of 10) | 4 | 6 | 5 |
+| unfinished answers (of 100) | 8 | 5 | 0 |
+| chrF of the 15 open answers | 15.7 | 16.9 | 10.2 |
+| Skill test, exact match (600) | 1.2 % | 57.7 % | 69.0 % |
+| held-out arithmetic (123) | 0 | 1 | 26 |
+| held-out word problems (89) | 0 | 8 | 34 |
+| **Dolly test loss** (nats per answer token) | 2.654 | 2.714 | **3.690** |
+
+**Observations.**
+
+1. **Rewrites and formats transfer; the words were never in the training data.** After run A the model answers "The past tense of go is went.", "She walked to school.", "I do not like coffee.", "Are you tired?", "The door is closed.", "receive", "21" and "Fifteen.". None of these requests or words was a training example. It learned the form of each task, and the content (went, receive, closed) comes from what GPT-2 already knew. Run B also gets "mice". Classification gains two requests, among them "17 is an odd number." and "0.5 is bigger.".
+2. **Arithmetic does not transfer, it is only imitated.** Run A answers every arithmetic request in the trained form with a wrong number: "7 plus 5 is 9.", "6 times 7 is 16.", "Half of 50 is 50.". On the held-out arithmetic it is right 1 time in 123. Run B saw 2.3 times as many arithmetic examples (35 % of its rows against 15 % in A) and gets 26 of 123 held-out sums and 2 of 10 on the request set: "6 times 7 is 42." and "There are 36 eggs in 3 boxes.". A 124 M model fine-tuned for 1,500 steps learns the answer format at once, but the arithmetic itself only slowly, if at all. The chrF of the arithmetic answers rose from 25.8 to 75.2 with no right result: chrF rewards the form, not the number.
+3. **Mixing keeps the Dolly skills; skills alone wipe them out.** A's Dolly test loss rises by 0.06 nats. B's rises by 1.04 nats. B answers every open request in a few words ("Dog." as a story title, "Hi, I'm Tom."), and its open-answer chrF falls from 15.7 to 10.2. The fact score does not move (8, 9, 7 of 30): SFT on skills adds no knowledge, as SFT on Dolly did not (6.23).
+4. **What the checks missed.** Read against the answers, the automatic verdicts were again too generous in a few cases. Run A's summary repeated the request (rewrite-11), as in 6.38. In run B, "RIVER." passed as a sentence with the word river, and "Pig, sheep and fish." passed as three sea animals. The list family scores 0 of 19 by exact match in both runs, although the answers are valid lists ("Carrots, peas and onions."). A list request has many right answers, which is why the request set checks lists by alternatives instead.
+
+The best of the three for a general assistant is A: almost twice the request-set score of the Dolly model for a small loss on Dolly. Arithmetic needs another approach than a few thousand examples, for example far more examples, a larger model, or a tool that computes. The next data step remains the domain SFT of M6 step 3, measured the same way.
+
+Reproduce: `python tools/skill_tasks.py skills --seed 1`, shuffle `skills_train.jsonl` with `dolly_train.jsonl` of 6.23 for run A, then the `gpt_train` command above with each training file, then `lm_chat --ckpt gpt.ckpt --eval-set eval/requests_en.jsonl --max-tokens 128` and `lm_chat --ckpt gpt.ckpt --eval skills_test.jsonl --max-tokens 48`.
 
 ---
 
