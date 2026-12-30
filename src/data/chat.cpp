@@ -313,6 +313,28 @@ std::string answer_text(const ChatTokenizer& tok, const std::vector<int>& out, s
     return tok.decode(ans);
 }
 
+// Tokens that continue an answer with exactly `piece`. Encoded on its own,
+// the piece may get a word marker in front: a Metaspace tokenizer (KoGPT2,
+// sp_bpe.h) puts "▁" before every text, so "12>>" would read " 12>>", which
+// training never showed. The piece is therefore encoded after a character
+// whose tokens are then dropped, the first character for which what is left
+// decodes to the answer followed by the piece; otherwise it is encoded alone.
+std::vector<int> continuation(const ChatTokenizer& tok, const std::vector<int>& answer, const std::string& text,
+                              const std::string& piece) {
+    for (const char* lead : {"=", "<", ">", "(", "#"}) {
+        const std::vector<int> all = tok.encode(lead + piece);
+        for (size_t k = 1; k < all.size(); ++k) {
+            if (tok.decode(std::vector<int>(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(k))) != lead) continue;
+            std::vector<int> rest(all.begin() + static_cast<std::ptrdiff_t>(k), all.end());
+            std::vector<int> joined = answer;
+            joined.insert(joined.end(), rest.begin(), rest.end());
+            if (tok.decode(joined) == text + piece) return rest;
+            break;
+        }
+    }
+    return tok.encode(piece);
+}
+
 }  // namespace
 
 std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const ChatTokenizer& tok,
@@ -371,16 +393,32 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
                 continue;
             }
             std::string expr;
-            const std::string text =
-                tok.decode(std::vector<int>(s.begin() + static_cast<std::ptrdiff_t>(plen[i]), s.end()));
-            if (!open_calculator_call(text, expr)) continue;  // an '=' of the text: go on
+            std::vector<int> answer(s.begin() + static_cast<std::ptrdiff_t>(plen[i]), s.end());
+            std::string text = tok.decode(answer);
+            std::string piece;  // what follows the answer: the result and ">>"
+            if (!open_calculator_call(text, expr)) {
+                // A token may hold the '=' of a call and more (KoGPT2 has "=1"):
+                // then that token is replaced by its text up to the '='.
+                const size_t eq = text.rfind('=');
+                std::vector<int> head(answer.begin(), answer.end() - 1);
+                const std::string head_text = tok.decode(head);
+                if (eq == std::string::npos || eq < head_text.size() ||
+                    text.compare(0, head_text.size(), head_text) != 0 ||
+                    !open_calculator_call(text.substr(0, eq + 1), expr))
+                    continue;  // an '=' of the text: go on
+                piece = text.substr(head_text.size(), eq + 1 - head_text.size());
+                answer = std::move(head);
+                text = head_text;
+            }
             double v = 0;
             if (!evaluate_expression(expr, v)) {
                 if (failed) ++(*failed)[i];
                 continue;  // the model writes the result itself
             }
             if (calls) ++(*calls)[i];
-            for (int t : tok.encode(format_number(v) + ">>")) {
+            if (!piece.empty()) seqs[i].pop_back();
+            piece += format_number(v) + ">>";
+            for (int t : continuation(tok, answer, text, piece)) {
                 if (seqs[i].size() >= limit[i]) break;
                 seqs[i].push_back(t);
             }

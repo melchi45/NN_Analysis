@@ -1058,10 +1058,25 @@ struct ScriptedChat : LanguageModel {
         } else {
             target = "<<3*=1>>1.";
         }
+        // The longest token after which the answer still reads as the
+        // target (with a character tokenizer: its next character; a "▁" token
+        // only where a space follows; "=1" where the target goes on so).
         Tensor logits({vocab_size()});
         int next = tok.special_id(ChatTokenizer::kEnd);
-        if (ans.size() < target.size() && target.compare(0, ans.size(), ans) == 0)
-            next = tok.encode(target.substr(ans.size(), 1))[0];
+        if (ans.size() < target.size() && target.compare(0, ans.size(), ans) == 0) {
+            std::vector<int> ids(c.begin() + static_cast<std::ptrdiff_t>(a), c.end());
+            ids.push_back(0);
+            size_t best = ans.size();
+            for (int t = 0; t < vocab_size(); ++t) {
+                if (tok.is_special(t)) continue;
+                ids.back() = t;
+                const std::string d = tok.decode(ids);
+                if (d.size() > best && d.size() <= target.size() && target.compare(0, d.size(), d) == 0) {
+                    next = t;
+                    best = d.size();
+                }
+            }
+        }
         logits.data()[next] = real(1);
         return logits;
     }
@@ -1139,6 +1154,32 @@ static void TestCalculator() {
     CHECK(em.correct == 1 && em.calculator_calls == 0 && em.answers[0] == "3 times 4 is 13.");
     em = evaluate_exact_match(model, tok, convs, 64, 0, 64, SamplingOptions(), true);
     CHECK(em.correct == 2 && em.calculator_calls == 1 && em.calls[0] == 1 && em.raw[0] == "3 times 4 is <<3*4=12>>12.");
+
+    // A Metaspace tokenizer (KoGPT2) puts "▁" in front of a text it encodes:
+    // the appended result must still continue the answer without a space.
+    std::string vocab = R"J("<s>":0,"</s>":1,"<usr>":2,"<pad>":3,"<sys>":4,"<unk>":5,"\u2581":6)J";
+    int id = 7;
+    for (char ch : std::string("abcdefghijklmnopqrstuvwxyz0123456789<>=*+-./"))
+        vocab += ",\"" + std::string(1, ch) + "\":" + std::to_string(id++);
+    vocab += ",\"=1\":" + std::to_string(id++);  // a token with the '=' of a call and a digit, as in KoGPT2
+    const std::string json_text =
+        R"J({"added_tokens":[{"id":0,"content":"<s>"},{"id":1,"content":"</s>"},{"id":2,"content":"<usr>"},)J"
+        R"J({"id":3,"content":"<pad>"},{"id":4,"content":"<sys>"},{"id":5,"content":"<unk>"}],"normalizer":null,)J"
+        R"J("pre_tokenizer":{"type":"Metaspace","replacement":"\u2581","add_prefix_space":true},)J"
+        R"J("decoder":{"type":"Metaspace","replacement":"\u2581","add_prefix_space":true},)J"
+        R"J("model":{"unk_token":"<unk>","vocab":{)J" + vocab + R"J(},"merges":["= 1"]}})J";
+    const SpBpeTokenizer sp = SpBpeTokenizer::from_hf_json(json_text);
+    CHECK(sp.decode({6}).empty() && sp.encode("12>>").size() == 5);  // "▁", "1", "2", ">", ">"
+    ChatTokenizer mtok(std::unique_ptr<Tokenizer>(new SpBpeTokenizer(sp)), 2, 4, 1);
+    ScriptedChat mmodel(mtok);
+    std::vector<std::vector<int>> mp = {chat_prompt(mtok, {{"user", "a"}})};
+    const size_t mlen = mp[0].size();
+    on = generate_chat_answers(mmodel, mtok, mp, 64, greedy, rng, true, &calls, &failed);
+    std::vector<int> mans(on[0].begin() + static_cast<std::ptrdiff_t>(mlen), on[0].end() - 1);
+    CHECK(mtok.decode(mans) == "3 times 4 is <<3*4=12>>12." && calls[0] == 1);
+    // Without the calculator the model writes "=1" as one token (its own 13).
+    const std::vector<std::vector<int>> moff = generate_chat_answers(mmodel, mtok, mp, 64, greedy, rng, false);
+    CHECK(std::find(moff[0].begin(), moff[0].end(), mtok.encode("=1").back()) != moff[0].end());
     std::printf("  calculator calls in generation ok\n");
 }
 

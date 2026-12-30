@@ -211,6 +211,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | M6 | fixed request set with automatic checks, `lm_chat --eval-set` (6.38) | the same 100 requests in English and Korean: GPT-2 Dolly SFT 0.214, KoGPT2 SFT 0.208, GPT-2 Korean SFT 0.076; arithmetic 0 for all |
 | M6 | SFT on synthetic skill instructions, mixed with Dolly (6.39) | request-set score of GPT-2 Dolly SFT 0.214 → 0.382: rewrites 1 → 10 of 15, Dolly test loss +0.06; arithmetic still 0 of 10 |
 | M6 | calculator calls during generation, `lm_chat --calculator` (6.40) | the same SFT with results written as calls `<<7+5=12>>12`: arithmetic 9 of 10 on the request set (0 without calls, 1 with the calculator off), score 0.382 → 0.494, held-out sums 92 %, Dolly test loss unchanged |
+| M6 | the same skills and calculator in Korean on KoGPT2, `skill_tasks.py --lang ko` (6.41) | request-set score of KoGPT2 SFT 0.208 → 0.345: arithmetic 0 → 7 of 10 with the calculator, held-out sums 80 %; rewrites only 1 → 3 of 15; Korean Dolly test loss +0.13; the calculator now appends results without a space for Metaspace tokenizers |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1792,6 +1793,47 @@ Reproduce: `python tools/skill_tasks.py skills --seed 1`, shuffle `skills_train.
 A tool turns a skill the model cannot learn at this size into one it only has to recognize and copy. For the assistant of M6, other tools fit the same loop: a call the model writes, a result the program appends.
 
 Reproduce: `python tools/skill_tasks.py calc --seed 1 --calculator`, the training file of run A in 6.39 with `calc_train.jsonl` in place of `skills_train.jsonl`, the `gpt_train` command of 6.39 with `--chat-val calc_val.jsonl`, then `lm_chat --ckpt gpt.ckpt --eval-set eval/requests_en.jsonl --max-tokens 128 --calculator` and `lm_chat --ckpt gpt.ckpt --eval calc_test.jsonl --max-tokens 48 --calculator`, each also without `--calculator`.
+
+## 6.41 The same skills and calculator in Korean, on KoGPT2
+
+**What changed.** 6.39 and 6.40 taught the English GPT-2 Dolly model skills and calculator calls. This section repeats both on the Korean assistant: KoGPT2 after Korean Dolly SFT (6.25), scored on the Korean request set of 6.38. `tools/skill_tasks.py --lang ko` writes the same six families with Korean templates and words. Particles follow the word before them (은/는, 이/가, 을/를, 와/과); after a number they follow its Sino-Korean reading ("7은", "0.4가"). The request set's own items are excluded as in English: no training request is one of the 100 Korean requests, and none uses their operands, words or sentences (7 + 5, '야옹', '어의없다', '하나 둘 셋', the open door). An answer with a call reads "7 더하기 5는 <<7+5=12>>12입니다.".
+
+**Data.** 8,000 training, 300 validation and 600 test conversations, seed 1. The training file has 1,560 arithmetic, 1,280 word problems, 1,648 formats, 263 lists, 1,887 rewrites and 1,362 classifications. Each was mixed with the 9,999 Korean Dolly training conversations of 6.24 in the order of 6.39 (17,999 conversations). Without `--lang` the tool writes the English files of 6.39 and 6.40 byte for byte.
+
+**Runs.** CUDA build, the machine of 6.38. Both runs start from the KoGPT2 SFT checkpoint of 6.25 with the command of 6.39 (1,500 steps, lr 5e-5, block 256, batch 8), at 4,065 tokens/s, 15–16 minutes each. The validation loss was lowest at the last step in both. A uses the skill files without calls, C those with calls. Scoring is that of 6.39 and 6.40: the request set greedy with 128 tokens, the skill test by exact match with 48, C with and without `--calculator`. The Korean Dolly test loss is measured on the 500 test conversations of 6.24 with windows of 256 (`--steps 0`).
+
+**A fault in the calculator, found here.** The first Korean scoring with the calculator got 2 of 123 held-out sums right with 211 valid calls. Two things in KoGPT2's tokenizer broke the loop of 6.40:
+
+- **A space in front of the result.** Its Metaspace pre-tokenizer (section 3.3) puts "▁" in front of every text it encodes, so the result encoded alone read " 196/14= 14>>". Training had shown "=14>>", and the model went on with " 14개씩".
+- **A merged token.** KoGPT2 has the token "=1". When the model wrote it, the answer never ended in "=", so no result was appended.
+
+The loop now encodes the result after a character whose tokens it drops, and keeps the tokens only if the answer then reads exactly as the text followed by the result. A token that holds the call's '=' and more is replaced by its text up to the '='. `test_lm` checks both with a small Metaspace tokenizer that has a "=1" token. GPT-2's byte-level tokenizer adds no space and splits "=" from digits, so the English answers of 6.40 are the same byte for byte with the fixed program. The numbers below are those of the fixed program; only C with the calculator changed.
+
+| | KoGPT2 SFT (6.25, 6.38) | A: skills | C: skills with calls, calculator on | C, calculator off |
+|---|---|---|---|---|
+| **Request set score** | 0.208 | 0.274 | **0.345** | 0.262 |
+| arithmetic (of 10) | 0 | 1 | **7** | 0 |
+| fact (of 30) | 7 | 8 | 8 | 8 |
+| format (correct + partly, of 20) | 4 + 2 | 5 + 1 | 5 + 1 | 5 + 1 |
+| rewrite (correct + partly, of 15) | 1 + 1 | 3 + 1 | 3 + 1 | 3 + 1 |
+| classify (of 10) | 4 | 5 | 5 | 5 |
+| unfinished answers (of 100) | 13 | 6 | 5 | 5 |
+| calculator results appended | — | — | 12 | — |
+| Skill test, exact match (600) | 0.5 % | 53.7 % | **82.7 %** | 53.8 % |
+| held-out arithmetic (123) | 0 | 9 | **98** | 4 |
+| held-out word problems (91) | 0 | 3 | **87** | 8 |
+| Korean Dolly test loss (nats per answer token) | 3.628 | 3.763 | 3.758 (the same weights) | 3.758 |
+
+**Observations.**
+
+1. **The calculator transfers to Korean; the other skills hardly do.** With the calculator, 7 of the 10 Korean arithmetic requests are right (English 9), and held-out word problems 87 of 91. The rewrites that rose from 1 to 10 of 15 in English rise only from 1 + 1 to 3 + 1 in Korean. Negation and questions ("나는 커피를 좋아하지 않는다.", "너는 피곤하니?") are new. Past tense, opposites, spelling, word order and number words still fail, even though the same families reach 74 % on the skill test. A Korean rewrite changes a verb ending in a sentence the model has not seen. English rewrites mostly change one word in a fixed frame, so the trained frame carries over.
+2. **The three wrong arithmetic answers show the limits of 6.40 again.** "123 더하기 456" is called as "<<128+456=": an operand copied wrongly. The apples ("4개를 더 샀습니다") and eggs ("세 상자에는") requests use wording that the training templates (받았습니다, 봉지에 담긴) never had. The model writes "사과 1개는 <<2+4=6>>6개입니다." for the first and "4개" without a call for the second.
+3. **Copying is worse in Korean.** 25 of the 123 held-out sums fail with the calculator (English 10). 17 copy an operand wrongly into the call. 8 are square roots that the model writes as a halving ("<<64/2=32>>"): only 1 of the 9 square roots is right, against 42 trained examples. In 4 word problems the result is right but the request was restated with a wrong number ("266 빼기 91은 <<266-87=179>>179입니다.").
+4. **The cost on Dolly is twice the English one.** The Korean Dolly test loss rises by 0.13 nats (English 6.39: 0.06), with the same mix ratio. KoGPT2's tokens are words and parts of words, so the 8,000 short skill answers are a larger share of the trained tokens. Calls do not change it (3.758 against 3.763).
+
+The calculator is the skill that carries over between languages: the model only has to recognize that a computation is asked for and copy the numbers. Skills that need the model to write new Korean sentences need more than templates at this size.
+
+Reproduce: `python tools/skill_tasks.py skko --lang ko --seed 1` and `python tools/skill_tasks.py skko_calc --lang ko --seed 1 --calculator`. Make the training files as in 6.39, with the Korean Dolly `ko_train.jsonl` in place of `dolly_train.jsonl`. Then run the `gpt_train` command of 6.39 with `--init-from` the KoGPT2 SFT checkpoint of 6.25 and the matching `--chat-val`, followed by `lm_chat --eval-set eval/requests_ko.jsonl --max-tokens 128` and `lm_chat --eval skko_calc_test.jsonl --max-tokens 48`, each with and without `--calculator`.
 
 ---
 
