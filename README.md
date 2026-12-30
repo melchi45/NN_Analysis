@@ -67,7 +67,7 @@ The project builds on Windows (Visual Studio 2022), Linux (GCC/Clang) and macOS 
 
 Every chapter cites its sources in footnotes at the point where a method is introduced.
 
-**Theory guide.** [NN_Analysis theory guide: from back-propagation to a mini GPT](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun) is study material built from chapters 1–9 and the source code. It walks through the five stages (back-propagation and momentum; tensors and gradient checking; softmax CE, AdamW and tokens; attention and the mini GPT; compute and bottlenecks). Each chapter has learning goals, intuition, a derivation, a code map and check questions with answers, plus graphs of the key equations.
+**Theory guide.** [NN_Analysis theory guide: from back-propagation to a mini GPT](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun) is study material built from chapters 1–9 and the source code. It walks through the five stages (back-propagation and momentum; tensors and gradient checking; softmax CE, AdamW and tokens; attention and the mini GPT; compute and bottlenecks). Each chapter has learning goals, intuition, a derivation, a code map and check questions with answers. Interactive graphs, 3D plots and animations go with the key equations, the questions and their answers. Chapter 5 follows the performance work up to top-k selection on the GPU (chapter 6.37), and the guide ends with a revision history.
 
 ## Plan
 
@@ -165,11 +165,13 @@ Next (tooling and quality):
 ```
 classic/include/nn_classic/  stage 1: the original node/link network (header-only)
 include/nn/, src/            stages 2–5: tensor library (tensor, layers, data, models, optim, loss)
-apps/                        classic_train, mlp_train, charlm_train, gpt_train, lm_generate, lm_chat, chat_tasks, nn_bench
+apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench
 tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
+eval/                        fixed request set for the chat models, in English and Korean (chapter 6.38)
 examples/classic_nets/       saved classic networks: iris.net, twoclass.net, cross.net
-tools/                       plot_attention.py, plot_cpu_vs_cuda.py + run_cpu_vs_cuda.ps1, make_neuron_matrix_svg.py (figures in docs/)
+tools/                       figures in docs/ (plot_attention.py, plot_cpu_vs_cuda.py + run_cpu_vs_cuda.ps1, make_neuron_matrix_svg.py),
+                             GPT-2/KoGPT2 references and conversion, Dolly to chat format, answer quality, Unicode tables
 docs/                        chapters 1–9 (derivations, usage, results, CI, diagrams, references) and images/
 .github/workflows/           ci.yml, benchmark.yml, coverity.yml
 ```
@@ -199,7 +201,7 @@ The full list is in [docs/09_references_ip.md](docs/09_references_ip.md).
 ## Intellectual property
 
 - **License**: the code is distributed under the **GNU GPL v3.0** ([LICENSE](LICENSE)). No third-party code is vendored. Data-set sources and licenses are listed in [chapter 9.4](docs/09_references_ip.md).
-- **Patents**: self-attention-based networks are covered by **US 10,452,978 B2** (Google LLC, active, anticipated expiration 2038-05-23). This repository implements such a network in stage 5. Dropout, which is only on the roadmap, is covered by **US 9,406,017 B2** (Google LLC / DNNresearch Inc, active, expires 2034-09-03). Details are in [chapter 9.5](docs/09_references_ip.md).
+- **Patents**: self-attention-based networks are covered by **US 10,452,978 B2** (Google LLC, active, anticipated expiration 2038-05-23). This repository implements such a network in stage 5. Dropout, which is implemented but off by default (`--dropout`), is covered by **US 9,406,017 B2** (Google LLC / DNNresearch Inc, active, expires 2034-09-03). Details are in [chapter 9.5](docs/09_references_ip.md).
 - This information is a summary of public records and **not legal advice**. No freedom-to-operate analysis has been performed. Seek professional advice before commercial use.
 
 ## License
