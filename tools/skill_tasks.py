@@ -8,6 +8,12 @@ writes PREFIX_train.jsonl, PREFIX_val.jsonl and PREFIX_test.jsonl, one
 conversation per line with "task" set to the template family
 (arithmetic, word_problem, format, list, rewrite, classify).
 
+With --calculator, every result of an arithmetic or word-problem answer is
+written as a calculator call, "7 plus 5 is <<7+5=12>>12." (GSM8K notation,
+see include/nn/data/calculator.h): lm_chat --calculator computes the
+expression when the model has written "<<7+5=". The random draws are the
+same, so the files differ only in these answers.
+
 Every template differs from the wording of a request in eval/ or uses other
 operands and words: the eval items themselves (7 + 5, mouse -> mice, the
 door that is open, ...) are excluded, so the request set measures transfer,
@@ -21,6 +27,17 @@ import random
 # Operand pairs that appear in eval/requests_*.jsonl are never generated.
 EVAL_PAIRS = {("+", 7, 5), ("-", 15, 8), ("*", 6, 7), ("/", 100, 4), ("*", 9, 9), ("+", 123, 456),
               ("+", 3, 4), ("*", 12, 3), ("half", 50, 0), ("pow", 2, 5)}
+
+CALCULATOR = False  # set by --calculator
+
+
+def result(expr, c):
+    """The result c of expr as the answer writes it."""
+    return "<<{}={}>>{}".format(expr, c, c) if CALCULATOR else str(c)
+
+
+SYMBOL = {"plus": "+", "+": "+", "minus": "-", "-": "-", "times": "*", "multiplied by": "*", "*": "*",
+          "divided by": "/"}
 
 ITEMS = ["apples", "pencils", "books", "marbles", "cookies", "stickers", "coins", "cards", "balloons", "shells"]
 NAMES = ["Tom", "Mia", "Sam", "Lena", "Ravi", "Anna", "Ben", "Yuna", "Omar", "Kate"]
@@ -56,15 +73,15 @@ def arithmetic(rng):
             continue
         if op == "half":
             q = rng.choice(["What is half of {a}?", "Calculate half of {a}.", "How much is half of {a}?"]).format(a=a)
-            return "arithmetic", q, "Half of {} is {}.".format(a, c)
+            return "arithmetic", q, "Half of {} is {}.".format(a, result("{}/2".format(a), c))
         if op == "pow":
             q = rng.choice(["What is {a} to the power of {b}?", "Calculate {a} to the power of {b}."]).format(a=a, b=b)
-            return "arithmetic", q, "{} to the power of {} is {}.".format(a, b, c)
+            return "arithmetic", q, "{} to the power of {} is {}.".format(a, b, result("{}^{}".format(a, b), c))
         if op == "sqrt":
-            return "arithmetic", "What is the square root of {}?".format(a), "The square root of {} is {}.".format(a, c)
+            return "arithmetic", "What is the square root of {}?".format(a), "The square root of {} is {}.".format(a, result("sqrt({})".format(a), c))
         q = rng.choice(["What is {a} {w} {b}?", "Calculate {a} {w} {b}.", "How much is {a} {w} {b}?",
                         "Compute {a} {w} {b}.", "{a} {w} {b} = ?"]).format(a=a, w=word, b=b)
-        return "arithmetic", q, "{} {} {} is {}.".format(a, word, b, c)
+        return "arithmetic", q, "{} {} {} is {}.".format(a, word, b, result("{}{}{}".format(a, SYMBOL[word], b), c))
 
 
 def word_problem(rng):
@@ -74,16 +91,16 @@ def word_problem(rng):
         a, b = rng.randint(2, 20), rng.randint(2, 15)
         if kind == 0 and ("+", a, b) not in EVAL_PAIRS:
             return ("word_problem", "{} has {} {} and gets {} more. How many {} does {} have now?".format(name, a, item, b, item, name),
-                    "{} has {} {} now.".format(name, a + b, item))
+                    "{} has {} {} now.".format(name, result("{}+{}".format(a, b), a + b), item))
         if kind == 1 and a - b >= 2:
             return ("word_problem", "{} had {} {} and gave {} away. How many {} are left?".format(name, a, item, b, item),
-                    "{} {} are left.".format(a - b, item))
+                    "{} {} are left.".format(result("{}-{}".format(a, b), a - b), item))
         if kind == 2 and ("*", a, b) not in EVAL_PAIRS:
             return ("word_problem", "A bag holds {} {}. How many {} are in {} bags?".format(a, item, item, b),
-                    "There are {} {} in {} bags.".format(a * b, item, b))
+                    "There are {} {} in {} bags.".format(result("{}*{}".format(a, b), a * b), item, b))
         if kind == 3:
             return ("word_problem", "{} {} are shared equally among {} friends. How many does each friend get?".format(a * b, item, b),
-                    "Each friend gets {} {}.".format(a, item))
+                    "Each friend gets {} {}.".format(result("{}/{}".format(a * b, b), a), item))
 
 
 # ---- formats ------------------------------------------------------------
@@ -310,7 +327,10 @@ def main():
     ap.add_argument("--val", type=int, default=300)
     ap.add_argument("--test", type=int, default=600)
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--calculator", action="store_true", help="write arithmetic results as calculator calls")
     args = ap.parse_args()
+    global CALCULATOR
+    CALCULATOR = args.calculator
     rng = random.Random(args.seed)
     held_out = set()
     # Test and validation first, so that their arithmetic requests are held out.

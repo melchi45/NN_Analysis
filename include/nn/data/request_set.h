@@ -71,6 +71,8 @@ struct RequestSetResult {
         double chrf = 0;
         bool finished = false;  // ended with the end token
         bool repeated = false;  // a repeated character 10-gram
+        std::string raw;        // the answer with its calculator calls
+        int calls = 0;          // calculator results appended to it
     };
     struct Tally {
         int correct = 0, partly = 0, wrong = 0, unchecked = 0, unfinished = 0, repeated = 0, total = 0;
@@ -83,13 +85,16 @@ struct RequestSetResult {
     std::vector<Item> items;
     std::map<std::string, Tally> per_category;
     Tally all;
+    int calculator_calls = 0, calculator_failed = 0;
 };
 
 // Answers every request greedily (only the repetition controls of `controls`
-// are used, as in evaluate_exact_match) and scores the answers.
+// are used, as in evaluate_exact_match) and scores the answers, with their
+// calculator calls removed. calculator: the model's calls are computed.
 RequestSetResult evaluate_request_set(LanguageModel& model, const ChatTokenizer& tok,
                                       const std::vector<EvalRequest>& requests, int max_new_tokens,
-                                      int batch = 64, const SamplingOptions& controls = SamplingOptions());
+                                      int batch = 64, const SamplingOptions& controls = SamplingOptions(),
+                                      bool calculator = false);
 
 // Scores given answers (one per request, in order); `finished` may be empty
 // (then every answer counts as finished).

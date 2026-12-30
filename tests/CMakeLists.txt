@@ -153,6 +153,12 @@ add_test(NAME lm_chat_eval_set
           --answers-out ${CMAKE_CURRENT_BINARY_DIR}/eval_answers.jsonl)
 set_tests_properties(lm_chat_eval_set PROPERTIES DEPENDS gpt_chat_sft
   PASS_REGULAR_EXPRESSION "all +100 ")
+# The calculator loop on a model that writes no calls (calculator.h).
+add_test(NAME lm_chat_calculator
+  COMMAND lm_chat --ckpt ${CMAKE_CURRENT_BINARY_DIR}/chat.ckpt
+          --eval-set ${PROJECT_SOURCE_DIR}/eval/requests_en.jsonl --max-tokens 8 --show 0 --calculator)
+set_tests_properties(lm_chat_calculator PROPERTIES DEPENDS gpt_chat_sft
+  PASS_REGULAR_EXPRESSION "calculator: [0-9]+ results appended")
 # Fine-tuning a plain-text checkpoint: the chat tokens are added to its vocabulary.
 add_test(NAME gpt_chat_init_from
   COMMAND gpt_train --init-from ${CMAKE_CURRENT_BINARY_DIR}/gpt.ckpt
