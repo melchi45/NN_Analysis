@@ -19,6 +19,13 @@ see include/nn/data/calculator.h): lm_chat --calculator computes the
 expression when the model has written "<<7+5=". The random draws are the
 same, so the files differ only in these answers.
 
+--arith wide (chapter 6.42) trains the copying the calculator still needs:
+more arithmetic and word problems, more three-digit operands, square roots of
+2..31 in four wordings, and word problems with more verbs and containers.
+--hold-out FILE keeps the arithmetic and word problems of an earlier test
+file out of every split, in any wording (the same numbers in the answer), so
+a model trained on the new files can be scored on the old test.
+
 Every template differs from the wording of a request in eval/ or uses other
 operands and words: the eval items themselves (7 + 5, mouse -> mice, the
 door that is open, ...) are excluded, so the request set measures transfer,
@@ -27,6 +34,7 @@ not memory. The words and facts below were written for this repository.
 import argparse
 import json
 import random
+import re
 
 # ---- arithmetic ---------------------------------------------------------
 # Operand pairs that appear in eval/requests_*.jsonl are never generated.
@@ -34,6 +42,46 @@ EVAL_PAIRS = {("+", 7, 5), ("-", 15, 8), ("*", 6, 7), ("/", 100, 4), ("*", 9, 9)
               ("+", 3, 4), ("*", 12, 3), ("half", 50, 0), ("pow", 2, 5)}
 
 CALCULATOR = False  # set by --calculator
+WIDE = False  # set by --arith wide (chapter 6.42)
+
+# --arith wide: more three-digit operands, square roots of 2..31 with more
+# wordings, and word problems with more verbs and containers. The verbs and
+# the container of the request set ("buy", "box"; 샀습니다, 상자) stay out, so
+# its two word problems still test wording the model has not seen.
+OPS = ["+", "-", "*", "/", "half", "pow", "sqrt"]
+OPS_WIDE = ["+", "+", "-", "-", "*", "*", "/", "half", "pow", "sqrt", "sqrt"]
+ROOTS = [4, 5, 6, 7, 8, 10, 11, 12, 13, 15, 20]
+ROOTS_WIDE = [r for r in range(2, 32) if r != 9]  # 81 is a request-set fact
+
+
+def draw_operands(rng, op):
+    """a, b and the result c of op; --arith wide draws larger operands."""
+    if op == "+":
+        three = rng.random() >= (0.3 if WIDE else 0.6)
+        a, b = (rng.randint(100, 999), rng.randint(100, 999)) if three else (rng.randint(2, 99), rng.randint(2, 99))
+        return a, b, a + b
+    if op == "-":
+        a = rng.randint(5, 999)
+        b = rng.randint(1, a - 1)
+        return a, b, a - b
+    if op == "*":
+        if WIDE and rng.random() < 0.5:
+            a, b = rng.randint(100, 999), rng.randint(2, 9)
+        else:
+            a, b = rng.randint(2, 20), rng.randint(2, 20)
+        return a, b, a * b
+    if op == "/":
+        b = rng.randint(2, 12)
+        c = rng.randint(2, 99 if WIDE else 30)
+        return b * c, b, c
+    if op == "half":
+        a = 2 * rng.randint(3, 500 if WIDE else 200)
+        return a, 0, a // 2
+    if op == "pow":
+        a, b = rng.choice([(2, 3), (2, 4), (2, 6), (2, 7), (2, 8), (3, 2), (3, 3), (3, 4), (4, 2), (4, 3), (5, 2), (5, 3), (10, 2), (10, 3)])
+        return a, b, a ** b
+    r = rng.choice(ROOTS_WIDE if WIDE else ROOTS)
+    return r * r, 0, r
 
 
 def result(expr, c):
@@ -48,32 +96,17 @@ ITEMS = ["apples", "pencils", "books", "marbles", "cookies", "stickers", "coins"
 NAMES = ["Tom", "Mia", "Sam", "Lena", "Ravi", "Anna", "Ben", "Yuna", "Omar", "Kate"]
 
 
+WORDS = {"+": ["plus", "+"], "-": ["minus", "-"], "*": ["times", "multiplied by", "*"], "/": ["divided by"]}
+SQRT_Q = ["What is the square root of {a}?", "Calculate the square root of {a}.", "Find the square root of {a}.",
+          "How much is the square root of {a}?"]
+
+
 def arithmetic(rng):
     while True:
-        op = rng.choice(["+", "-", "*", "/", "half", "pow", "sqrt"])
-        if op == "+":
-            a, b = (rng.randint(2, 99), rng.randint(2, 99)) if rng.random() < 0.6 else (rng.randint(100, 999), rng.randint(100, 999))
-            c, word = a + b, rng.choice(["plus", "+"])
-        elif op == "-":
-            a = rng.randint(5, 999)
-            b = rng.randint(1, a - 1)
-            c, word = a - b, rng.choice(["minus", "-"])
-        elif op == "*":
-            a, b = rng.randint(2, 20), rng.randint(2, 20)
-            c, word = a * b, rng.choice(["times", "multiplied by", "*"])
-        elif op == "/":
-            b = rng.randint(2, 12)
-            c = rng.randint(2, 30)
-            a, word = b * c, "divided by"
-        elif op == "half":
-            a, b = 2 * rng.randint(3, 200), 0
-            c = a // 2
-        elif op == "pow":
-            a, b = rng.choice([(2, 3), (2, 4), (2, 6), (2, 7), (2, 8), (3, 2), (3, 3), (3, 4), (4, 2), (4, 3), (5, 2), (5, 3), (10, 2), (10, 3)])
-            c = a ** b
-        else:  # sqrt
-            r = rng.choice([4, 5, 6, 7, 8, 10, 11, 12, 13, 15, 20])
-            a, b, c = r * r, 0, r
+        op = rng.choice(OPS_WIDE if WIDE else OPS)
+        a, b, c = draw_operands(rng, op)
+        if op in WORDS:
+            word = rng.choice(WORDS[op]) if len(WORDS[op]) > 1 else WORDS[op][0]
         if (op, a, b) in EVAL_PAIRS:
             continue
         if op == "half":
@@ -83,10 +116,15 @@ def arithmetic(rng):
             q = rng.choice(["What is {a} to the power of {b}?", "Calculate {a} to the power of {b}."]).format(a=a, b=b)
             return "arithmetic", q, "{} to the power of {} is {}.".format(a, b, result("{}^{}".format(a, b), c))
         if op == "sqrt":
-            return "arithmetic", "What is the square root of {}?".format(a), "The square root of {} is {}.".format(a, result("sqrt({})".format(a), c))
+            q = (rng.choice(SQRT_Q) if WIDE else SQRT_Q[0]).format(a=a)
+            return "arithmetic", q, "The square root of {} is {}.".format(a, result("sqrt({})".format(a), c))
         q = rng.choice(["What is {a} {w} {b}?", "Calculate {a} {w} {b}.", "How much is {a} {w} {b}?",
                         "Compute {a} {w} {b}.", "{a} {w} {b} = ?"]).format(a=a, w=word, b=b)
         return "arithmetic", q, "{} {} {} is {}.".format(a, word, b, result("{}{}{}".format(a, SYMBOL[word], b), c))
+
+
+GET_VERBS = ["finds", "is given", "wins", "picks up", "receives"]  # --arith wide; never "buys"
+CONTAINERS = [("bag", "bags"), ("jar", "jars"), ("basket", "baskets"), ("pack", "packs"), ("crate", "crates")]  # never "box"
 
 
 def word_problem(rng):
@@ -94,15 +132,27 @@ def word_problem(rng):
     while True:
         kind = rng.randrange(4)
         a, b = rng.randint(2, 20), rng.randint(2, 15)
+        if WIDE and rng.random() < 0.3:
+            a, b = rng.randint(20, 99), rng.randint(2, 30)
         if kind == 0 and ("+", a, b) not in EVAL_PAIRS:
+            call = result("{}+{}".format(a, b), a + b)
+            if WIDE and rng.random() < 0.5:
+                verb = rng.choice(GET_VERBS)
+                if rng.random() < 0.5:
+                    v1 = {"finds": "find", "is given": "am given", "wins": "win", "picks up": "pick up", "receives": "receive"}[verb]
+                    return ("word_problem", "I have {} {} and {} {} more. How many {} do I have?".format(a, item, v1, b, item),
+                            "You have {} {}.".format(call, item))
+                return ("word_problem", "{} has {} {} and {} {} more. How many {} does {} have now?".format(name, a, item, verb, b, item, name),
+                        "{} has {} {} now.".format(name, call, item))
             return ("word_problem", "{} has {} {} and gets {} more. How many {} does {} have now?".format(name, a, item, b, item, name),
-                    "{} has {} {} now.".format(name, result("{}+{}".format(a, b), a + b), item))
+                    "{} has {} {} now.".format(name, call, item))
         if kind == 1 and a - b >= 2:
             return ("word_problem", "{} had {} {} and gave {} away. How many {} are left?".format(name, a, item, b, item),
                     "{} {} are left.".format(result("{}-{}".format(a, b), a - b), item))
         if kind == 2 and ("*", a, b) not in EVAL_PAIRS:
-            return ("word_problem", "A bag holds {} {}. How many {} are in {} bags?".format(a, item, item, b),
-                    "There are {} {} in {} bags.".format(result("{}*{}".format(a, b), a * b), item, b))
+            one, many = rng.choice(CONTAINERS) if WIDE else CONTAINERS[0]
+            return ("word_problem", "A {} holds {} {}. How many {} are in {} {}?".format(one, a, item, item, b, many),
+                    "There are {} {} in {} {}.".format(result("{}*{}".format(a, b), a * b), item, b, many))
         if kind == 3:
             return ("word_problem", "{} {} are shared equally among {} friends. How many does each friend get?".format(a * b, item, b),
                     "Each friend gets {} {}.".format(result("{}/{}".format(a * b, b), a), item))
@@ -328,32 +378,13 @@ KO_WORDS = {"+": "더하기", "-": "빼기", "*": "곱하기", "/": "나누기"}
 NATIVE = {2: "두", 3: "세", 4: "네", 5: "다섯", 6: "여섯", 7: "일곱", 8: "여덟", 9: "아홉", 10: "열"}
 
 
+SQRT_Q_KO = ["{a}의 제곱근은 무엇인가요?", "{a}의 제곱근을 구하세요.", "{a}의 제곱근은 얼마인가요?", "{a}의 제곱근을 계산하세요."]
+
+
 def arithmetic_ko(rng):
     while True:
-        op = rng.choice(["+", "-", "*", "/", "half", "pow", "sqrt"])
-        if op == "+":
-            a, b = (rng.randint(2, 99), rng.randint(2, 99)) if rng.random() < 0.6 else (rng.randint(100, 999), rng.randint(100, 999))
-            c = a + b
-        elif op == "-":
-            a = rng.randint(5, 999)
-            b = rng.randint(1, a - 1)
-            c = a - b
-        elif op == "*":
-            a, b = rng.randint(2, 20), rng.randint(2, 20)
-            c = a * b
-        elif op == "/":
-            b = rng.randint(2, 12)
-            c = rng.randint(2, 30)
-            a = b * c
-        elif op == "half":
-            a, b = 2 * rng.randint(3, 200), 0
-            c = a // 2
-        elif op == "pow":
-            a, b = rng.choice([(2, 3), (2, 4), (2, 6), (2, 7), (2, 8), (3, 2), (3, 3), (3, 4), (4, 2), (4, 3), (5, 2), (5, 3), (10, 2), (10, 3)])
-            c = a ** b
-        else:  # sqrt
-            r = rng.choice([4, 5, 6, 7, 8, 10, 11, 12, 13, 15, 20])
-            a, b, c = r * r, 0, r
+        op = rng.choice(OPS_WIDE if WIDE else OPS)
+        a, b, c = draw_operands(rng, op)
         if (op, a, b) in EVAL_PAIRS:
             continue
         if op == "half":
@@ -364,8 +395,8 @@ def arithmetic_ko(rng):
             q = rng.choice(["{a}의 {b}제곱은 얼마인가요?", "{a}의 {b}제곱을 구하세요."]).format(a=a, b=b)
             return "arithmetic", q, "{}의 {}제곱은 {}입니다.".format(a, b, result("{}^{}".format(a, b), c))
         if op == "sqrt":
-            return ("arithmetic", "{}의 제곱근은 무엇인가요?".format(a),
-                    "{}의 제곱근은 {}입니다.".format(a, result("sqrt({})".format(a), c)))
+            q = (rng.choice(SQRT_Q_KO) if WIDE else SQRT_Q_KO[0]).format(a=a)
+            return "arithmetic", q, "{}의 제곱근은 {}입니다.".format(a, result("sqrt({})".format(a), c))
         word = KO_WORDS[op] if op == "/" or rng.random() < 0.7 else op
         lhs = "{} {} {}".format(a, word, b)
         q = rng.choice(["{t} 얼마인가요?", "{e} 계산하세요.", "{t} 몇인가요?", "{l}의 계산 결과는?", "{l} = ?"]).format(
@@ -376,6 +407,8 @@ def arithmetic_ko(rng):
 ITEMS_KO = [("연필", "자루"), ("책", "권"), ("구슬", "개"), ("쿠키", "개"), ("스티커", "장"), ("동전", "개"),
             ("카드", "장"), ("풍선", "개"), ("조개껍데기", "개"), ("사탕", "개")]
 NAMES_KO = ["민수", "지아", "서준", "하윤", "도윤", "수아", "준호", "유나", "태오", "지민"]
+GET_VERBS_KO = ["주웠습니다", "얻었습니다", "모았습니다", "선물로 받았습니다"]  # --arith wide; never 샀습니다
+CONTAINERS_KO = ["봉지", "바구니", "통", "접시"]  # never 상자
 
 
 def word_problem_ko(rng):
@@ -383,19 +416,37 @@ def word_problem_ko(rng):
     while True:
         kind = rng.randrange(4)
         a, b = rng.randint(2, 20), rng.randint(2, 15)
+        if WIDE and rng.random() < 0.3:
+            a, b = rng.randint(20, 99), rng.randint(2, 30)
         if kind == 0 and ("+", a, b) not in EVAL_PAIRS:
+            call = result("{}+{}".format(a, b), a + b)
+            if WIDE and rng.random() < 0.5:
+                verb = rng.choice(GET_VERBS_KO)
+                if rng.random() < 0.5:
+                    return ("word_problem", "{} {}{} 있는데 {}{} 더 {}. {} 모두 몇 {}인가요?".format(
+                                item, a, josa(unit, "이가"), b, josa(unit, "을를"), verb, josa(item, "은는"), unit),
+                            "{} 모두 {}{}입니다.".format(josa(item, "은는"), call, unit))
+                return ("word_problem", "{} {} {}{} 가지고 있다가 {}{} 더 {}. 이제 {} 몇 {}인가요?".format(
+                            josa(name, "은는"), item, a, josa(unit, "을를"), b, josa(unit, "을를"), verb, josa(item, "은는"), unit),
+                        "이제 {} {}{}입니다.".format(josa(item, "은는"), call, unit))
             return ("word_problem", "{} {} {}{} 가지고 있다가 {}{} 더 받았습니다. 이제 {} 몇 {}인가요?".format(
                         josa(name, "은는"), item, a, josa(unit, "을를"), b, josa(unit, "을를"), josa(item, "은는"), unit),
-                    "이제 {} {}{}입니다.".format(josa(item, "은는"), result("{}+{}".format(a, b), a + b), unit))
+                    "이제 {} {}{}입니다.".format(josa(item, "은는"), call, unit))
         if kind == 1 and a - b >= 2:
             return ("word_problem", "{} {} {}{} 중에서 {}{} 친구에게 주었습니다. 남은 {} 몇 {}인가요?".format(
                         josa(name, "은는"), item, a, unit, b, josa(unit, "을를"), josa(item, "은는"), unit),
                     "남은 {} {}{}입니다.".format(josa(item, "은는"), result("{}-{}".format(a, b), a - b), unit))
         if kind == 2 and ("*", a, b) not in EVAL_PAIRS:
-            bags = NATIVE[b] + " 봉지" if b in NATIVE and rng.random() < 0.5 else "{}봉지".format(b)
-            return ("word_problem", "봉지 하나에 {} {}{} 담겨 있습니다. {}에 담긴 {} 모두 몇 {}인가요?".format(
-                        josa(item, "이가"), a, unit, bags, josa(item, "은는"), unit),
-                    "{}에 담긴 {} 모두 {}{}입니다.".format(bags, josa(item, "은는"), result("{}*{}".format(a, b), a * b), unit))
+            box = rng.choice(CONTAINERS_KO) if WIDE else CONTAINERS_KO[0]
+            bags = NATIVE[b] + " " + box if b in NATIVE and rng.random() < 0.5 else "{}{}".format(b, box)
+            call = result("{}*{}".format(a, b), a * b)
+            if WIDE and rng.random() < 0.5:
+                return ("word_problem", "한 {}에 {} {}{} 들어 있습니다. {}에는 {} 몇 {}인가요?".format(
+                            box, josa(item, "이가"), a, unit, bags, josa(item, "이가"), unit),
+                        "{}에는 {} 모두 {}{} 있습니다.".format(bags, josa(item, "이가"), call, unit))
+            return ("word_problem", "{} 하나에 {} {}{} 담겨 있습니다. {}에 담긴 {} 모두 몇 {}인가요?".format(
+                        box, josa(item, "이가"), a, unit, bags, josa(item, "은는"), unit),
+                    "{}에 담긴 {} 모두 {}{}입니다.".format(bags, josa(item, "은는"), call, unit))
         if kind == 3:
             return ("word_problem", "{} {}{} 친구 {}명이 똑같이 나누어 가집니다. 한 명이 몇 {}씩 가지나요?".format(
                         item, a * b, josa(unit, "을를"), b, unit),
@@ -583,16 +634,22 @@ GENERATORS_KO = [(arithmetic_ko, 3), (word_problem_ko, 2), (fmt_ko, 3), (rewrite
 HELD_OUT_TASKS = {"arithmetic", "word_problem"}
 
 
-def make(rng, n, held_out, unique, generators=GENERATORS):
+def numbers_key(task, answer):
+    """task and the numbers of an answer: the same computation in any wording."""
+    return task, tuple(re.findall(r"\d+", answer))
+
+
+def make(rng, n, held_out, unique, generators=GENERATORS, held_numbers=frozenset()):
     """n conversations; arithmetic and word problems not in held_out. unique:
-    no such request twice, and each is added to held_out (test, validation)."""
+    no such request twice, and each is added to held_out (test, validation).
+    held_numbers: computations (numbers_key) that no wording may ask."""
     out = []
     weights = [w for _, w in generators]
     while len(out) < n:
         g = rng.choices([g for g, _ in generators], weights)[0]
         task, q, a = g(rng)
         if task in HELD_OUT_TASKS:
-            if q in held_out:
+            if q in held_out or (held_numbers and numbers_key(task, a) in held_numbers):
                 continue
             if unique:
                 held_out.add(q)
@@ -609,15 +666,30 @@ def main():
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--calculator", action="store_true", help="write arithmetic results as calculator calls")
     ap.add_argument("--lang", choices=["en", "ko"], default="en", help="language of the instructions")
+    ap.add_argument("--arith", choices=["basic", "wide"], default="basic",
+                    help="wide: larger operands, more square roots and word-problem wordings, more of both (chapter 6.42)")
+    ap.add_argument("--hold-out", nargs="*", default=[], metavar="JSONL",
+                    help="conversation files whose requests no split may contain (an earlier test file)")
     args = ap.parse_args()
-    global CALCULATOR
+    global CALCULATOR, WIDE
     CALCULATOR = args.calculator
+    WIDE = args.arith == "wide"
     rng = random.Random(args.seed)
     held_out = set()
+    held_numbers = set()  # an earlier test's computations stay out in every wording
+    for path in args.hold_out:
+        with open(path, encoding="utf-8") as f:
+            for row in (json.loads(line) for line in f if line.strip()):
+                held_out.add(row["messages"][0]["content"])
+                if row["task"] in HELD_OUT_TASKS:
+                    held_numbers.add(numbers_key(row["task"], row["messages"][1]["content"]))
     # Test and validation first, so that their arithmetic requests are held out.
     gens = GENERATORS_KO if args.lang == "ko" else GENERATORS
-    splits = {"test": make(rng, args.test, held_out, True, gens), "val": make(rng, args.val, held_out, True, gens),
-              "train": make(rng, args.train, held_out, False, gens)}
+    if WIDE:  # arithmetic 3 -> 4, word problems 2 -> 3
+        gens = [(g, w + 1 if g in (arithmetic, word_problem, arithmetic_ko, word_problem_ko) else w) for g, w in gens]
+    splits = {"test": make(rng, args.test, held_out, True, gens, held_numbers),
+              "val": make(rng, args.val, held_out, True, gens, held_numbers),
+              "train": make(rng, args.train, held_out, False, gens, held_numbers)}
     for name, rows in splits.items():
         with open("{}_{}.jsonl".format(args.out_prefix, name), "w", encoding="utf-8", newline="\n") as f:
             for r in rows:
