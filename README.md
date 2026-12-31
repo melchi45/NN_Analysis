@@ -67,7 +67,7 @@ The project builds on Windows (Visual Studio 2022), Linux (GCC/Clang) and macOS 
 
 Every chapter cites its sources in footnotes at the point where a method is introduced.
 
-**Theory guide.** [NN_Analysis theory guide: from back-propagation to a mini GPT](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun) is study material built from chapters 1–9 and the source code. It walks through the five stages (back-propagation and momentum; tensors and gradient checking; softmax CE, AdamW and tokens; attention and the mini GPT; compute and bottlenecks). Each chapter has learning goals, intuition, a derivation, a code map and check questions with answers. Interactive graphs, 3D plots and animations go with the key equations, the questions and their answers. Chapter 5 follows the performance work up to top-k selection on the GPU (chapter 6.37), and the guide ends with a revision history.
+**Theory guide.** [NN_Analysis theory guide: from back-propagation to a mini GPT](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun) is study material built from chapters 1–9 and the source code. It walks through the five stages (back-propagation and momentum; tensors and gradient checking; softmax CE, AdamW and tokens; attention and the mini GPT; compute and bottlenecks). Each chapter has learning goals, intuition, a derivation, a code map and check questions with answers. Interactive graphs, 3D plots and animations go with the key equations, the questions and their answers. Chapter 4 follows the chat models up to the fixed request set, skill instructions and calculator calls in English and Korean (chapters 6.38–6.41), chapter 5 the performance work up to top-k selection on the GPU (chapter 6.37), and the guide ends with a revision history.
 
 ## Plan
 
@@ -173,7 +173,8 @@ data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
 eval/                        fixed request set for the chat models, in English and Korean (chapter 6.38)
 examples/classic_nets/       saved classic networks: iris.net, twoclass.net, cross.net
 tools/                       figures in docs/ (plot_attention.py, plot_cpu_vs_cuda.py + run_cpu_vs_cuda.ps1, make_neuron_matrix_svg.py),
-                             GPT-2/KoGPT2 references and conversion, Dolly to chat format, answer quality, Unicode tables
+                             GPT-2/KoGPT2 references and conversion, Dolly to chat format,
+                             skill instructions (skill_tasks.py), answer quality, Unicode tables
 docs/                        chapters 1–9 (derivations, usage, results, CI, diagrams, references) and images/
 .github/workflows/           ci.yml, benchmark.yml, coverity.yml
 ```
