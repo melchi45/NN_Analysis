@@ -1640,8 +1640,12 @@ flowchart TB
     S -- "a token with '='" --> O{"answer so far ends with<br/>an open call &lt;&lt;expr= ?"}
     O -- "no" --> M{"does the answer end with &lt;&lt;expr= <br/>up to the '=' of the last token?<br/>(a token such as '=1' of KoGPT2)"}
     M -- "no (an '=' of the text)" --> GB
-    M -- "yes: drop that token,<br/>keep its text up to '='" --> E
-    O -- "yes" --> E{"evaluate_expression(expr):<br/>numbers, + - * / ^, ( ), sqrt"}
+    M -- "yes: drop that token,<br/>keep its text up to '='" --> K
+    O -- "yes" --> K{"--check-calls: does every number of expr<br/>appear in the request or as an earlier result?"}
+    K -- "yes, or no check" --> E
+    K -- "no: as many unused request numbers<br/>as unsupported ones, each a near miss" --> RP["repair_call_numbers: replace them,<br/>cut the answer back to '&lt;&lt;'<br/>and write the repaired call"] --> E
+    K -- "no clear replacement" --> E
+    E{"evaluate_expression(expr):<br/>numbers, + - * / ^, ( ), sqrt"}
     E -- "not an expression" --> F["failed call: the model<br/>writes the result itself"] --> GB
     E -- "value v" --> AP["append tokens that continue the answer with<br/>format_number(v) + '&gt;&gt;' and no added space<br/>(within the token limit)"] --> GB
     D --> R["raw answer: 17 times 23 is &lt;&lt;17*23=391&gt;&gt;391."]
@@ -1654,6 +1658,7 @@ flowchart TB
 - **Pausing costs a re-read.** Generation pauses at every token whose text contains '=', because only then can an open call `<<expr=` end. The paused answers are continued together in one new batch, each re-read from its prompt: simple, and cheap for answers of a few calls.
 - **The program writes only the result.** It appends the value and `>>`; the model writes the call before it and copies the value after it. An '=' outside a call, or a call that is no expression, leaves the answer to the model.
 - **The appended tokens read as the training text did.** A Metaspace tokenizer (KoGPT2) puts "▁" in front of any text it encodes, so "12>>" encoded alone would read " 12>>". The result is therefore encoded after a character whose tokens are dropped, and kept only if the answer then reads exactly as the text plus the result. A token that holds the call's '=' and more ("=1") is replaced by its text up to the '=' before the result is appended (chapter 6.41).
+- **A call can be checked against the request.** With `--check-calls` the numbers of `<<expr=` are compared with those of the last user message. Each request number supports one number of the call, and so does a result of an earlier call. If some call numbers are unsupported and exactly as many request numbers are left, each is replaced by one that looks like the same number miscopied (same kind, at most one digit longer or shorter, at most half the digits changed). The model's tokens of the call are then replaced by the repaired call before the result is appended. Numbers the request does not write in digits ("three boxes", the 2 of a halving) leave no request number over, so those calls pass unchanged (chapter 6.43).
 - **What is scored has no calls.** The calls are removed from the answer and from the reference before exact match and the request-set checks, so answers with and without the calculator are scored alike.
 
 ---

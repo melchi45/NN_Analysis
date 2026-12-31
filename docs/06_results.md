@@ -213,6 +213,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | M6 | calculator calls during generation, `lm_chat --calculator` (6.40) | the same SFT with results written as calls `<<7+5=12>>12`: arithmetic 9 of 10 on the request set (0 without calls, 1 with the calculator off), score 0.382 → 0.494, held-out sums 92 %, Dolly test loss unchanged |
 | M6 | the same skills and calculator in Korean on KoGPT2, `skill_tasks.py --lang ko` (6.41) | request-set score of KoGPT2 SFT 0.208 → 0.345: arithmetic 0 → 7 of 10 with the calculator, held-out sums 80 %; rewrites only 1 → 3 of 15; Korean Dolly test loss +0.13; the calculator now appends results without a space for Metaspace tokenizers |
 | M6 | wider calculator data, `skill_tasks.py --arith wide` (6.42) | square roots 8 → 10 of 10 (English) and 1 → 7 of 9 (Korean) on the old skill test; unseen wordings "buy" and 상자 now answered, English arithmetic 10 of 10; operands still copied wrongly (English 7 → 9, Korean 17 → 30) |
+| M6 | calls checked against the request, `lm_chat --check-calls` (6.43) | 57 miscopied operands repaired, none made wrong: Korean held-out sums 95 → 108 (wide model), request-set arithmetic 10 of 10 and score 0.381; English skill test 90.5 → 91.2 % |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1883,6 +1884,38 @@ Reproduce: `python tools/skill_tasks.py skko --lang ko --seed 1` and `python too
 Data can teach the model a form (when to call, which function, which wording means which operation); it did not teach it to copy numbers more exactly. What is left of the calculator errors needs a check outside the model, for example comparing the numbers of the call with those of the request before computing.
 
 Reproduce: `python tools/skill_tasks.py wide_en --seed 1 --calculator --arith wide --hold-out calc_test.jsonl calc_val.jsonl` with the files of 6.40, and `python tools/skill_tasks.py wide_ko --lang ko --seed 1 --calculator --arith wide --hold-out skko_calc_test.jsonl skko_calc_val.jsonl` with those of 6.41. Then mix, train and score as in 6.40 and 6.41, scoring on the old test files.
+
+## 6.43 Checking the call against the request
+
+**What changed.** 6.42 found that more data does not make the copying of numbers into a call more exact. The model restates "902 minus 681" correctly and then writes "<<902-651=". Here the program checks the call before computing it. `lm_chat --calculator --check-calls` compares the numbers of `<<expr=` with those of the request (`repair_call_numbers`, `include/nn/data/calculator.h`; flow in chapter 8.37).
+
+- **Supported numbers.** Each number in the request supports one number of the call, and the result of an earlier call supports any number.
+- **The repair.** If some call numbers are unsupported and exactly as many request numbers are left unused, each unsupported number is replaced by one of them. The program takes the assignment with the smallest total edit distance among those in which every pair looks like a miscopy: both integers or both decimals, lengths within one digit, at most half of the digits (rounded up) changed.
+- **Applying it.** The model's tokens of the call are cut back to "<<", the repaired call is written in their place, and the result is appended as before.
+
+The check leaves alone what the request does not write in digits. "three boxes" and the 2 of a halving ("<<64/2=") leave no request number over, so those calls pass unchanged. It also leaves alone what does not look like a miscopy: two swapped digits of a two-digit number change both digits. The models are those of 6.40–6.42, unchanged. Without `--check-calls` the answers are those of 6.41 byte for byte (checked on the Korean skill test).
+
+| | English C (6.40) | English wide (6.42) | Korean C (6.41) | Korean wide (6.42) |
+|---|---|---|---|---|
+| Old skill test, exact match, calculator on | 90.5 % | 90.3 % | 82.7 % | 80.7 % |
+| … with `--check-calls` | **91.2 %** | **91.0 %** | **84.3 %** | **83.8 %** |
+| held-out arithmetic (123): on → check | 113 → 117 | 114 → 118 | 98 → 105 | 95 → 108 |
+| held-out word problems (89 / 91): on → check | 89 → 89 | 89 → 89 | 87 → 90 | 83 → 89 |
+| calls repaired | 7 | 9 | 16 | 25 |
+| … of them now right / still wrong / made wrong | 5 / 2 / 0 | 4 / 5 / 0 | 10 / 6 / 0 | 19 / 6 / 0 |
+| Request set score: on → check | 0.494 → 0.494 | 0.465 → 0.465 | 0.345 → **0.369** | 0.357 → **0.381** |
+| request-set arithmetic (of 10): on → check | 9 → 9 | 10 → 10 | 7 → **9** | 8 → **10** |
+
+**Observations.**
+
+1. **The check repairs most miscopied operands and harms none.** All 57 repaired calls now use only numbers of the request. No answer that was right before is wrong after the check. With both the wide data of 6.42 and the check, the Korean model answers all 10 arithmetic requests and its request-set score rises from 0.345 to 0.381. "123 더하기 456은 <<126+456=" becomes "<<123+456=579>>". In the apples request, "<<2+4=" becomes "<<3+4=7>>". That answer now passes the check, but it still reads "사과 1개는 7개입니다.": the check repairs only the call, not the sentence around it.
+2. **What is left is the model's own sentence.** 19 repaired answers are still wrong. In 17 the sentence restates a wrong number around a now correct call. "474 - 393 = ?" is answered "474 - 383 is <<474-393=81>>81.", and "3의 2제곱을 구하세요." is answered "3제곱은 <<3^2=9>>9입니다.". A loose check, such as one that looks for the result, counts these as right; exact match does not. One repair is a division written in the wrong order, "<<2/2=" for 22 shared among 2. Only one number was unsupported, so the call became "<<2/22=": the check compares the numbers, not their order. One is a square root written without `sqrt` ("<<112=" became "<<121=").
+3. **The errors that remain are of other kinds.** After the check, English C has 6 wrong held-out sums: 2 square roots, 2 restated numbers, one result copied wrongly after the call ("<<352+939=1291>>951") and one answer with a space in front. English wide has 5, all restated numbers. Korean wide has 17: 10 restated numbers, one square root and 6 calls the rule does not repair. In those the operator is wrong ("60 - 48은 <<60+48="), a native number word gives no digit to compare ("여섯 봉지"), or a halving's 2 is unsupported too ("266의 절반은 <<216/2="), which leaves two unsupported numbers against one unused.
+4. **The check and the data fix different things.** Wider data fixed square roots and wording (6.42), which the check cannot touch. The check fixes copying, which the data did not. Together they give the best Korean results of this series: 83.8 % on the skill test, against 80.7 % for the wide model alone and 82.7 % for C.
+
+A tool's input can be checked against what the user wrote, just as its output is computed rather than generated. The rule is narrow on purpose: it changes a number only when the request has exactly one unused number that the miscopied one resembles.
+
+Reproduce: the `lm_chat` commands of 6.40–6.42 with `--calculator --check-calls`.
 
 ---
 

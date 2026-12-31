@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "nn/data/calculator.h"
 #include "nn/data/tokenizer.h"
 #include "nn/models/language_model.h"
 #include "nn/random.h"
@@ -142,11 +143,16 @@ private:
 // the prompt, the appended ones included. Each output is the prompt and its
 // answer tokens, as with generate_batch. calls[i] counts the results appended
 // to answer i, failed[i] the open calls that were not valid expressions.
+// With calculator.check, each open call's numbers are first checked against
+// the last user message of the prompt (repair_call_numbers); a repaired call
+// replaces the model's tokens of the call before the result is appended, and
+// repaired[i] counts such calls.
 std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const ChatTokenizer& tok,
                                                     std::vector<std::vector<int>> prompts, int max_new_tokens,
-                                                    const SamplingOptions& opt, Rng& rng, bool calculator,
+                                                    const SamplingOptions& opt, Rng& rng, CalculatorMode calculator,
                                                     std::vector<int>* calls = nullptr,
-                                                    std::vector<int>* failed = nullptr);
+                                                    std::vector<int>* failed = nullptr,
+                                                    std::vector<int>* repaired = nullptr);
 
 // Greedy (or sampled) answer to the last user message. Generation stops at
 // <|end|> or after max_new_tokens; the returned text excludes <|end|>.
@@ -154,7 +160,7 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
 // with calculator, the model's calls are computed (generate_chat_answers),
 // and raw, if given, receives the answer with its calls.
 std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
-                       int max_new_tokens, const SamplingOptions& opt, Rng& rng, bool calculator = false,
+                       int max_new_tokens, const SamplingOptions& opt, Rng& rng, CalculatorMode calculator = {},
                        std::string* raw = nullptr);
 
 struct ExactMatch {
@@ -165,7 +171,7 @@ struct ExactMatch {
     std::vector<char> finished;        // 1 if that answer ended with the end token
     std::vector<std::string> raw;      // the answer with its calculator calls
     std::vector<int> calls;            // calculator results appended to it
-    int calculator_calls = 0, calculator_failed = 0;
+    int calculator_calls = 0, calculator_failed = 0, calculator_repaired = 0;
     // Repetition: answers that hit max_new_tokens without the end token, and
     // answers in which some 4-gram of tokens occurs twice; generated tokens in all.
     int unfinished = 0, repeated = 0;
@@ -187,6 +193,6 @@ bool has_repeated_ngram(const std::vector<int>& ids, size_t from, int n);
 ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
                                 const std::vector<Conversation>& convs, int max_new_tokens, int limit = 0,
                                 int batch = 64, const SamplingOptions& controls = SamplingOptions(),
-                                bool calculator = false);
+                                CalculatorMode calculator = {});
 
 }  // namespace nn

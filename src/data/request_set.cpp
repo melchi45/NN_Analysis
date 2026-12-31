@@ -246,7 +246,7 @@ RequestSetResult score_answers(const std::vector<EvalRequest>& requests, const s
 
 RequestSetResult evaluate_request_set(LanguageModel& model, const ChatTokenizer& tok,
                                       const std::vector<EvalRequest>& requests, int max_new_tokens, int batch,
-                                      const SamplingOptions& controls, bool calculator) {
+                                      const SamplingOptions& controls, CalculatorMode calculator) {
     std::vector<Conversation> convs;
     convs.reserve(requests.size());
     for (const EvalRequest& r : requests) convs.push_back({{{"user", r.request}, {"assistant", r.reference}}, r.category});
@@ -259,6 +259,7 @@ RequestSetResult evaluate_request_set(LanguageModel& model, const ChatTokenizer&
     }
     res.calculator_calls = em.calculator_calls;
     res.calculator_failed = em.calculator_failed;
+    res.calculator_repaired = em.calculator_repaired;
     return res;
 }
 

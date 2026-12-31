@@ -1,8 +1,11 @@
 #include "nn/data/calculator.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <set>
+#include <vector>
 
 namespace nn {
 
@@ -131,6 +134,104 @@ std::string format_number(double v) {
     if (!s.empty() && s.back() == '.') s.pop_back();
     if (s == "-0") s = "0";
     return s;
+}
+
+namespace {
+
+struct Number {
+    size_t pos, len;
+    std::string text;
+};
+
+bool digit(char c) { return c >= '0' && c <= '9'; }
+
+// Runs of digits, with a fraction ".digits" attached.
+std::vector<Number> numbers_in(const std::string& t) {
+    std::vector<Number> out;
+    size_t i = 0;
+    while (i < t.size()) {
+        if (!digit(t[i])) {
+            ++i;
+            continue;
+        }
+        size_t j = i;
+        while (j < t.size() && digit(t[j])) ++j;
+        if (j + 1 < t.size() && t[j] == '.' && digit(t[j + 1])) {
+            ++j;
+            while (j < t.size() && digit(t[j])) ++j;
+        }
+        out.push_back({i, j - i, t.substr(i, j - i)});
+        i = j;
+    }
+    return out;
+}
+
+size_t edit_distance(const std::string& a, const std::string& b) {
+    std::vector<size_t> d(b.size() + 1);
+    for (size_t j = 0; j <= b.size(); ++j) d[j] = j;
+    for (size_t i = 1; i <= a.size(); ++i) {
+        size_t diag = d[0];
+        d[0] = i;
+        for (size_t j = 1; j <= b.size(); ++j) {
+            const size_t up = d[j];
+            d[j] = std::min({d[j] + 1, d[j - 1] + 1, diag + (a[i - 1] == b[j - 1] ? 0 : 1)});
+            diag = up;
+        }
+    }
+    return d[b.size()];
+}
+
+// A miscopy of b: the same kind of number, about the same length, and at
+// most half of its digits (rounded up) changed.
+bool looks_like_miscopy(const std::string& a, const std::string& b) {
+    const bool fa = a.find('.') != std::string::npos, fb = b.find('.') != std::string::npos;
+    const size_t la = a.size(), lb = b.size(), lmax = std::max(la, lb);
+    return fa == fb && (la > lb ? la - lb : lb - la) <= 1 && edit_distance(a, b) <= (lmax + 1) / 2;
+}
+
+}  // namespace
+
+bool repair_call_numbers(const std::string& request, const std::string& answer, std::string& expr) {
+    std::vector<std::string> pool;
+    for (const Number& n : numbers_in(request)) pool.push_back(n.text);
+    // Results of the complete calls before this one: "=value>>".
+    std::set<std::string> results;
+    for (size_t open = answer.find("<<"); open != std::string::npos; open = answer.find("<<", open + 2)) {
+        const size_t eq = answer.find('=', open), close = answer.find(">>", open);
+        if (eq != std::string::npos && close != std::string::npos && eq < close)
+            results.insert(answer.substr(eq + 1, close - eq - 1));
+    }
+    const std::vector<Number> nums = numbers_in(expr);
+    std::vector<size_t> bad;
+    for (size_t k = 0; k < nums.size(); ++k) {
+        const auto it = std::find(pool.begin(), pool.end(), nums[k].text);
+        if (it != pool.end())
+            pool.erase(it);
+        else if (!results.count(nums[k].text))
+            bad.push_back(k);
+    }
+    if (bad.empty() || bad.size() != pool.size() || bad.size() > 4) return false;
+    std::vector<size_t> perm(pool.size()), best;
+    for (size_t j = 0; j < perm.size(); ++j) perm[j] = j;
+    size_t best_cost = 0;
+    do {
+        size_t cost = 0;
+        bool ok = true;
+        for (size_t j = 0; j < bad.size() && ok; ++j) {
+            ok = looks_like_miscopy(nums[bad[j]].text, pool[perm[j]]);
+            cost += edit_distance(nums[bad[j]].text, pool[perm[j]]);
+        }
+        if (ok && (best.empty() || cost < best_cost)) {
+            best = perm;
+            best_cost = cost;
+        }
+    } while (std::next_permutation(perm.begin(), perm.end()));
+    if (best.empty()) return false;
+    for (size_t j = bad.size(); j-- > 0;) {  // from the end: earlier positions stay valid
+        const Number& n = nums[bad[j]];
+        expr.replace(n.pos, n.len, pool[best[j]]);
+    }
+    return true;
 }
 
 bool open_calculator_call(const std::string& text, std::string& expr) {

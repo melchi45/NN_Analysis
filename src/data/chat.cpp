@@ -335,15 +335,29 @@ std::vector<int> continuation(const ChatTokenizer& tok, const std::vector<int>& 
     return tok.encode(piece);
 }
 
+// The text of the last user message in a chat prompt.
+std::string last_user_message(const ChatTokenizer& tok, const std::vector<int>& prompt) {
+    const int user = tok.special_id(ChatTokenizer::kUser);
+    size_t u = prompt.size();
+    while (u > 0 && prompt[u - 1] != user) --u;
+    if (u == 0) return "";
+    size_t e = u;
+    while (e < prompt.size() && !tok.is_special(prompt[e])) ++e;
+    return tok.decode(std::vector<int>(prompt.begin() + static_cast<std::ptrdiff_t>(u),
+                                       prompt.begin() + static_cast<std::ptrdiff_t>(e)));
+}
+
 }  // namespace
 
 std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const ChatTokenizer& tok,
                                                     std::vector<std::vector<int>> prompts, int max_new_tokens,
-                                                    const SamplingOptions& opt, Rng& rng, bool calculator,
-                                                    std::vector<int>* calls, std::vector<int>* failed) {
+                                                    const SamplingOptions& opt, Rng& rng, CalculatorMode calculator,
+                                                    std::vector<int>* calls, std::vector<int>* failed,
+                                                    std::vector<int>* repaired) {
     const size_t n = prompts.size();
     if (calls) calls->assign(n, 0);
     if (failed) failed->assign(n, 0);
+    if (repaired) repaired->assign(n, 0);
     const int end_id = tok.special_id(ChatTokenizer::kEnd);
     SamplingOptions so = opt;
     so.stop_tokens = {end_id};
@@ -359,8 +373,10 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
         }
     std::vector<size_t> limit(n);
     std::vector<size_t> plen(n);
+    std::vector<std::string> request(n);  // the last user message, for calculator.check
     for (size_t i = 0; i < n; ++i) {
         plen[i] = prompts[i].size();
+        if (calculator.check) request[i] = last_user_message(tok, prompts[i]);
         limit[i] = plen[i] + static_cast<size_t>(std::max(0, max_new_tokens));
     }
     std::vector<std::vector<int>> seqs = std::move(prompts);
@@ -410,13 +426,33 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
                 answer = std::move(head);
                 text = head_text;
             }
+            if (calculator.check) {
+                // The call "<<expr=" is text + piece. If its numbers are
+                // repaired, the answer is cut back to the last token that
+                // ends at or before "<<", and the rest is written anew.
+                const std::string full = text + piece;
+                const size_t open = full.rfind("<<");
+                std::string fixed = expr;
+                if (repair_call_numbers(request[i], full.substr(0, open), fixed)) {
+                    size_t k = answer.size();
+                    std::string head = text;
+                    while (k > 0 && (head.size() > open + 2 || full.compare(0, head.size(), head) != 0))
+                        head = tok.decode(std::vector<int>(answer.begin(), answer.begin() + static_cast<std::ptrdiff_t>(--k)));
+                    if (k == 0) head.clear();
+                    piece = full.substr(head.size(), open + 2 - head.size()) + fixed + "=";
+                    answer.resize(k);
+                    text = head;
+                    expr = fixed;
+                    if (repaired) ++(*repaired)[i];
+                }
+            }
             double v = 0;
             if (!evaluate_expression(expr, v)) {
                 if (failed) ++(*failed)[i];
                 continue;  // the model writes the result itself
             }
             if (calls) ++(*calls)[i];
-            if (!piece.empty()) seqs[i].pop_back();
+            seqs[i].resize(plen[i] + answer.size());  // drops a token cut back above
             piece += format_number(v) + ">>";
             for (int t : continuation(tok, answer, text, piece)) {
                 if (seqs[i].size() >= limit[i]) break;
@@ -429,7 +465,8 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
 }
 
 std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
-                       int max_new_tokens, const SamplingOptions& opt, Rng& rng, bool calculator, std::string* raw) {
+                       int max_new_tokens, const SamplingOptions& opt, Rng& rng, CalculatorMode calculator,
+                       std::string* raw) {
     std::vector<int> prompt = chat_prompt(tok, history);
     const size_t n = prompt.size();
     std::vector<std::vector<int>> out =
@@ -452,7 +489,7 @@ bool has_repeated_ngram(const std::vector<int>& ids, size_t from, int n) {
 
 ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
                                 const std::vector<Conversation>& convs, int max_new_tokens, int limit, int batch,
-                                const SamplingOptions& controls, bool calculator) {
+                                const SamplingOptions& controls, CalculatorMode calculator) {
     ExactMatch r;
     SamplingOptions so;
     so.top_k = 1;  // greedy: the most likely answer, no randomness
@@ -479,9 +516,9 @@ ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
             refs.push_back(m[last - 1].content);
         }
         if (prompts.empty()) continue;
-        std::vector<int> calls, failed;
-        std::vector<std::vector<int>> outs =
-            generate_chat_answers(model, tok, prompts, max_new_tokens, so, rng, calculator, &calls, &failed);
+        std::vector<int> calls, failed, repaired;
+        std::vector<std::vector<int>> outs = generate_chat_answers(model, tok, prompts, max_new_tokens, so, rng,
+                                                                   calculator, &calls, &failed, &repaired);
         size_t k = 0;
         for (size_t i = start; i < end; ++i) {
             const auto& m = convs[i].messages;
@@ -498,6 +535,7 @@ ExactMatch evaluate_exact_match(LanguageModel& model, const ChatTokenizer& tok,
             r.calls.push_back(calls[k]);
             r.calculator_calls += calls[k];
             r.calculator_failed += failed[k];
+            r.calculator_repaired += repaired[k];
             r.raw.push_back(std::move(raw));
             ++k;
             ++r.total;

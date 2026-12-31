@@ -137,6 +137,7 @@ Done:
 - [x] Calculator calls during generation (`lm_chat --calculator`, `tools/skill_tasks.py --calculator`): the model writes `<<7+5=`, the program appends `12>>`; arithmetic on the request set 0 → 9 of 10, held-out sums 92 %, score 0.382 → 0.494 ([chapter 6.40](docs/06_results.md))
 - [x] The same skills and calculator in Korean on KoGPT2 (`tools/skill_tasks.py --lang ko`): request-set score 0.208 → 0.345, arithmetic 0 → 7 of 10, held-out sums 80 %; rewrites transfer little (1 → 3 of 15); calculator results now appended without a space for Metaspace tokenizers ([chapter 6.41](docs/06_results.md))
 - [x] Wider calculator data (`tools/skill_tasks.py --arith wide`, `--hold-out`): square roots 8 → 10 of 10 (English) and 1 → 7 of 9 (Korean), unseen wordings ("buy", 상자) now answered, English request-set arithmetic 10 of 10; operand copying not improved (Korean errors 17 → 30), see chapter 6.42
+- [x] Calculator calls checked against the request (`lm_chat --check-calls`, `repair_call_numbers`): 57 miscopied operands repaired, none made wrong; Korean request-set arithmetic 10 of 10 (score 0.381), held-out sums 95 → 108 of 123, see chapter 6.43
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)

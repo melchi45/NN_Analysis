@@ -81,7 +81,7 @@ int RunRequestSet(const Args& args, int argc, char** argv, LanguageModel& model,
                   int max_tokens, const SamplingOptions& so) {
     const std::string path = args.str("eval-set", "");
     const std::vector<EvalRequest> reqs = read_request_set(path);
-    const bool calculator = args.has("calculator");
+    const CalculatorMode calculator(args.has("calculator"), args.has("check-calls"));
     const RequestSetResult res =
         evaluate_request_set(model, tok, reqs, max_tokens, args.i("batch", 32), so, calculator);
     std::printf("%-10s %5s %7s %6s %6s %9s %7s %10s %8s\n", "category", "n", "correct", "partly", "wrong",
@@ -96,8 +96,9 @@ int RunRequestSet(const Args& args, int argc, char** argv, LanguageModel& model,
                 "repeated phrase (character 10-gram) in %d answers\n",
                 max_tokens, res.all.repeated);
     if (calculator)
-        std::printf("calculator: %d results appended, %d calls that were not expressions\n", res.calculator_calls,
-                    res.calculator_failed);
+        std::printf("calculator: %d results appended, %d calls that were not expressions%s\n", res.calculator_calls,
+                    res.calculator_failed,
+                    calculator.check ? (", " + std::to_string(res.calculator_repaired) + " calls repaired").c_str() : "");
 
     std::string command;
     for (int i = 0; i < argc; ++i) command += (i ? " " : "") + std::string(argv[i]);
@@ -121,7 +122,8 @@ int RunRequestSet(const Args& args, int argc, char** argv, LanguageModel& model,
             << ", \"no_repeat_ngram\": " << so.no_repeat_ngram
             << ", \"penalize_prompt\": " << (so.penalize_prompt ? "true" : "false")
             << ", \"calculator\": " << (calculator ? "true" : "false") << ", \"calculator_calls\": "
-            << res.calculator_calls << ",\n"
+            << res.calculator_calls << ", \"check_calls\": " << (calculator.check ? "true" : "false")
+            << ", \"calculator_repaired\": " << res.calculator_repaired << ",\n"
             << "  \"all\": " << tally(res.all) << ",\n  \"categories\": {";
         bool first = true;
         for (const auto& kv : res.per_category) {
@@ -183,6 +185,7 @@ int main(int argc, char** argv) {
                      "  --answers-out F   --eval / --eval-set: request, reference and answer as JSON Lines\n"
                      "  --pairs-out F     --eval: DPO pairs (chosen = reference, rejected = answer) where they differ\n"
                      "  --calculator      compute the model's calls <<expr=  (calculator.h)\n"
+                     "  --check-calls     with --calculator: repair a call's numbers miscopied from the request\n"
                      "  --show-calls      --ask / interactive: print the answer with its calls\n"
                      "  --max-tokens N    longest answer                        [64]\n"
                      "  --top-k N         sample among the k best (1 = greedy)  [1]\n"
@@ -221,7 +224,7 @@ int main(int argc, char** argv) {
         so.repetition_penalty = static_cast<real>(args.d("repetition-penalty", 1.0));
         so.no_repeat_ngram = args.i("no-repeat-ngram", 0);
         so.penalize_prompt = args.has("penalize-prompt");
-        const bool calculator = args.has("calculator");
+        const CalculatorMode calculator(args.has("calculator"), args.has("check-calls"));
 
         if (args.has("eval-set")) return RunRequestSet(args, argc, argv, *model, *tok, max_tokens, so);
 
@@ -237,8 +240,10 @@ int main(int argc, char** argv) {
                         max_tokens, em.unfinished, em.repeated,
                         em.total ? static_cast<double>(em.answer_tokens) / em.total : 0.0);
             if (calculator)
-                std::printf("calculator: %d results appended, %d calls that were not expressions\n",
-                            em.calculator_calls, em.calculator_failed);
+                std::printf("calculator: %d results appended, %d calls that were not expressions%s\n",
+                            em.calculator_calls, em.calculator_failed,
+                            calculator.check ? (", " + std::to_string(em.calculator_repaired) + " calls repaired").c_str()
+                                             : "");
             if (args.has("answers-out")) {
                 std::ofstream out(args.str("answers-out", ""), std::ios::binary);
                 if (!out) throw std::runtime_error("cannot write " + args.str("answers-out", ""));

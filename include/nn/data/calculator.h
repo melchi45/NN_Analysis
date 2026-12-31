@@ -33,4 +33,28 @@ bool open_calculator_call(const std::string& text, std::string& expr);
 // uses only the calculator's characters: what the user is shown.
 std::string strip_calculator_calls(const std::string& text);
 
+// Checks the numbers of an open call against the request (chapter 6.43).
+// A number of expr is supported if the request has it (each occurrence of a
+// request number supports one number of expr) or if it is the result of a
+// complete call in answer (the text before the open call). If some numbers
+// are unsupported and exactly as many request numbers are left unused, each
+// unsupported number is replaced by one of them, the assignment with the
+// smallest total edit distance among those where every pair looks like a
+// miscopy: both integers or both decimals, lengths differing by at most one
+// digit, and at most half the digits (rounded up) changed. Up to 4 numbers.
+// Returns true and rewrites expr if it replaced something. A number the
+// request does not write in digits ("three boxes", half of 64 as "64/2")
+// leaves no unused request number, so such calls are not touched.
+bool repair_call_numbers(const std::string& request, const std::string& answer, std::string& expr);
+
+// The calculator setting of the chat functions (chat.h): off, on, or on with
+// every call checked against the request first (repair_call_numbers). A bool
+// converts to it, so `true` means on without the check.
+struct CalculatorMode {
+    bool on = false;
+    bool check = false;
+    CalculatorMode(bool on_ = false, bool check_ = false) : on(on_), check(on_ && check_) {}  // NOLINT: implicit
+    explicit operator bool() const { return on; }
+};
+
 }  // namespace nn

@@ -85,7 +85,7 @@ struct RequestSetResult {
     std::vector<Item> items;
     std::map<std::string, Tally> per_category;
     Tally all;
-    int calculator_calls = 0, calculator_failed = 0;
+    int calculator_calls = 0, calculator_failed = 0, calculator_repaired = 0;
 };
 
 // Answers every request greedily (only the repetition controls of `controls`
@@ -94,7 +94,7 @@ struct RequestSetResult {
 RequestSetResult evaluate_request_set(LanguageModel& model, const ChatTokenizer& tok,
                                       const std::vector<EvalRequest>& requests, int max_new_tokens,
                                       int batch = 64, const SamplingOptions& controls = SamplingOptions(),
-                                      bool calculator = false);
+                                      CalculatorMode calculator = {});
 
 // Scores given answers (one per request, in order); `finished` may be empty
 // (then every answer counts as finished).
