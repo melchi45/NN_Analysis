@@ -212,6 +212,7 @@ On Windows, freshly built executables can be delayed by tens of seconds the firs
 | M6 | SFT on synthetic skill instructions, mixed with Dolly (6.39) | request-set score of GPT-2 Dolly SFT 0.214 → 0.382: rewrites 1 → 10 of 15, Dolly test loss +0.06; arithmetic still 0 of 10 |
 | M6 | calculator calls during generation, `lm_chat --calculator` (6.40) | the same SFT with results written as calls `<<7+5=12>>12`: arithmetic 9 of 10 on the request set (0 without calls, 1 with the calculator off), score 0.382 → 0.494, held-out sums 92 %, Dolly test loss unchanged |
 | M6 | the same skills and calculator in Korean on KoGPT2, `skill_tasks.py --lang ko` (6.41) | request-set score of KoGPT2 SFT 0.208 → 0.345: arithmetic 0 → 7 of 10 with the calculator, held-out sums 80 %; rewrites only 1 → 3 of 15; Korean Dolly test loss +0.13; the calculator now appends results without a space for Metaspace tokenizers |
+| M6 | wider calculator data, `skill_tasks.py --arith wide` (6.42) | square roots 8 → 10 of 10 (English) and 1 → 7 of 9 (Korean) on the old skill test; unseen wordings "buy" and 상자 now answered, English arithmetic 10 of 10; operands still copied wrongly (English 7 → 9, Korean 17 → 30) |
 | M6 | base model from scratch on TinyStories, BPE on 2.2 GB in segments (6.31) | 29 M parameters, 4.85 h on one GPU: held-out loss 1.297 nats/token (0.46 bits per character), coherent simple stories |
 
 ---
@@ -1834,6 +1835,54 @@ The loop now encodes the result after a character whose tokens it drops, and kee
 The calculator is the skill that carries over between languages: the model only has to recognize that a computation is asked for and copy the numbers. Skills that need the model to write new Korean sentences need more than templates at this size.
 
 Reproduce: `python tools/skill_tasks.py skko --lang ko --seed 1` and `python tools/skill_tasks.py skko_calc --lang ko --seed 1 --calculator`. Make the training files as in 6.39, with the Korean Dolly `ko_train.jsonl` in place of `dolly_train.jsonl`. Then run the `gpt_train` command of 6.39 with `--init-from` the KoGPT2 SFT checkpoint of 6.25 and the matching `--chat-val`, followed by `lm_chat --eval-set eval/requests_ko.jsonl --max-tokens 128` and `lm_chat --eval skko_calc_test.jsonl --max-tokens 48`, each with and without `--calculator`.
+
+## 6.42 Wider calculator data: square roots and wording learned, copying not
+
+**What changed.** In 6.40 and 6.41 three things were left wrong with the calculator on. The models copied operands wrongly into the call (7 of 123 held-out sums in English, 17 in Korean). They wrote square roots as a halving ("<<64/2=32>>"; only 1 of 9 right in Korean). And they missed word problems worded differently from the templates ("buy", "세 상자에는"). `tools/skill_tasks.py --arith wide` changes only the arithmetic and word-problem generators, against each of these:
+
+- **More copying.** Arithmetic weight 3 → 4 and word problems 2 → 3 (of 13 → 15). Sums have three-digit operands 70 % of the time instead of 40 %, half of the products are a three-digit number times a digit, and divisions and halves reach larger numbers. 30 % of the word problems use numbers up to 99.
+- **Square roots** of 2 to 31 instead of 11 values, in four wordings ("Find the square root of 625.", "441의 제곱근을 구하세요."). 81 stays out: "What is the square root of 81?" is a request-set fact.
+- **More wordings.** Word problems also say "finds", "is given", "wins", "picks up" and "receives" (주웠습니다, 얻었습니다, 모았습니다, 선물로 받았습니다), half of them in the first person ("I have 34 coins and find 22 more."), and use bags, jars, baskets, packs and crates (봉지, 바구니, 통, 접시; Korean also "한 통에 … 들어 있습니다. 네 통에는 …"). The request set's own verb and container ("buy", "box"; 샀습니다, 상자) stay out, so its two word problems still test wording that was never trained.
+
+`--hold-out` keeps the old test and validation files of 6.40 and 6.41 out of the new files. It also leaves out any request whose answer has the same numbers in another wording, so the old test is as unseen as before and the new runs are scored on it. Without the new options the tool writes the files of 6.39–6.41 byte for byte.
+
+| training file (8,000 conversations) | arithmetic | word problems | square roots | operands of 3+ digits |
+|---|---|---|---|---|
+| English, 6.40 | 1,507 | 1,249 | 20 | 1,137 of 5,492 |
+| English, wide | 1,873 | 1,509 | 164 | 2,222 of 6,600 |
+| Korean, 6.41 | 1,560 | 1,280 | 42 | 1,142 of 5,638 |
+| Korean, wide | 1,942 | 1,486 | 168 | 2,264 of 6,688 |
+
+**Runs.** The runs of 6.40 (GPT-2 Dolly SFT) and 6.41 (KoGPT2 SFT) with the wide files in place of the calculator files, mixed with Dolly in the same order. Everything else is unchanged: CUDA build, 1,500 steps, lr 5e-5, block 256, batch 8, the validation loss lowest at the last step. English 875 s at 4,043 tokens/s, Korean 972 s at 3,916 tokens/s. Scoring is that of 6.40 and 6.41, on the same request sets and the same old skill tests.
+
+| | English C (6.40) | English wide | Korean C (6.41) | Korean wide |
+|---|---|---|---|---|
+| **Request set score**, calculator on | 0.494 | 0.465 | 0.345 | 0.357 |
+| arithmetic (of 10) | 9 | **10** | 7 | **8** |
+| fact (of 30) | 9 | 9 | 8 | 7 |
+| format (correct + partly) | 8 + 1 | 7 + 1 | 5 + 1 | 6 + 1 |
+| rewrite (correct + partly) | 10 + 1 | 9 | 3 + 1 | 3 + 1 |
+| classify (of 10) | 5 | 4 | 5 | 5 |
+| Request set score, calculator off | 0.388 | 0.347 | 0.262 | 0.250 |
+| Old skill test, exact match (600) | 90.5 % | 90.3 % | 82.7 % | 80.7 % |
+| held-out arithmetic (123) | 113 | 114 | 98 | 95 |
+| held-out word problems (89 / 91) | 89 | 89 | 87 | 83 |
+| square roots in it (10 / 9) | 8 | **10** | 1 | **7** |
+| operand copied wrongly into the call | 7 | 9 | 17 | **30** |
+| New skill test (600), calculator on | — | 90.3 % | — | 83.3 % |
+| square roots in it | — | 21 of 21 | — | 22 of 22 |
+| Dolly test loss (nats per answer token) | 2.714 | 2.711 | 3.758 | 3.756 |
+
+**Observations.**
+
+1. **Square roots were a matter of examples.** With 164 instead of 20 trained square roots in four wordings, English gets all 10 of the old test and 21 of 21 of the new one. Korean goes from 1 of 9 to 7 of 9 and 22 of 22, and the Korean request-set fact "81의 제곱근은 무엇인가요?" is now answered with a call ("<<sqrt(81)=9>>9"). The halving "<<64/2=32>>" is gone except once in Korean.
+2. **Other verbs taught the unseen one.** "I have 3 apples and buy 4 more." is now "You have <<3+4=7>>7 apples.", and "세 상자에는 달걀이 몇 개인가요?" is "세 상자에는 달걀이 모두 <<12*3=36>>36개 있습니다.". Neither "buy" nor 상자 was trained; five other verbs and four other containers were. English arithmetic is now 10 of 10. Korean still fails "123 더하기 456" ("<<126+456=") and the apples ("사과 1개는 <<2+4=6>>6개입니다.").
+3. **Twice the three-digit operands did not improve copying.** English copies about as badly as before (9 operands against 7). In Korean, operand errors rise from 17 to 30 ("12 나누기 6은 <<126/6=21>>", "266 빼기 87은 <<216-87=129>>"), and the held-out sums fall from 98 to 95. The model restates the numbers correctly in its sentence and then miscopies them a few tokens later into the call. A likely reading is that more varied numbers give the model more near-misses to confuse, not a better copying skill; 6.40 traced the errors to the same weakness as 6.22.
+4. **The other categories moved by one or two requests each way.** English loses 3 requests in format, rewrite and classify, and the request-set score falls from 0.494 to 0.465. Korean gains one fact and one format, and the score rises from 0.345 to 0.357. The Dolly losses are unchanged in the third decimal. With 3,400 instead of 2,750 arithmetic and word problems, the other skill families have fewer examples. Their changes are within the run-to-run variation that one seed cannot separate.
+
+Data can teach the model a form (when to call, which function, which wording means which operation); it did not teach it to copy numbers more exactly. What is left of the calculator errors needs a check outside the model, for example comparing the numbers of the call with those of the request before computing.
+
+Reproduce: `python tools/skill_tasks.py wide_en --seed 1 --calculator --arith wide --hold-out calc_test.jsonl calc_val.jsonl` with the files of 6.40, and `python tools/skill_tasks.py wide_ko --lang ko --seed 1 --calculator --arith wide --hold-out skko_calc_test.jsonl skko_calc_val.jsonl` with those of 6.41. Then mix, train and score as in 6.40 and 6.41, scoring on the old test files.
 
 ---
 
