@@ -121,6 +121,8 @@ set(NN_SOURCES
   src/models/attention_export.cpp
   src/models/evaluate.cpp
   src/models/gpt2_import.cpp
+  src/analyst/request.cpp
+  src/analyst/analyst.cpp
 )
 
 # The products of src/gemm.cpp add each element's terms in a fixed order on

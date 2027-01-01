@@ -155,6 +155,19 @@ Owner decisions: the first tools (detection of people and vehicles is proposed);
 
 Related and independent of it: **export to ONNX** of an MLP trained here, so that programs with ONNX Runtime can run it without this library.
 
+### M8. Video analysis on request, over MCP (started 2027-01-01)
+
+Asked for by the owner: requests such as "tell me which cameras show people", "does somebody loiter for more than 5 minutes" or "is the person of camera A on another camera" come from the prompt panel of [wisenet-camera-discovery](https://github.com/melchi45/wisenet-camera-discovery) (its roadmap items F65 and F66) with pictures and JSON of several cameras, are understood by a language model of this project, answered with the help of ONNX, and shown there. Design: [docs/10_video_analyst.md](docs/10_video_analyst.md).
+
+| Step | What | Exit |
+|---|---|---|
+| 1 | `nn_mcp`, an MCP server over stdio: `analyze`, `stop`, `status`; find, count, loiter and same on objects sent as JSON; requests understood by keywords | `ctest` talks to the program; every kind on made-up cameras |
+| 2 | The language model chooses: synthetic requests in Korean and English, a GPT small enough to train on a CPU, measured against the keywords of step 1 on wordings neither has seen | the better one is the default; numbers in chapter 10 |
+| 3 | ONNX module (M7 step 1) and detection of people and vehicles in pictures without objects, on the CPU or with CUDA | the same people as a reference program on test pictures |
+| 4 | Together with the extension | its tests run the real `nn_mcp` |
+
+M8 is M7 with a fixed set of tools; M7 steps 3 and 4 (any tool, called in the middle of an answer) stay open.
+
 ### Ongoing: documentation
 
 - Every feature PR updates its chapters (usage 5, results 6, diagrams 8) in the same PR, as before.

@@ -28,6 +28,7 @@ NN_Analysis is a C++17 project that builds neural networks from scratch, without
 | **Chat** | Instruction tuning (SFT) in English and Korean, preference tuning (DPO), calculator calls while answering | `chat_tasks`, `gpt_train --chat`, `dpo_train`, `lm_chat` | [4](docs/04_transformer_gpt.md), [5](docs/05_usage.md) |
 | **Generation** | KV cache; temperature, top-k, top-p, repetition controls; several prompts at once; attention maps | `lm_generate`, `lm_chat` | [4](docs/04_transformer_gpt.md) |
 | **Evaluation** | Exact loss, perplexity and bits per character; a fixed set of 100 requests in English and Korean | `lm_eval`, `lm_chat --eval-set` | [5](docs/05_usage.md), [eval](eval/README.md) |
+| **Video analysis on request** | An MCP server for camera programs: finds and counts people and vehicles, tells who stays too long or looks alike on another camera; requests in Korean and English | `nn_mcp` | [10](docs/10_video_analyst.md) |
 | **Speed** | AVX2 and OpenMP on the CPU; optional CUDA backend (`-DNN_USE_CUDA=ON`) that runs whole GPT training and generation steps on the GPU | `nn_bench` | [5](docs/05_usage.md), [6](docs/06_results.md) |
 | **Quality** | Gradient checks of the layers, unit and training regression tests, results that don't depend on the number of threads; CI on Windows, Linux and macOS with a sanitizer build | `ctest` | [7](docs/07_ci.md) |
 
@@ -100,6 +101,7 @@ flowchart TB
         MT["mlp_train"]
         TR["charlm_train, gpt_train,<br/>dpo_train"]
         GEN["lm_generate, lm_chat,<br/>lm_eval"]
+        MCP["nn_mcp"]
     end
 
     subgraph CLASSIC["Stage 1 library (classic/)"]
@@ -113,6 +115,7 @@ flowchart TB
         TRAIN["6 - loss, optim<br/>how wrong? how to improve?"]
         CORE["7 - Tensor<br/>tables of numbers"]
         KERNEL["8 - ops, gemm<br/>fast multiplication<br/>of tables"]
+        ANALYST["11 - analyst/<br/>answers questions<br/>about cameras"]
     end
 
     HW["9 - Processor (CPU)<br/>or, optionally, graphics card (CUDA)"]
@@ -137,6 +140,8 @@ flowchart TB
     LAYERS --> KERNEL
     TRAIN --> CORE
     KERNEL --> HW
+    CAM["12 - Camera program<br/>wisenet-camera-discovery"] <-->|"question and answer"| MCP
+    MCP --> ANALYST
 ```
 
 **How to read it.** A box is a part of the project. A large frame groups parts that belong together. An arrow `A → B` means "A uses B" or, for files, "goes into".
@@ -153,6 +158,7 @@ flowchart TB
 - **`ops` and `gemm` (8) are the kitchen machines.** Most of the work of a neural network is multiplying large tables of numbers. This is the heavy work, so it has its own, highly tuned code.
 - **The processor or graphics card (9)** does the actual arithmetic. The graphics card is optional and only makes things faster.
 - **The checkpoint (10) is the finished recipe.** Training writes it, and the programs that write text read it. This is why you train once and can generate text as often as you like.
+- **The camera part (11, 12) is a side kitchen.** `nn_mcp` answers questions such as "which cameras show people?" for another program. It follows fixed rules and does not use the neural networks yet; that is planned. See [2c](#2c-answering-a-question-about-cameras-nn_mcp).
 
 **Why is it divided like this?** Each part knows only the parts below it. `Linear` does not know that it is inside a GPT, and the multiplication code does not know what a layer is. So each part can be tested alone and replaced without touching the others. The first stage (`classic/`) is completely separate. It shows the same learning principle in its most literal form: every neuron is an object, and every connection is an object with one dial.
 
@@ -231,6 +237,36 @@ flowchart TD
 - **Scores to probabilities (5).** After `Th` the letter `e` might get 70%, `a` 10%, and so on. *Temperature* controls the courage: a low value almost always takes the favourite, a high value gives outsiders a chance. *Top-k* and *top-p* remove very unlikely characters before the draw.
 - **Why draw lots (6)?** If the model always took the favourite, the same start would always give the same text, and the text would often go round in circles. With `--seed` the "random" draw is repeatable.
 - **The notes (3 and 9).** For each new character the model must consider everything written so far. Without notes it would calculate the whole text again each time. The *KV cache* keeps the intermediate results, so that only the new character has to be calculated. The text is the same; it only comes much faster.
+
+#### 2c. Answering a question about cameras (`nn_mcp`)
+
+```mermaid
+flowchart TD
+    A["1 - A camera program sends a question<br/>and a list of the objects it sees"] --> B["2 - Replace camera names and times<br/>by short marks<br/>prepare_request"]
+    B --> C["3 - Look for known words<br/>choose_by_keywords"]
+    C --> D["4 - Put names and times back<br/>read_choice"]
+    D --> E{"5 - Understood?"}
+    E -->|"no"| F["6 - Say so, never guess"]
+    E -->|"yes"| G["7 - Recognize who was there before<br/>Session::follow"]
+    G --> H["8 - Count, measure the time<br/>or compare<br/>Session::analyze"]
+    H --> I["9 - Send the answer"]
+    I --> J{"10 - Does the question go on?<br/>for example: who stays too long?"}
+    J -->|"yes, new data<br/>every few seconds"| G
+    J -->|"no"| K["11 - Finished"]
+```
+
+**How to read it.** The same symbols as in 2a.
+
+**What happens.** This program is different from the others: you do not start it to learn or to write. Another program starts it and asks it questions. An example: "tell me if somebody loiters for more than 5 minutes".
+
+- **The question arrives with data (1).** The camera program does not send pictures. It sends a list such as "camera *gate*: one person, here in the picture". `nn_mcp` itself cannot look at pictures yet.
+- **Understanding (2 to 4).** "5 minutes" becomes the mark `$1`, and a camera name becomes `@1`. Then the program looks for words it knows, in English or Korean. The result is one of four tasks: *find*, *count*, *loiter* (who stays too long?) or *same* (is a similar person on another camera?).
+- **Honest (5, 6).** If no task fits, for example for a question about the weather, the answer is "not understood". It does not make something up.
+- **Recognizing again (7).** To measure how long someone stays, the program must know that the person in this list is the one from a moment ago. It uses the number that the camera program gave to the person. If there is none, it takes the nearest person from the last list. Who is not seen for 10 seconds counts as gone.
+- **Deciding (8).** This is counting and comparing by fixed rules, so the result can be checked. *Same* compares only clothes and shape. It is a hint and does not identify anybody.
+- **Going on (10).** *Find* and *count* are answered at once. *Loiter* and *same* need time, so the camera program keeps sending new lists until it says stop.
+
+[Chapter 10](docs/10_video_analyst.md) has the details and the planned next steps.
 
 ### 3. Classes: what the parts are made of
 
@@ -491,6 +527,41 @@ Look at the difference between steps 6 and 10. The first request contains the wh
 
 If you choose `--top-k`, `--top-p` or `--temperature`, only the draw changes. The model itself gives the same scores for the same text.
 
+#### 4c. A question that takes time (`nn_mcp`)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Cam as Camera program
+    participant Srv as nn_mcp<br/>(the reception)
+    participant Req as request.cpp<br/>(the interpreter)
+    participant Ses as Session<br/>(the observer)
+
+    Cam->>Srv: analyze: "person longer than 5 minutes?" + objects
+    Srv->>Req: prepare_request(), choose_by_keywords(), read_choice()
+    Req-->>Srv: loiter, person, 300 seconds
+    Srv->>Ses: create, then analyze(objects)
+    Note over Ses: person 1 is new, the clock starts
+    Ses-->>Srv: nobody is there that long
+    Srv-->>Cam: "Nothing found", session s1, goes on
+    loop every few seconds
+        Cam->>Srv: analyze: session s1 + new objects
+        Srv->>Ses: analyze(objects)
+        Note over Ses: still person 1, the time goes on
+        Ses-->>Srv: a match after 300 seconds
+        Srv-->>Cam: who, where, for how long
+    end
+    Cam->>Srv: stop: session s1
+    Note over Srv: the observer is dismissed,<br/>everything it knew is forgotten
+    Srv-->>Cam: stopped
+```
+
+**How to read it.** The same symbols as in 4a. The frame marked *loop* is repeated until the camera program stops it.
+
+**What happens.** The reception (`nn_mcp`) takes the message and checks that it is complete. The interpreter turns the sentence into a clear task, and this happens only once. Then the reception hires an observer for this task, a `Session`, and gives the camera program its name, `s1`. From then on the sentence is not needed any more: `s1` and the new data are enough.
+
+The observer is the only one with a memory. It knows who came when. That is why it can answer a question that no single list could answer. The memory exists only while the program runs, and it is deleted with `stop` or after 10 minutes without a message.
+
 ### 5. Call stack: who is waiting for whom
 
 When a part of a program needs something, it *calls* another part and waits until that part is done. This one may call the next, and so on. The list of all parts that are waiting at one moment is the **call stack**. Think of a manager who asks a department head, who asks a team leader, who asks a worker. While the worker works, the three others wait. When the worker is done, the results travel back up, one person at a time.
@@ -597,6 +668,7 @@ There is no `backward` anywhere in this stack. Writing text only uses the dials 
 | [docs/07_ci.md](docs/07_ci.md) | GitHub Actions (build matrix, training, benchmark) and **how to set up Coverity Scan** |
 | [docs/08_diagrams.md](docs/08_diagrams.md) | **Mermaid diagrams** with explanations: architecture, class structure, model and transformer data flow, training and generation flows, sequence diagrams, call stacks |
 | [docs/09_references_ip.md](docs/09_references_ip.md) | **References, patents and IP**: papers behind every method, standards, related software, data-set provenance and licenses, relevant patents, licensing of this repository |
+| [docs/10_video_analyst.md](docs/10_video_analyst.md) | **video analysis on request**: an MCP server that understands requests and answers them from the pictures and data of cameras |
 
 Every chapter cites its sources in footnotes at the point where a method is introduced.
 
@@ -611,6 +683,7 @@ Every chapter cites its sources in footnotes at the point where a method is intr
 ## What comes next
 
 - Larger models and longer training runs on tiny-shakespeare
+- Video analysis on request: let a language model trained here understand the requests (today: keywords), and let ONNX models find people and vehicles in pictures ([chapter 10](docs/10_video_analyst.md), milestone M8)
 - ONNX models as tools of the language model: you ask in plain language, the model picks a tool, and ONNX Runtime does the work, e.g. counting people in a picture (milestone M7)
 - A ThreadSanitizer job in CI for the parallel loops
 
@@ -621,7 +694,7 @@ Every chapter cites its sources in footnotes at the point where a method is intr
 ```
 classic/include/nn_classic/  stage 1: the original node/link network (header-only)
 include/nn/, src/            stages 2–5: tensor library (tensor, layers, data, models, optim, loss)
-apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench
+apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench, nn_mcp
 tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
 eval/                        fixed request set for the chat models, in English and Korean (chapter 6.38)
