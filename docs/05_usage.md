@@ -82,7 +82,7 @@ The programs run on the CPU when no GPU is found. A CUDA error on the GPU path s
 CMakeLists.txt
 classic/include/nn_classic/   stage 1: the original node/link network (header-only, kept for learning)
 include/nn/                   stage 2+: headers of the tensor library
-  tensor.h random.h ops.h module.h loss.h optim.h serialize.h args.h
+  tensor.h random.h ops.h module.h loss.h optim.h serialize.h onnx_export.h args.h
   layers/   linear activations sequential embedding layernorm attention transformer_block
   data/     pattern_dataset tokenizer bpe_tokenizer byte_bpe text_dataset json chat
   models/   mlp char_mlp minigpt language_model evaluate gpt2_import
@@ -105,7 +105,7 @@ Every program prints its options with `--help`. They assume they are run from th
 | Program | Stage | Purpose |
 |---|---|---|
 | `classic_train` | 1 | train a pattern file with the original node/link BP network |
-| `mlp_train` | 2·3 | tensor MLP: MSE/SGD (original settings) or CE/AdamW |
+| `mlp_train` | 2·3 | tensor MLP: MSE/SGD (original settings) or CE/AdamW; writes ONNX files |
 | `charlm_train` | 4 | train the character MLP language model and print a sample |
 | `gpt_train` | 5 | train the mini GPT and print a sample |
 | `lm_generate` | 4·5 | generate text from a saved checkpoint (char_mlp/gpt) |
@@ -156,6 +156,32 @@ Every program prints its options with `--help`. They assume they are run from th
 | `--target-acc` | 0 | exit code 1 if the final accuracy is below this value (for CI) |
 | `--grad-accum` | 1 | mini-batches per optimizer step (their gradients are averaged) |
 | `--state` / `--resume` / `--stop-after` | | save the training state after every epoch / continue / stop after N epochs (bit-identical) |
+| `--onnx` | | write the trained network as an ONNX file, see below |
+
+#### Using the trained network in another program (ONNX)
+
+ONNX is a common file format for trained networks: a list of calculation steps with their weights. Programs in Python, C#, Java, JavaScript or C++ run such a file with [ONNX Runtime](https://onnxruntime.ai/) and need nothing of this repository.
+
+```bash
+./build/bin/mlp_train --layers 4,16,3 --act relu --loss ce --optim adamw --lr 0.01 \
+    --batch 16 --epochs 200 --standardize --onnx iris.onnx
+```
+
+```python
+import numpy, onnxruntime                      # pip install onnxruntime
+session = onnxruntime.InferenceSession("iris.onnx")
+flowers = numpy.array([[5.1, 3.5, 1.4, 0.2], [6.0, 2.7, 5.1, 1.6]], dtype=numpy.float32)
+print(session.run(None, {"input": flowers})[0].round(3))   # a row per flower, a probability per kind
+# [[1.   0.   0.  ]
+#  [0.   0.15 0.85]]
+```
+
+- **The file takes the numbers of the data file as they are.** With `--standardize` the network has learned from shifted and scaled numbers, so the same shift and scale are the first two steps of the file. Forgetting them is a common mistake when a network moves to another program.
+- **With `--loss ce` the output is a probability per class**, as a softmax is the last step. With `--loss mse` it is the sigmoid output of each class.
+- `input` and `output` are float32 tables with any number of rows.
+- Operator set 13, which ONNX Runtime reads since version 1.6. The writer (`nn/onnx_export.h`) needs no library.
+- Checked: ONNX Runtime 1.26 gives the same numbers as this program for all four activations (largest difference $1.0 \cdot 10^{-7}$, 200 random inputs each), and the same 148 of 150 irises.
+- Only the networks of `mlp_train` can be written: linear layers and activations. Language models (`gpt_train`, `charlm_train`) cannot.
 
 ### charlm_train
 ```bash

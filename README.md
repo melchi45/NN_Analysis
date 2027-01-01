@@ -20,7 +20,7 @@ NN_Analysis is a C++17 project that builds neural networks from scratch, without
 | Area | Features | Programs | Details |
 |---|---|---|---|
 | **Classic network** | The original node/link back-propagation network without MFC; momentum, epoch training, learned sigmoid steepness | `classic_train` | [1](docs/01_mlp_backprop.md) |
-| **Tensor MLP** | Any layer sizes; sigmoid, tanh, ReLU, GELU; MSE or softmax cross-entropy; SGD with momentum or AdamW | `mlp_train` | [2](docs/02_tensor_mlp.md) |
+| **Tensor MLP** | Any layer sizes; sigmoid, tanh, ReLU, GELU; MSE or softmax cross-entropy; SGD with momentum or AdamW; the trained network as an ONNX file for other programs (`--onnx`) | `mlp_train` | [2](docs/02_tensor_mlp.md) |
 | **Language models** | Character MLP; mini GPT with causal self-attention, learned or rotary positions, weight tying, dropout | `charlm_train`, `gpt_train` | [3](docs/03_language_model.md), [4](docs/04_transformer_gpt.md) |
 | **Tokenizers** | Characters, BPE, GPT-2 style byte-level BPE, chat tokens | `gpt_train --tokenizer` | [3](docs/03_language_model.md) |
 | **Training** | Cosine schedule, gradient clipping and accumulation, early stopping, mixed precision (bf16, fp16), runs that stop and resume bit for bit | `gpt_train` (all); `charlm_train`, `mlp_train` (resuming, accumulation) | [3](docs/03_language_model.md), [5](docs/05_usage.md) |
@@ -690,7 +690,7 @@ Every chapter cites its sources in footnotes at the point where a method is intr
 ## What comes next
 
 - Larger models and longer training runs on tiny-shakespeare
-- Video analysis on request: test it together with the camera extension, and run the picture detector on a graphics card ([chapter 10](docs/10_video_analyst.md), milestone M8)
+- Video analysis on request: try it with real cameras, and run the picture detector on a graphics card ([chapter 10](docs/10_video_analyst.md))
 - Tools for the language model: a model that has read much text before (GPT-2, KoGPT2) should choose the tool. The small one trained from nothing is not better than rules ([chapter 11.7](docs/11_tools.md))
 - A ThreadSanitizer job in CI for the parallel loops
 

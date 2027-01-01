@@ -46,13 +46,17 @@ PatternDataset PatternDataset::load(const std::string& path, int n_in, int n_out
 
 void PatternDataset::standardize() {
     const int n = X.rows(), d = X.cols();
+    mean.clear();
+    stddev.clear();
     for (int c = 0; c < d; ++c) {
-        double mean = 0, var = 0;
-        for (int r = 0; r < n; ++r) mean += X.at(r, c);
-        mean /= n;
-        for (int r = 0; r < n; ++r) var += (X.at(r, c) - mean) * (X.at(r, c) - mean);
+        double m = 0, var = 0;
+        for (int r = 0; r < n; ++r) m += X.at(r, c);
+        m /= n;
+        for (int r = 0; r < n; ++r) var += (X.at(r, c) - m) * (X.at(r, c) - m);
         const double sd = std::sqrt(var / n) + 1e-8;
-        for (int r = 0; r < n; ++r) X.at(r, c) = static_cast<real>((X.at(r, c) - mean) / sd);
+        for (int r = 0; r < n; ++r) X.at(r, c) = static_cast<real>((X.at(r, c) - m) / sd);
+        mean.push_back(m);
+        stddev.push_back(sd);
     }
 }
 

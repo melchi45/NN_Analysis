@@ -16,6 +16,7 @@
 #include "nn/data/pattern_dataset.h"
 #include "nn/loss.h"
 #include "nn/models/mlp.h"
+#include "nn/onnx_export.h"
 #include "nn/optim.h"
 #include "nn/train_state.h"
 
@@ -39,6 +40,8 @@ void PrintUsage() {
         "  --standardize        z-score the inputs\n"
         "  --target-acc X       exit code 0 only if accuracy >= X [0]\n"
         "  --log FILE           CSV log epoch,loss,accuracy,elapsed_s [mlp_log.csv]\n"
+        "  --onnx FILE          write the trained network as an ONNX file; it takes the\n"
+        "                       inputs of the data file and, with --loss ce, gives probabilities\n"
         "  --grad-accum N       mini-batches per optimizer step   [1]\n"
         "  --state FILE         save the training state after every epoch\n"
         "  --resume             continue from --state FILE (bit-identical)\n"
@@ -187,5 +190,18 @@ int main(int argc, char** argv) {
         if (Argmax(out, r) == ds.label[static_cast<size_t>(r)]) ++correct;
     acc = static_cast<double>(correct) / ds.size();
     std::printf("final accuracy %.4f (%d/%d)\n", acc, correct, ds.size());
+    if (args.has("onnx")) {
+        OnnxOptions onnx;
+        for (const double m : ds.mean) onnx.mean.push_back(static_cast<float>(m));
+        for (const double s : ds.stddev) onnx.stddev.push_back(static_cast<float>(s));
+        onnx.softmax = use_ce;
+        try {
+            save_onnx(args.str("onnx", ""), *net, onnx);
+        } catch (const std::exception& e) {
+            std::cerr << e.what() << "\n";
+            return 2;
+        }
+        std::printf("wrote %s\n", args.str("onnx", "").c_str());
+    }
     return acc >= args.d("target-acc", 0.0) ? 0 : 1;
 }

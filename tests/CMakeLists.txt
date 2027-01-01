@@ -294,3 +294,19 @@ add_test(NAME tool_requests
 add_test(NAME nn_mcp_ask
   COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:nn_mcp> -DCHAT=${CMAKE_SOURCE_DIR}/models/tools.ckpt -DIN=${CMAKE_CURRENT_SOURCE_DIR}/mcp_ask.jsonl
           -P ${CMAKE_CURRENT_SOURCE_DIR}/mcp_ask_check.cmake)
+
+# Chapter 5.4: an MLP as an ONNX file. ONNX Runtime, where it is built in, must
+# give the same numbers, and the file of mlp_train must work on the raw inputs.
+nn_add_test(test_onnx_export nn)
+add_test(NAME mlp_train_onnx
+  COMMAND mlp_train --data ${PROJECT_SOURCE_DIR}/data/iris.dat --layers 4,16,3
+          --act gelu --loss ce --optim adamw --batch 16 --epochs 100 --standardize --target-acc 0.95
+          --log ${CMAKE_CURRENT_BINARY_DIR}/mlp_onnx.csv --onnx ${CMAKE_CURRENT_BINARY_DIR}/iris.onnx)
+if(NN_USE_ONNX)
+  target_include_directories(test_onnx_export SYSTEM PRIVATE ${ONNXRUNTIME_INCLUDE})
+  target_compile_definitions(test_onnx_export PRIVATE NN_USE_ONNX)
+  target_link_libraries(test_onnx_export PRIVATE ${ONNXRUNTIME_LIBRARY})
+  add_test(NAME onnx_export_iris
+    COMMAND test_onnx_export ${CMAKE_CURRENT_BINARY_DIR}/iris.onnx ${PROJECT_SOURCE_DIR}/data/iris.dat 0.95)
+  set_tests_properties(onnx_export_iris PROPERTIES DEPENDS mlp_train_onnx)
+endif()
