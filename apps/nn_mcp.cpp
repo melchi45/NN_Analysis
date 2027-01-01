@@ -168,7 +168,9 @@ private:
         return result(was ? "Stopped" : "No such session", std::string("{\"stopped\":") + (was ? "true" : "false") + "}");
     }
 
-    std::vector<CameraView> read_cameras(const json::Value& args) {
+    // The cameras with their objects. pictures[i] is the picture of camera i when
+    // it has no objects, else null: look_at() turns those into objects.
+    static std::vector<CameraView> read_cameras(const json::Value& args, std::vector<const json::Value*>& pictures) {
         const json::Value* list = args.find("cameras");
         if (list == nullptr || !list->is_array() || list->items.empty()) throw std::invalid_argument("'cameras' is missing");
         if (list->items.size() > kMaxCameras) throw std::invalid_argument("at most " + std::to_string(kMaxCameras) + " cameras");
@@ -202,23 +204,35 @@ private:
                 }
             }
             const json::Value* picture = c.find("picture");
-            if ((objects == nullptr || !objects->is_array()) && picture != nullptr) v.objects = look(*picture, v.id);
+            pictures.push_back(objects == nullptr || !objects->is_array() ? picture : nullptr);
             views.push_back(std::move(v));
         }
         return views;
+    }
+
+    // Looks at the pictures this request needs: when it names a camera, only at
+    // that one, unless it compares the camera with the others.
+    void look_at(const Request& request, std::vector<CameraView>& cameras, const std::vector<const json::Value*>& pictures) {
+        for (size_t i = 0; i < cameras.size(); ++i) {
+            if (pictures[i] == nullptr) continue;
+            if (!request.camera.empty() && request.kind != Request::kSame && cameras[i].id != request.camera) continue;
+            cameras[i].objects = look(*pictures[i], cameras[i].id);
+        }
     }
 
     std::string analyze(const json::Value& args) {
         const double now = now_seconds();
         for (auto it = sessions_.begin(); it != sessions_.end();) it = now - it->second.used > kSessionIdle ? sessions_.erase(it) : std::next(it);
 
-        const std::vector<CameraView> cameras = read_cameras(args);
+        std::vector<const json::Value*> pictures;
+        std::vector<CameraView> cameras = read_cameras(args, pictures);
         std::string key = text(args.find("session"));
         const std::string request = text(args.find("request"));
         if (!key.empty()) {
             const auto open = sessions_.find(key);
             if (open == sessions_.end()) throw std::invalid_argument("no such session: it was stopped, or not used for 10 minutes");
             open->second.used = now;
+            look_at(open->second.session.request(), cameras, pictures);
             return answer(open->second.session.analyze(cameras), key, cameras);
         }
         if (request.empty() || request.size() > kMaxRequest) throw std::invalid_argument("'request' is missing or longer than " + std::to_string(kMaxRequest) + " bytes");
@@ -230,6 +244,7 @@ private:
         if (understood.kind == Request::kNone)
             return result("The request was not understood. Ask which cameras show people or vehicles, how many, whether somebody stays longer than a time, or whether a person is also on another camera.",
                           "{\"understood\":{\"kind\":\"none\"},\"continues\":false,\"cameras\":[]}");
+        look_at(understood, cameras, pictures);
         Session session(understood);
         const Answer a = session.analyze(cameras);
         if (!understood.continues()) return answer(a, "", cameras);

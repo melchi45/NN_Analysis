@@ -171,7 +171,7 @@ Asked for by the owner: requests such as "tell me which cameras show people", "d
 | 3 ✅ | ONNX module (M7 step 1) and detection of people and vehicles in pictures without objects, on the CPU or with CUDA | the same people as a reference program on test pictures: 27 of 27 and 6 of 6. CUDA not run yet |
 | 4 | Together with the extension | its tests run the real `nn_mcp` |
 
-M8 is M7 with a fixed set of tools; M7 step 4 (training data) stays open. Found while measuring (chapter 11.6): `nn_mcp` looks at every picture before it reads the request; it should read first and look only at the cameras it needs.
+M8 is M7 with a fixed set of tools; M7 step 4 (training data) stays open. Since 2027-01-01 `nn_mcp` reads the request before it looks at pictures, and looks only at those it needs (chapter 11.6): 96 and 136 ms instead of about 450 ms with 8 cameras.
 
 ### Ongoing: documentation
 

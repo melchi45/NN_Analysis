@@ -112,6 +112,7 @@ cmake --build build --parallel
 ./build/bin/nn_mcp --model models/requests.ckpt --detector yolox_nano.onnx
 ```
 
+- **Only when needed**: the request is read first. Pictures are not looked at when it is not understood, and when it names a camera only that camera's picture is (`same` compares, so it needs all).
 - **JPEG**: `src/analyst/picture.cpp` reads baseline JPEG, which cameras and browsers write; progressive ones are refused. Sizes are checked before memory is taken.
 - **Shrinking**: the mean over the covered area. Bilinear shrinking found 21 of 27 people in a large street picture, the area mean 27 of 27, as the Python reference did.
 - **CUDA**: `--device cuda` needs the GPU package of ONNX Runtime with CUDA and cuDNN. `auto` takes the processor when that does not start. Not run on a graphics card yet.
