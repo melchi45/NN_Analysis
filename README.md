@@ -84,6 +84,7 @@ The project builds on Windows (Visual Studio 2022), Linux (GCC/Clang) and macOS 
 | [docs/07_ci.md](docs/07_ci.md) | GitHub Actions (build matrix, training, benchmark) and **how to set up Coverity Scan** |
 | [docs/08_diagrams.md](docs/08_diagrams.md) | **Mermaid diagrams** with explanations: architecture, class structure, model and transformer data flow, training and generation flows, sequence diagrams, call stacks |
 | [docs/09_references_ip.md](docs/09_references_ip.md) | **References, patents and IP**: papers behind every method, standards, related software, data-set provenance and licenses, relevant patents, licensing of this repository |
+| [docs/10_video_analyst.md](docs/10_video_analyst.md) | **video analysis on request**: an MCP server that understands requests and answers them from the pictures and data of cameras |
 
 Every chapter cites its sources in footnotes at the point where a method is introduced.
 
@@ -160,6 +161,7 @@ Done:
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)
+- [ ] Video analysis on request over MCP for wisenet-camera-discovery ([chapter 10](docs/10_video_analyst.md), [ROADMAP.md](ROADMAP.md) M8)
 - [ ] ONNX models as tools of the language model (`-DNN_USE_ONNX=ON`): the model picks a tool as it calls the calculator, ONNX Runtime does the work, e.g. counting people in a picture ([ROADMAP.md](ROADMAP.md) M7)
 
 Next (performance):
