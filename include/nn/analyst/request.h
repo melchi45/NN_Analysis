@@ -44,6 +44,9 @@ PreparedRequest prepare_request(const std::string& text, const std::vector<Camer
 // The choice by keywords, in the form "loiter person @1 $1"; "none" if nothing fits.
 std::string choose_by_keywords(const PreparedRequest& prepared);
 
+// "loiter person" -> "loiter person @1 $1", with what the request names.
+std::string complete_choice(const std::string& kind_and_object, const PreparedRequest& prepared);
+
 // Reads that form. A name or time that does not exist is left out; anything
 // else that is unknown gives kNone.
 Request read_choice(const std::string& choice, const PreparedRequest& prepared);

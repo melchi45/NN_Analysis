@@ -163,14 +163,18 @@ std::string choose_by_keywords(const PreparedRequest& p) {
     }
     std::string kind;
     if (has_any(text, {"같은", "동일", "다른 카메라", "재식별", "식별", "identif", "same", "another camera", "other camera", "also on"})) kind = "same";
-    else if (has_any(text, {"배회", "서성", "머무", "머물", "오래", "loiter", "linger", "stay", "hang", "wander"}) || !p.seconds.empty()) kind = "loiter";
+    else if (has_any(text, {"배회", "서성", "머무", "머물", "오래", "loiter", "linger", "stay", " hang", "wander"}) || !p.seconds.empty()) kind = "loiter";
     else if (has_any(text, {"몇", "세어", "세줘", "수를", "수는", "count", "how many", "number of"})) kind = "count";
     else if (has_any(text, {"찾", "있", "보이", "나오", "분석", "확인", "show", "find", "which", "see", "detect", "where", "any", "is there", "are there"})) kind = "find";
     if (object.empty() && (kind == "loiter" || kind == "same")) object = "person";
     if (kind.empty() || object.empty()) return "none";
-    std::string out = kind + " " + object;
+    return complete_choice(kind + " " + object, p);
+}
+
+std::string complete_choice(const std::string& kind_and_object, const PreparedRequest& p) {
+    std::string out = kind_and_object;
     if (!p.cameras.empty()) out += " @1";
-    if (kind == "loiter" && !p.seconds.empty()) out += " $1";
+    if (out.compare(0, 6, "loiter") == 0 && !p.seconds.empty()) out += " $1";
     return out;
 }
 

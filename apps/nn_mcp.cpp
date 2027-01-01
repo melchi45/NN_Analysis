@@ -1,7 +1,9 @@
 // Video analysis on request for camera programs, as an MCP server (chapter 10).
 //
-//   nn_mcp                       one JSON-RPC message per line on stdin and stdout
+//   nn_mcp [--model requests.ckpt] [--detector yolox_nano.onnx] [--device auto|cpu|cuda]
 //
+// One JSON-RPC message per line on stdin and stdout. Without --model requests
+// are read by keywords; without --detector pictures are not looked at.
 // Tools: analyze {request | session, cameras}, stop {session}, status {}.
 // Nothing but messages goes to stdout; stderr is for the log.
 
@@ -12,6 +14,7 @@
 #include <exception>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -24,6 +27,9 @@
 #endif
 
 #include "nn/analyst/analyst.h"
+#include "nn/analyst/detector.h"
+#include "nn/analyst/request_model.h"
+#include "nn/args.h"
 #include "nn/data/json.h"
 
 using namespace nn;
@@ -64,13 +70,16 @@ double now_seconds() {
 }
 
 const char* const kTools = R"([
-{"name":"analyze","title":"Analyze cameras","description":"Answers a request in plain words (Korean or English) about what cameras see now: which cameras show people or vehicles, how many, whether somebody stays longer than a time, or whether a person is also on another camera (by clothes and shape; a suggestion, not an identification). Send 'request' first. When the answer has 'continues': true, call again every few seconds with its 'session' and new data, and no request.","inputSchema":{"type":"object","properties":{"request":{"type":"string","description":"What to find out. Left out when 'session' is given."},"session":{"type":"string"},"cameras":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"time":{"type":"number","description":"Of the picture, in milliseconds"},"objects":{"type":"array","description":"What was found in the picture; positions are parts of it, 0 to 1","items":{"type":"object","properties":{"type":{"type":"string","enum":["person","car","truck","bus","motorcycle","bicycle"]},"confidence":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"},"track":{"type":"integer","description":"The same number for the same object in later calls"},"vector":{"type":"array","items":{"type":"number"},"description":"Clothes and shape of a person, to compare"}},"required":["type","x","y","width","height"]}}},"required":["id"]}}},"required":["cameras"]}},
+{"name":"analyze","title":"Analyze cameras","description":"Answers a request in plain words (Korean or English) about what cameras see now: which cameras show people or vehicles, how many, whether somebody stays longer than a time, or whether a person is also on another camera (by clothes and shape; a suggestion, not an identification). Send 'request' first. When the answer has 'continues': true, call again every few seconds with its 'session' and new data, and no request.","inputSchema":{"type":"object","properties":{"request":{"type":"string","description":"What to find out. Left out when 'session' is given."},"session":{"type":"string"},"cameras":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"time":{"type":"number","description":"Of the picture, in milliseconds"},"picture":{"type":"object","description":"A JPEG in base64, looked at when 'objects' is left out","properties":{"mimeType":{"type":"string","enum":["image/jpeg"]},"data":{"type":"string"}},"required":["mimeType","data"]},"objects":{"type":"array","description":"What was found in the picture; positions are parts of it, 0 to 1","items":{"type":"object","properties":{"type":{"type":"string","enum":["person","car","truck","bus","motorcycle","bicycle"]},"confidence":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"width":{"type":"number"},"height":{"type":"number"},"track":{"type":"integer","description":"The same number for the same object in later calls"},"vector":{"type":"array","items":{"type":"number"},"description":"Clothes and shape of a person, to compare"}},"required":["type","x","y","width","height"]}}},"required":["id"]}}},"required":["cameras"]}},
 {"name":"stop","title":"Stop a request","description":"Ends a request that goes on and forgets everybody it followed.","inputSchema":{"type":"object","properties":{"session":{"type":"string"}},"required":["session"]}},
 {"name":"status","title":"Status","description":"Version, and what this build can do.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}
 ])";
 
 class Server {
 public:
+    std::unique_ptr<RequestModel> model;
+    std::unique_ptr<Detector> detector;
+
     // The answer as one line, empty for a notification.
     std::string handle(const std::string& line) {
         std::string id = "null";
@@ -133,9 +142,25 @@ private:
         return "{\"content\":[{\"type\":\"text\",\"text\":" + quote(summary) + "}],\"structuredContent\":" + structured + "}";
     }
 
-    static std::string status() {
-        return result(std::string("NN_Analysis ") + kVersion + ": requests understood by keywords, no pictures",
-                      std::string("{\"version\":") + quote(kVersion) + ",\"understands\":\"keywords\",\"pictures\":false}");
+    std::string status() const {
+        const std::string reads = model ? "model" : "keywords";
+        return result(std::string("NN_Analysis ") + kVersion + ": requests are read by " + (model ? "a language model" : "keywords") + ", pictures " + (detector ? "on the " + detector->device() : "not at all"),
+                      std::string("{\"version\":") + quote(kVersion) + ",\"understands\":" + quote(reads) + ",\"pictures\":" + (detector ? "true,\"device\":" + quote(detector->device()) : "false") + "}");
+    }
+
+    std::string choose(const PreparedRequest& prepared) {
+        const std::string choice = model ? model->choose(prepared) : "";
+        return choice.empty() ? choose_by_keywords(prepared) : choice;
+    }
+
+    std::vector<SeenObject> look(const json::Value& picture, const std::string& camera) {
+        if (!detector) throw std::invalid_argument("camera " + camera + " has no 'objects', and this nn_mcp was started without --detector");
+        if (text(picture.find("mimeType")) != "image/jpeg") throw std::invalid_argument("camera " + camera + ": only image/jpeg is read");
+        try {
+            return detector->find(decode_jpeg(decode_base64(text(picture.find("data")))));
+        } catch (const std::exception& e) {
+            throw std::invalid_argument("camera " + camera + ": " + e.what());
+        }
     }
 
     std::string stop(const json::Value& args) {
@@ -143,7 +168,7 @@ private:
         return result(was ? "Stopped" : "No such session", std::string("{\"stopped\":") + (was ? "true" : "false") + "}");
     }
 
-    static std::vector<CameraView> read_cameras(const json::Value& args) {
+    std::vector<CameraView> read_cameras(const json::Value& args) {
         const json::Value* list = args.find("cameras");
         if (list == nullptr || !list->is_array() || list->items.empty()) throw std::invalid_argument("'cameras' is missing");
         if (list->items.size() > kMaxCameras) throw std::invalid_argument("at most " + std::to_string(kMaxCameras) + " cameras");
@@ -176,6 +201,8 @@ private:
                     v.objects.push_back(std::move(s));
                 }
             }
+            const json::Value* picture = c.find("picture");
+            if ((objects == nullptr || !objects->is_array()) && picture != nullptr) v.objects = look(*picture, v.id);
             views.push_back(std::move(v));
         }
         return views;
@@ -199,7 +226,7 @@ private:
         std::vector<CameraName> names;
         for (const CameraView& c : cameras) names.push_back({c.id, c.name});
         const PreparedRequest prepared = prepare_request(request, names);
-        const Request understood = read_choice(choose_by_keywords(prepared), prepared);
+        const Request understood = read_choice(choose(prepared), prepared);
         if (understood.kind == Request::kNone)
             return result("The request was not understood. Ask which cameras show people or vehicles, how many, whether somebody stays longer than a time, or whether a person is also on another camera.",
                           "{\"understood\":{\"kind\":\"none\"},\"continues\":false,\"cameras\":[]}");
@@ -271,17 +298,33 @@ bool read_line(std::string& line) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc > 1) {
-        const bool asks_version = std::string(argv[1]) == "--version";
-        (asks_version ? std::cout : std::cerr) << (asks_version ? kVersion : "nn_mcp is an MCP server: it reads messages from stdin. Options: --version") << "\n";
-        return asks_version ? 0 : 2;
+    Server server;
+    try {
+        Args args(argc, argv);
+        if (args.has("version") || args.has("help")) {
+            std::cout << (args.has("version") ? kVersion : "usage: nn_mcp [--model CKPT] [--detector ONNX] [--device auto|cpu|cuda]\nAn MCP server: it reads messages from stdin.") << "\n";
+            return 0;
+        }
+        // Without one that can't be used the server still does the rest, and "status" tells.
+        try {
+            if (args.has("model")) server.model.reset(new RequestModel(args.str("model", "")));
+        } catch (const std::exception& e) {
+            std::cerr << "nn_mcp: requests are read by keywords: " << e.what() << "\n";
+        }
+        try {
+            if (args.has("detector")) server.detector.reset(new Detector(args.str("detector", ""), args.str("device", "auto")));
+        } catch (const std::exception& e) {
+            std::cerr << "nn_mcp: pictures are not looked at: " << e.what() << "\n";
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "nn_mcp: " << e.what() << "\n";
+        return 1;
     }
 #ifdef _WIN32
     _setmode(_fileno(stdin), _O_BINARY);
     _setmode(_fileno(stdout), _O_BINARY);
 #endif
     std::ios::sync_with_stdio(false);
-    Server server;
     std::string line;
     while (read_line(line)) {
         if (line.empty()) continue;

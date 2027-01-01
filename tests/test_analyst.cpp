@@ -1,10 +1,13 @@
 // Video analysis on request (chapter 10): requests, sessions.
 
 #include <cmath>
+#include <exception>
 #include <string>
 #include <vector>
 
 #include "nn/analyst/analyst.h"
+#include "nn/analyst/detector.h"
+#include "nn/analyst/picture.h"
 #include "test_util.h"
 
 using namespace nn;
@@ -135,8 +138,105 @@ static void TestSessions() {
     }
 }
 
+// 24 x 20 pixels, the left half red (200, 30, 40), the right half blue (20, 60, 220).
+static const char* const kJpeg =
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGB"
+    "YUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAU"
+    "ABgDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhBy"
+    "JxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKT"
+    "lJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAA"
+    "AAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRom"
+    "JygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExc"
+    "bHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDwSsrXf+WH/Av6Vq1la7/yw/4F/Surw4/5KnCf9v8A/puZ/SXi"
+    "X/ySmM/7h/8ApyBlUUUV/bx/Cp1VZWu/8sP+Bf0oor+IfDj/AJKnCf8Ab/8A6bmf3V4l/wDJKYz/ALh/+nIGVRRRX9vH8Kn/2Q==";
+
+static void TestPictures() {
+    std::printf("[pictures]\n");
+    const std::vector<uint8_t> file = decode_base64(kJpeg);
+    const Picture p = decode_jpeg(file);
+    CHECK(p.width == 24 && p.height == 20 && p.rgb.size() == 24 * 20 * 3);
+    const auto at = [&](int x, int y, int c) { return static_cast<double>(p.rgb[static_cast<size_t>((y * 24 + x) * 3 + c)]); };
+    for (const int y : {1, 10, 18}) {
+        CHECK_NEAR(at(3, y, 0), 200, 8);
+        CHECK_NEAR(at(3, y, 1), 30, 8);
+        CHECK_NEAR(at(3, y, 2), 40, 8);
+        CHECK_NEAR(at(21, y, 0), 20, 8);
+        CHECK_NEAR(at(21, y, 1), 60, 8);
+        CHECK_NEAR(at(21, y, 2), 220, 8);
+    }
+    const Picture half = resize(p, 2, 1);
+    CHECK_NEAR(half.rgb[0], 200, 12);
+    CHECK_NEAR(half.rgb[5], 220, 12);
+    CHECK(resize(p, 48, 40).rgb.size() == 48 * 40 * 3);
+
+    // A damaged file is an error or a wrong picture, never more (the sanitizer job runs this too).
+    Rng rng(1);
+    int refused = 0;
+    for (int k = 0; k < 3000; ++k) {
+        std::vector<uint8_t> broken = file;
+        if (k % 2) broken.resize(static_cast<size_t>(rng.uniform01() * file.size()));
+        for (int n = 0; n < 4 && !broken.empty(); ++n) broken[static_cast<size_t>(rng.uniform01() * broken.size())] = static_cast<uint8_t>(rng.uniform01() * 256);
+        try {
+            decode_jpeg(broken, 100000);
+        } catch (const std::exception&) {
+            ++refused;
+        }
+    }
+    CHECK(refused > 1000);
+    bool threw = false;
+    try {
+        decode_base64("a%b");
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+}
+
+static void TestBoxes() {
+    std::printf("[boxes]\n");
+    // A model for 32 x 32 pixels has 16 + 4 + 1 cells.
+    const size_t columns = 5 + 80;
+    std::vector<float> out(21 * columns, 0.0f);
+    const auto put = [&](size_t cell, double confidence, size_t type, double size) {
+        out[cell * columns + 2] = out[cell * columns + 3] = static_cast<float>(std::log(size / 8));
+        out[cell * columns + 4] = static_cast<float>(confidence);
+        out[cell * columns + 5 + type] = 1;
+    };
+    put(5, 0.9, 0, 8);   // a person at (8, 8)
+    put(6, 0.3, 0, 8);   // too unsure
+    put(10, 0.8, 2, 8);  // a car at (16, 16)
+    put(15, 0.8, 16, 8); // a dog
+    Picture p;
+    p.width = p.height = 64;  // made smaller by half
+    const std::vector<SeenObject> found = read_yolox(out.data(), 21, columns, 32, 0.5, p, 0.4);
+    CHECK(found.size() == 2 && found[0].type == "person" && found[1].type == "car");
+    CHECK_NEAR(found[0].x, 0.125, 1e-6);
+    CHECK_NEAR(found[0].width, 0.25, 1e-6);
+    out[6 * columns + 4] = 0.7f;
+    out[6 * columns] = -0.8f;  // now nearly at the place of the first
+    CHECK(read_yolox(out.data(), 21, columns, 32, 0.5, p, 0.4).size() == 2);
+    bool threw = false;
+    try {
+        read_yolox(out.data(), 20, columns, 32, 0.5, p, 0.4);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+    if (!Detector::compiled()) {
+        threw = false;
+        try {
+            Detector("no.onnx", "auto");
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
+    }
+}
+
 int main() {
     TestRequests();
     TestSessions();
+    TestPictures();
+    TestBoxes();
     return test::finish("test_analyst");
 }

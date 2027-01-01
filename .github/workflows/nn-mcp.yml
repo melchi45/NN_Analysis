@@ -1,0 +1,113 @@
+# nn_mcp with pictures (chapter 10): built with ONNX Runtime, tested, and packed
+# with the model that reads requests. The packages are artifacts of every run,
+# and are attached to a release when one is published.
+name: nn_mcp
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nn-mcp-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  ORT: 1.26.0
+
+jobs:
+  package:
+    name: nn_mcp (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows-x64, os: windows-latest, ort: onnxruntime-win-x64, ext: zip }
+          - { name: linux-x64, os: ubuntu-22.04, ort: onnxruntime-linux-x64, ext: tgz }
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: ONNX Runtime
+        run: |
+          curl -fsSL --retry 3 -o ort.${{ matrix.ext }} "https://github.com/microsoft/onnxruntime/releases/download/v$ORT/${{ matrix.ort }}-$ORT.${{ matrix.ext }}"
+          if [ "${{ matrix.ext }}" = zip ]; then 7z x -bd ort.zip > /dev/null; else tar xf ort.tgz; fi
+          mv "${{ matrix.ort }}-$ORT" ort
+
+      # The program finds the library next to itself.
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN_USE_ONNX=ON -DONNXRUNTIME_ROOT="$PWD/ort" \
+            '-DCMAKE_BUILD_RPATH=$ORIGIN'
+          cmake --build build --config Release --parallel --target nn_mcp request_eval test_analyst
+          if [ "$RUNNER_OS" = Windows ]; then cp ort/lib/onnxruntime*.dll build/bin/; fi
+
+      - name: Test
+        working-directory: build
+        run: ctest -C Release --output-on-failure -R 'analyst|nn_mcp|request_model'
+
+      - name: Pack
+        run: |
+          mkdir -p package
+          cp models/requests.ckpt package/
+          cp LICENSE package/LICENSE.txt
+          cp packaging/nn_mcp_README.txt package/README.txt
+          cp ort/LICENSE package/onnxruntime-LICENSE.txt
+          cp ort/ThirdPartyNotices.txt package/onnxruntime-ThirdPartyNotices.txt
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp build/bin/nn_mcp.exe package/
+            cp ort/lib/onnxruntime*.dll package/
+            (cd package && 7z a -bd ../nn_mcp-${{ matrix.name }}.zip . > /dev/null)
+          else
+            cp build/bin/nn_mcp package/
+            cp -L ort/lib/libonnxruntime.so.1 package/
+            (cd package && zip -q -r ../nn_mcp-${{ matrix.name }}.zip .)
+          fi
+          rm -rf ort build
+
+      # Alone, as on the computer of a user, with the detector of the extension.
+      - name: Try the package
+        run: |
+          curl -fsSL --retry 3 -o yolox_nano.onnx https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx
+          cd package
+          echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}' | ./nn_mcp --model requests.ckpt --detector ../yolox_nano.onnx | tee ../status.txt
+          grep -q '"understands":"model","pictures":true' ../status.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nn_mcp-${{ matrix.name }}
+          path: package/
+
+      - name: Keep the archive for a release
+        if: github.event_name == 'release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: archive-${{ matrix.name }}
+          path: nn_mcp-${{ matrix.name }}.zip
+
+  attach:
+    name: attach to the release
+    if: github.event_name == 'release'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: archive-*
+          merge-multiple: true
+      - run: gh release upload "$TAG" nn_mcp-*.zip --clobber --repo "$GITHUB_REPOSITORY"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}

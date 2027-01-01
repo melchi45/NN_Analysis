@@ -122,7 +122,9 @@ set(NN_SOURCES
   src/models/evaluate.cpp
   src/models/gpt2_import.cpp
   src/analyst/request.cpp
+  src/analyst/request_model.cpp
   src/analyst/analyst.cpp
+  src/analyst/picture.cpp
 )
 
 # The products of src/gemm.cpp add each element's terms in a fixed order on
@@ -160,6 +162,27 @@ function(nn_add_library target)
 endfunction()
 
 nn_add_library(nn)
+
+# Chapter 10: pictures are looked at with ONNX Runtime. Off by default, so that
+# the normal build has no dependency. ONNXRUNTIME_ROOT is the unpacked release
+# of https://github.com/microsoft/onnxruntime/releases (include/, lib/).
+option(NN_USE_ONNX "Find people and vehicles in pictures with ONNX Runtime (nn_mcp)" OFF)
+set(ONNXRUNTIME_ROOT "" CACHE PATH "Folder of ONNX Runtime with include/ and lib/")
+add_library(nn_detector STATIC src/analyst/detector.cpp)
+target_link_libraries(nn_detector PUBLIC nn)
+if(MSVC)
+  target_compile_options(nn_detector PRIVATE /W4 /utf-8 /wd4996)
+else()
+  target_compile_options(nn_detector PRIVATE -Wall -Wextra)
+endif()
+if(NN_USE_ONNX)
+  find_path(ONNXRUNTIME_INCLUDE onnxruntime_cxx_api.h HINTS ${ONNXRUNTIME_ROOT}/include PATH_SUFFIXES onnxruntime REQUIRED)
+  find_library(ONNXRUNTIME_LIBRARY onnxruntime HINTS ${ONNXRUNTIME_ROOT}/lib REQUIRED)
+  target_include_directories(nn_detector SYSTEM PRIVATE ${ONNXRUNTIME_INCLUDE})
+  target_compile_definitions(nn_detector PRIVATE NN_USE_ONNX)
+  target_link_libraries(nn_detector PUBLIC ${ONNXRUNTIME_LIBRARY})
+  message(STATUS "NN_Analysis: ONNX Runtime ${ONNXRUNTIME_LIBRARY}")
+endif()
 
 message(STATUS "NN_Analysis: AVX2 + FMA ${NN_AVX2}")
 if(OpenMP_CXX_FOUND)

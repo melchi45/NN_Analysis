@@ -162,6 +162,7 @@ Done:
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)
+- [x] Requests about cameras read by a GPT trained here (409 K parameters, Korean and English): 95.0 % of 101 hand-written requests, keywords 78.2 %; pictures looked at with ONNX Runtime ([chapter 10.5](docs/10_video_analyst.md))
 - [ ] Video analysis on request over MCP for wisenet-camera-discovery ([chapter 10](docs/10_video_analyst.md), [ROADMAP.md](ROADMAP.md) M8)
 - [ ] ONNX models as tools of the language model (`-DNN_USE_ONNX=ON`): the model picks a tool as it calls the calculator, ONNX Runtime does the work, e.g. counting people in a picture ([ROADMAP.md](ROADMAP.md) M7)
 
@@ -192,7 +193,7 @@ Next (tooling and quality):
 ```
 classic/include/nn_classic/  stage 1: the original node/link network (header-only)
 include/nn/, src/            stages 2–5: tensor library (tensor, layers, data, models, optim, loss)
-apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench, nn_mcp
+apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench, nn_mcp, request_eval
 tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
 eval/                        fixed request set for the chat models, in English and Korean (chapter 6.38)

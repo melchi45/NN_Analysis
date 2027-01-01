@@ -27,3 +27,5 @@ nn_add_app(gpt2_import)
 
 # Chapter 10: video analysis on request, an MCP server
 nn_add_app(nn_mcp)
+target_link_libraries(nn_mcp PRIVATE nn_detector)
+nn_add_app(request_eval)
