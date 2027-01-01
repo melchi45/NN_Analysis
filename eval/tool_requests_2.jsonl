@@ -1,0 +1,60 @@
+{"request": "Hey, could you see how many persons this contains?", "seen": ["3 persons, 1 car"], "tools": ["detect(@1)"], "want": ["3"]}
+{"request": "is anyone walking in the street?", "seen": ["5 persons, 2 bicycles"], "tools": ["detect(@1)"], "want": ["5"]}
+{"request": "How many cars are parked outside?", "seen": ["1 bicycle, 6 cars"], "tools": ["detect(@1)"], "want": ["6"]}
+{"request": "I think there is a truck, right?", "seen": ["2 cars, 1 truck"], "tools": ["detect(@1)"], "want": ["1"]}
+{"request": "Number of bikes, please", "seen": ["5 persons, 2 bicycles"], "tools": ["detect(@1)"], "want": ["2"]}
+{"request": "Is the road free of buses?", "seen": ["3 persons, 1 car"], "tools": ["detect(@1)"], "want": ["no ", "No ", "not ", "nobody", "0"]}
+{"request": "How many women and men are here in total?", "seen": ["12 persons, 1 bus"], "tools": ["detect(@1)"], "want": ["12"]}
+{"request": "Can you find a motorcycle for me?", "seen": ["2 persons, 1 motorcycle"], "tools": ["detect(@1)"], "want": ["1"]}
+{"request": "What number of people are there?", "seen": ["7 persons"], "tools": ["detect(@1)"], "want": ["7"]}
+{"request": "do we have any cars in this frame", "seen": ["nothing"], "tools": ["detect(@1)"], "want": ["no ", "No ", "not ", "nobody", "0"]}
+{"request": "And in the second image, how many cars?", "seen": ["1 person", "4 cars, 1 bus"], "tools": ["detect(@2)"], "want": ["4"]}
+{"request": "Is there a person in photo 1?", "seen": ["7 persons", "nothing"], "tools": ["detect(@1)"], "want": ["7"]}
+{"request": "What is 73 minus 28?", "seen": ["3 persons, 1 car"], "tools": ["calc"], "want": ["45"]}
+{"request": "How much is 9 times 13?", "seen": [], "tools": ["calc"], "want": ["117"]}
+{"request": "Lena has 24 stickers and gets 17 more. How many does she have?", "seen": ["1 person"], "tools": ["calc"], "want": ["41"]}
+{"request": "What is the man holding?", "seen": ["3 persons, 1 car"], "tools": [], "want": []}
+{"request": "How many trees are there?", "seen": ["2 cars, 1 truck"], "tools": [], "want": []}
+{"request": "Is the car expensive?", "seen": ["4 cars, 1 bus"], "tools": [], "want": []}
+{"request": "Do you see my keys?", "seen": ["1 person"], "tools": [], "want": []}
+{"request": "My bus leaves in 10 minutes.", "seen": ["4 cars, 1 bus"], "tools": [], "want": []}
+{"request": "How many people work at your company?", "seen": ["7 persons"], "tools": [], "want": []}
+{"request": "Good night!", "seen": ["1 person"], "tools": [], "want": []}
+{"request": "Why do cars have windows?", "seen": ["1 bicycle, 6 cars"], "tools": [], "want": []}
+{"request": "Are there any birds in the photo?", "seen": ["5 persons, 2 bicycles"], "tools": [], "want": []}
+{"request": "Please send this photo to Anna.", "seen": ["2 persons, 1 motorcycle"], "tools": [], "want": []}
+{"request": "What is a pedestrian?", "seen": ["5 persons, 2 bicycles"], "tools": [], "want": []}
+{"request": "Do you like cars?", "seen": ["3 persons, 1 car"], "tools": [], "want": []}
+{"request": "How many days are in a week?", "seen": ["12 persons, 1 bus"], "tools": [], "want": []}
+{"request": "The second picture is nicer.", "seen": ["3 persons, 1 car", "1 person"], "tools": [], "want": []}
+{"request": "Is a truck a vehicle?", "seen": ["2 cars, 1 truck"], "tools": [], "want": []}
+{"request": "여기 몇 사람 서 있는지 세어 줄래?", "seen": ["3 persons, 1 car"], "tools": ["detect(@1)"], "want": ["3"]}
+{"request": "길에 걸어가는 사람 있어?", "seen": ["5 persons, 2 bicycles"], "tools": ["detect(@1)"], "want": ["5"]}
+{"request": "밖에 세워 둔 차는 몇 대야?", "seen": ["1 bicycle, 6 cars"], "tools": ["detect(@1)"], "want": ["6"]}
+{"request": "트럭이 한 대라도 있으면 말해줘", "seen": ["2 cars, 1 truck"], "tools": ["detect(@1)"], "want": ["1"]}
+{"request": "자전거 몇 대인지 좀 봐줄래요", "seen": ["5 persons, 2 bicycles"], "tools": ["detect(@1)"], "want": ["2"]}
+{"request": "버스는 없는 거지?", "seen": ["3 persons, 1 car"], "tools": ["detect(@1)"], "want": ["없", "않", "0"]}
+{"request": "남자 여자 다 합쳐서 몇 명이야?", "seen": ["12 persons, 1 bus"], "tools": ["detect(@1)"], "want": ["12"]}
+{"request": "오토바이 좀 찾아봐", "seen": ["2 persons, 1 motorcycle"], "tools": ["detect(@1)"], "want": ["1"]}
+{"request": "전부 해서 사람이 몇이나 되니", "seen": ["7 persons"], "tools": ["detect(@1)"], "want": ["7"]}
+{"request": "이 장면에 차가 있긴 해?", "seen": ["nothing"], "tools": ["detect(@1)"], "want": ["없", "않", "0"]}
+{"request": "그리고 두 번째 이미지에서 차는 몇 대야?", "seen": ["1 person", "4 cars, 1 bus"], "tools": ["detect(@2)"], "want": ["4"]}
+{"request": "사진 1에 사람이 있나요?", "seen": ["7 persons", "nothing"], "tools": ["detect(@1)"], "want": ["7"]}
+{"request": "73 빼기 28은?", "seen": ["3 persons, 1 car"], "tools": ["calc"], "want": ["45"]}
+{"request": "9 곱하기 13은 얼마예요?", "seen": [], "tools": ["calc"], "want": ["117"]}
+{"request": "수아는 스티커 24장이 있는데 17장을 더 받았어. 모두 몇 장이야?", "seen": ["1 person"], "tools": ["calc"], "want": ["41"]}
+{"request": "저 남자가 들고 있는 게 뭐야?", "seen": ["3 persons, 1 car"], "tools": [], "want": []}
+{"request": "나무는 몇 그루야?", "seen": ["2 cars, 1 truck"], "tools": [], "want": []}
+{"request": "저 차 비싼 거야?", "seen": ["4 cars, 1 bus"], "tools": [], "want": []}
+{"request": "내 열쇠 보여?", "seen": ["1 person"], "tools": [], "want": []}
+{"request": "10분 뒤에 버스가 떠나", "seen": ["4 cars, 1 bus"], "tools": [], "want": []}
+{"request": "너희 회사에는 몇 명이 일해?", "seen": ["7 persons"], "tools": [], "want": []}
+{"request": "잘 자", "seen": ["1 person"], "tools": [], "want": []}
+{"request": "차에는 왜 창문이 있어?", "seen": ["1 bicycle, 6 cars"], "tools": [], "want": []}
+{"request": "사진에 새가 있나요?", "seen": ["5 persons, 2 bicycles"], "tools": [], "want": []}
+{"request": "이 사진을 지아에게 보내줘", "seen": ["2 persons, 1 motorcycle"], "tools": [], "want": []}
+{"request": "보행자가 무슨 뜻이야?", "seen": ["5 persons, 2 bicycles"], "tools": [], "want": []}
+{"request": "자동차 좋아해?", "seen": ["3 persons, 1 car"], "tools": [], "want": []}
+{"request": "일주일은 며칠이야?", "seen": ["12 persons, 1 bus"], "tools": [], "want": []}
+{"request": "두 번째 사진이 더 예뻐", "seen": ["3 persons, 1 car", "1 person"], "tools": [], "want": []}
+{"request": "트럭도 차량이야?", "seen": ["2 cars, 1 truck"], "tools": [], "want": []}
