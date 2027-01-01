@@ -160,6 +160,7 @@ Done:
 
 Next (models and training):
 - [ ] Larger tiny-shakespeare models and longer runs once the performance items below land (the 2000-step runs in chapter 6.9 are still improving)
+- [ ] ONNX models as tools of the language model (`-DNN_USE_ONNX=ON`): the model picks a tool as it calls the calculator, ONNX Runtime does the work, e.g. counting people in a picture ([ROADMAP.md](ROADMAP.md) M7)
 
 Next (performance):
 - [x] Cache-blocked matrix multiplication with an AVX2 micro-kernel: products 6–16× faster, CPU training 3.0–4.4× ([chapter 2.8](docs/02_tensor_mlp.md), [chapter 6.28](docs/06_results.md)); no BLAS backend needed at these sizes
