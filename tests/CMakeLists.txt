@@ -271,3 +271,12 @@ if(NN_USE_CUDA AND WIN32)
     message(WARNING "CMake < 3.22: add ${CUDAToolkit_BIN_DIR} to PATH before running ctest")
   endif()
 endif()
+
+# Chapter 10: video analysis on request
+nn_add_test(test_analyst nn_detector)
+add_test(NAME nn_mcp_session
+  COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:nn_mcp> -DIN=${CMAKE_CURRENT_SOURCE_DIR}/mcp_session.jsonl
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/mcp_check.cmake)
+# The checkpoint of chapter 10.5 reads at least as many requests as it did when it was added, minus a few.
+add_test(NAME request_model
+  COMMAND request_eval --set ${CMAKE_SOURCE_DIR}/eval/camera_requests.jsonl --model ${CMAKE_SOURCE_DIR}/models/requests.ckpt --target 0.9)

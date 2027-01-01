@@ -8,7 +8,7 @@ description: Edit NN_Analysis documentation and its figures, and keep the publis
 ## Conventions
 
 - Repository documentation is in **English** (chapters `docs/01`–`docs/09`, README, ROADMAP). Explanations to the user in chat follow the user's own instructions.
-- A feature PR updates its chapters in the same PR: usage (5), results (6), diagrams (8), and the README roadmap checkbox. Keep `ROADMAP.md` "Where it stands" true when a milestone lands.
+- A feature PR updates its chapters in the same PR: usage (5), results (6), diagrams (8), and the README feature table. Finished work is listed in `ROADMAP.md`, not in the README. The README section "How it works, in pictures" explains the program to readers without any background: keep its diagrams true to the code and its words plain. Keep `ROADMAP.md` "Where it stands" true when a milestone lands.
 - Sources go in footnotes where a method is introduced; the full list lives in chapter 9.
 - Results in chapter 6 always state their setup (OS, compiler, threads, GPU).
 

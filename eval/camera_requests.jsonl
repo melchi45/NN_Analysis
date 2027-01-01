@@ -1,0 +1,101 @@
+{"request": "영상에 사람이 있는 영상을 분석해줘", "choice": "find person"}
+{"request": "사람이 5분 이상의 배회하는지 확인해줘", "choice": "loiter person $1"}
+{"request": "카메라 A 의 사람이 다른 카메라에서 Identification 되는 지 확인 해줘", "choice": "same person @1"}
+{"request": "지금 사람 나오는 화면만 골라줘", "choice": "find person"}
+{"request": "누가 찍힌 카메라가 어디야?", "choice": "find person"}
+{"request": "사람 없는지 봐줘", "choice": "find person"}
+{"request": "전체 카메라에서 사람 좀 찾아봐", "choice": "find person"}
+{"request": "주차장에 사람 들어왔어?", "choice": "find person @1"}
+{"request": "Lobby에 아직 누가 남아 있나요", "choice": "find person @1"}
+{"request": "트럭 들어온 데 있어?", "choice": "find truck"}
+{"request": "버스 보이는 카메라 알려줘", "choice": "find bus"}
+{"request": "오토바이가 지나가는 곳이 있나", "choice": "find motorcycle"}
+{"request": "자전거 세워진 카메라 좀 보여줘", "choice": "find bicycle"}
+{"request": "차 있는 화면 찾아줘", "choice": "find vehicle"}
+{"request": "차량이 보이면 알려줘", "choice": "find vehicle"}
+{"request": "Gate에 차가 서 있는지 봐줘", "choice": "find vehicle @1"}
+{"request": "사람 몇 명이야", "choice": "count person"}
+{"request": "현재 인원 파악해줘", "choice": "count person"}
+{"request": "총 몇 사람이 보여?", "choice": "count person"}
+{"request": "주차장에 차 몇 대 있어", "choice": "count vehicle @1"}
+{"request": "Gate 2 인원수 알려줘", "choice": "count person @1"}
+{"request": "로비 말고 전체 사람 수 세어줘", "choice": "count person"}
+{"request": "카메라 2에 트럭이 몇 대나 있는지 세봐", "choice": "count truck @1"}
+{"request": "차량 대수 좀 알려줘", "choice": "count vehicle"}
+{"request": "버스가 몇 대 서 있는지 알려줘", "choice": "count bus"}
+{"request": "자전거 개수 세어줘", "choice": "count bicycle"}
+{"request": "10분 넘게 안 나가고 있는 사람 있으면 알려줘", "choice": "loiter person $1"}
+{"request": "한 자리에 3분 이상 서 있는 사람 감시해줘", "choice": "loiter person $1"}
+{"request": "Gate 앞에서 얼쩡거리는 사람 있으면 알려줘", "choice": "loiter person @1"}
+{"request": "Lobby에서 2분 이상 어슬렁대는 사람 확인", "choice": "loiter person @1 $1"}
+{"request": "오래 머무르는 사람이 있는지 계속 봐줘", "choice": "loiter person"}
+{"request": "30초 이상 멈춰 있는 차 찾아줘", "choice": "loiter vehicle $1"}
+{"request": "주차장에 1시간 이상 세워둔 차량이 있으면 말해줘", "choice": "loiter vehicle @1 $1"}
+{"request": "수상하게 서성대는 사람 있으면 바로 알려줘", "choice": "loiter person"}
+{"request": "20분 지나도 그대로인 트럭 있어?", "choice": "loiter truck $1"}
+{"request": "특정 사람이 15분 이상 떠나지 않는지 지켜봐", "choice": "loiter person $1"}
+{"request": "Gate에 있던 사람이 다른 데서도 보이는지 봐줘", "choice": "same person @1"}
+{"request": "주차장 사람 어디로 갔는지 찾아줘", "choice": "same person @1"}
+{"request": "같은 사람이 여러 카메라에 나오는지 알아봐줘", "choice": "same person"}
+{"request": "Lobby에 나온 사람 또 어디 나와?", "choice": "same person @1"}
+{"request": "카메라 1 인물과 닮은 사람 다른 화면에 있어?", "choice": "same person @1"}
+{"request": "동일 인물이 이동했는지 추적해줘", "choice": "same person"}
+{"request": "이 사람 다른 카메라에도 찍혔어?", "choice": "same person"}
+{"request": "카메라 간에 같은 인물을 찾아줘", "choice": "same person"}
+{"request": "Gate 2의 사람을 다른 카메라에서 따라가줘", "choice": "same person @1"}
+{"request": "오늘 날씨 어때", "choice": "none"}
+{"request": "안녕하세요", "choice": "none"}
+{"request": "녹화 시작해줘", "choice": "none"}
+{"request": "카메라 비밀번호 바꿔줘", "choice": "none"}
+{"request": "너 이름이 뭐야", "choice": "none"}
+{"request": "화면 좀 밝게 해줘", "choice": "none"}
+{"request": "카메라 시간이 안 맞아", "choice": "none"}
+{"request": "고마워", "choice": "none"}
+{"request": "펌웨어 업데이트 방법 알려줘", "choice": "none"}
+{"request": "불이 났는지 확인해줘", "choice": "none"}
+{"request": "Show me every camera with a person in it", "choice": "find person"}
+{"request": "is anyone at the Gate", "choice": "find person @1"}
+{"request": "Any people on the cameras right now?", "choice": "find person"}
+{"request": "where can I see somebody", "choice": "find person"}
+{"request": "Check whether someone is in the Lobby", "choice": "find person @1"}
+{"request": "find trucks", "choice": "find truck"}
+{"request": "Is there a bus anywhere?", "choice": "find bus"}
+{"request": "which views have vehicles", "choice": "find vehicle"}
+{"request": "look for a bicycle", "choice": "find bicycle"}
+{"request": "Are there cars parked at camera 3", "choice": "find car @1"}
+{"request": "Spot any motorbikes?", "choice": "find motorcycle"}
+{"request": "tell me which camera has a pedestrian", "choice": "find person"}
+{"request": "how many people are there in total", "choice": "count person"}
+{"request": "Count the cars at Gate 2", "choice": "count car @1"}
+{"request": "number of trucks please", "choice": "count truck"}
+{"request": "what's the headcount in the Lobby", "choice": "count person @1"}
+{"request": "how crowded is it", "choice": "count person"}
+{"request": "give me the vehicle count for camera 1", "choice": "count vehicle @1"}
+{"request": "How many bikes do you see", "choice": "count bicycle"}
+{"request": "Tell me if somebody hangs around for more than 5 minutes", "choice": "loiter person $1"}
+{"request": "alert me when a person stays longer than 10 min at Gate", "choice": "loiter person @1 $1"}
+{"request": "Is anyone loitering?", "choice": "loiter person"}
+{"request": "watch for people lingering near the Lobby", "choice": "loiter person @1"}
+{"request": "has a car been standing there for over 30 minutes", "choice": "loiter car $1"}
+{"request": "notify me if someone doesn't leave within 2 hours", "choice": "loiter person $1"}
+{"request": "keep an eye on people who remain over 90 seconds", "choice": "loiter person $1"}
+{"request": "any truck parked for more than 1 hour", "choice": "loiter truck $1"}
+{"request": "somebody wandering about at Gate 2?", "choice": "loiter person @1"}
+{"request": "Is the person from camera A on another camera", "choice": "same person @1"}
+{"request": "Does the man at Gate show up anywhere else", "choice": "same person @1"}
+{"request": "find the same person across cameras", "choice": "same person"}
+{"request": "where did the person in the Lobby go", "choice": "same person @1"}
+{"request": "track this person over all cameras", "choice": "same person"}
+{"request": "match people between the cameras", "choice": "same person"}
+{"request": "did the guy from camera 2 appear elsewhere", "choice": "same person @1"}
+{"request": "Has this individual been seen on other views", "choice": "same person"}
+{"request": "what's the weather like", "choice": "none"}
+{"request": "hello", "choice": "none"}
+{"request": "start recording", "choice": "none"}
+{"request": "turn up the volume", "choice": "none"}
+{"request": "who are you", "choice": "none"}
+{"request": "change the password of camera 2", "choice": "none"}
+{"request": "what time is it", "choice": "none"}
+{"request": "reboot the camera", "choice": "none"}
+{"request": "thanks a lot", "choice": "none"}
+{"request": "is the door open", "choice": "none"}

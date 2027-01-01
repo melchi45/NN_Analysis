@@ -86,8 +86,10 @@ include/nn/                   stage 2+: headers of the tensor library
   layers/   linear activations sequential embedding layernorm attention transformer_block
   data/     pattern_dataset tokenizer bpe_tokenizer byte_bpe text_dataset json chat
   models/   mlp char_mlp minigpt language_model evaluate gpt2_import
+  analyst/  request request_model analyst picture detector (chapter 10)
 src/                          library implementation (optional CUDA backend: ops_cuda.cpp, device_ops.cpp, cuda_kernels.cu)
 apps/                         executables (table below)
+models/                       requests.ckpt, the model that reads requests about cameras (chapter 10)
 tests/                        unit tests, gradient checks, training regression tests (ctest)
 data/                         iris.dat, twoclass.dat, cross.dat, sample.txt
 external/gpt2/                GPT-2's downloaded files for gpt2_import (not in the repository)
@@ -112,6 +114,8 @@ Every program prints its options with `--help`. They assume they are run from th
 | `chat_tasks` | M6 | write synthetic instruction tasks as JSON Lines conversations |
 | `lm_chat` | M6 | chat with a fine-tuned checkpoint, or score it by exact match or on the fixed request set |
 | `dpo_train` | M6 | preference tuning (DPO) of a chat checkpoint on chosen/rejected answer pairs |
+| `nn_mcp` | M8 | MCP server for video analysis on request ([chapter 10](10_video_analyst.md)) |
+| `request_eval` | M8 | how many requests about cameras are read right, by keywords and by the model |
 | `nn_bench` | 5 | measure matrix-product GFLOP/s, GPT training speed, generation and prefill throughput, write JSON |
 
 ### classic_train

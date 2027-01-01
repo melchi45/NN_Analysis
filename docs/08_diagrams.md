@@ -1,6 +1,6 @@
 # 8. Diagrams: architecture, flows, sequences and call stacks
 
-This chapter shows the structure and the runtime behaviour of the project as [Mermaid](https://mermaid.js.org/) diagrams, which GitHub renders directly.[^mermaid] Each diagram is followed by an explanation of what it shows and how to read it. Function and class names are the real ones from the source, so every box can be looked up in the code.
+This chapter shows the structure and the runtime behaviour of the project as [Mermaid](https://mermaid.js.org/) diagrams, which GitHub renders directly.[^mermaid] Each diagram is followed by an explanation of what it shows and how to read it. Function and class names are the real ones from the source, so every box can be looked up in the code. New to neural networks or C++? Start with [How it works, in pictures](../README.md#how-it-works-in-pictures) in the README, which explains the five main views in everyday language.
 
 | # | Diagram | Type | Question it answers |
 |---|---|---|---|

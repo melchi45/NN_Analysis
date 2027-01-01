@@ -1,14 +1,14 @@
 # Roadmap
 
-Status and plan of NN_Analysis. The README keeps the short checklist; this file says where the work stands, what comes next in which order, and how each step is accepted.
+Status and plan of NN_Analysis. The README only names the next goals; this file says where the work stands, what comes next in which order, and how each step is accepted.
 
-Last updated: 2026-12-30.
+Last updated: 2027-01-01.
 
 ## Where it stands
 
 | Area | State | Where |
 |---|---|---|
-| Stages 1–5 (classic network to mini GPT) | done, CI green on 4 platforms | README "Plan", chapters 1–6 |
+| Stages 1–5 (classic network to mini GPT) | done, CI green on 4 platforms | README (first table), chapters 1–6 |
 | Model options (KV cache, BPE, RoPE, dropout, tying, batched generation, resume) | done | chapters 5, 6.9 |
 | Tooling (sanitizers, benchmark history, attention maps, steepness port) | done; two owner actions open (see M5) | chapter 7 |
 | CUDA step 1: large linear products with cuBLAS | merged (PR #7) | chapters 5.2, 6.11 |
@@ -125,6 +125,49 @@ From a model that continues text to one that answers requests. Full plan, estima
 5. Evaluation on a fixed request set, growing with each step; retrieval as an option. **First set done (2026-12-30, chapter 6.38):** the same 100 requests in English and Korean (30 facts, 10 arithmetic, 20 format, 15 rewrite, 10 classify, 15 open), written for this repository, with reference answers and automatic checks (`lm_chat --eval-set`, JSON report with the set's fingerprint, `--check-set` in ctest). On it, GPT-2 Dolly SFT scores 0.214, KoGPT2 SFT 0.208 and GPT-2 after Korean SFT 0.076; no model solves an arithmetic request. Read against the answers, the checks are too generous in about 3 of 83 and never too strict. **First use (2026-12-30, chapter 6.39):** SFT on synthetic skill instructions mixed with Dolly raises the score of the GPT-2 Dolly model from 0.214 to 0.382 (rewrites 1 → 10 of 15) for 0.06 nats on the Dolly test; arithmetic is imitated in form but not learned. **Calculator (2026-12-30, chapter 6.40):** with results written as calls `<<7+5=12>>12` and computed by `lm_chat --calculator`, the same SFT gets 9 of 10 arithmetic requests and a score of 0.494. **In Korean (2026-12-30, chapter 6.41):** the same recipe on KoGPT2 raises its score from 0.208 to 0.345 (arithmetic 7 of 10); rewrites, which change Korean verb endings, transfer little. **Wider calculator data (2026-12-31, chapter 6.42):** more square roots and word-problem wordings fix square roots (Korean 1 → 7 of 9) and teach the unseen wordings of the set, but twice the three-digit operands do not make the copying of numbers into calls more exact. **Calls checked against the request (2026-12-31, chapter 6.43):** `lm_chat --check-calls` replaces a miscopied number of a call by the unused request number it resembles; with it the Korean model answers all 10 arithmetic requests (score 0.381) and no answer is made wrong. What is left is the model restating numbers wrongly in its own sentence. Next: domain requests of step 3 added to the set once the domain is chosen, and a stronger model as a second judge of the open answers.
 
 Owner decisions before step 3: target domain, language (Korean / English), data sources and their licences.
+
+### M7. ONNX models as tools of the language model (proposed 2027-01-01)
+
+Asked for by the owner: a request to the language model ("how many people are in this picture?") runs an ONNX model and answers with its result. It is the calculator of chapter 6.40 with another program behind it: the model writes the call, the program runs it and appends the result, the model goes on writing.
+
+```
+request + picture  ->  choice of the tool  ->  tool registry  ->  ONNX Runtime (CPU or CUDA)
+                                                                      |
+answer             <-  language model      <-  result as short text  <-
+```
+
+What the measurements so far say about it:
+
+- **The pattern works.** With calls, GPT-2 small solves 9 of 10 arithmetic requests instead of 0 (6.40), KoGPT2 7 of 10 in Korean (6.41).
+- **Copying is the weak point.** Small models copy operands wrongly, and more calculator data did not help (6.42). So the model never writes a file name, a number of pixels or a path. Inputs get short names from the program (`@1`), and the model only picks a tool and a name.
+- **These models see no pictures and follow few free requests** (request-set score at most 0.494). The language model chooses the tool and words the answer; the ONNX model does the seeing.
+
+Steps, each a PR of its own:
+
+1. **ONNX module.** `OnnxModel` in a library of its own (`nn_onnx`) behind `-DNN_USE_ONNX=ON`, off by default, so the normal build stays without dependencies. Loads a file, lists inputs and outputs, runs on `Tensor`s; inference only, hence no `Layer` (there is no `backward()`). Exit: a tiny ONNX file made by a script gives the reference values in `ctest`; builds without the option are unchanged.
+2. **Tool registry and a program without a language model.** A tool has a name, the types of its inputs and a function that returns short text. `tool_run --tool detect --image a.jpg` with a detection model whose licence allows it (YOLOX, Apache 2.0) and decoding of JPEG. The registry lists what may run; nothing outside it does. Exit: counts of people on test pictures equal those of a reference program.
+3. **Generic calls.** The calculator becomes the first tool: `<<7+5=12>>` stays as it is, others are written `<<detect(@1)=3 persons, 1 car>>`. While a call is being written, sampling is limited to names of the registry and to inputs that exist, so a call is always valid. Exit: the calculator results of 6.40 and 6.41 are unchanged.
+4. **Training data and measurement.** `tools/skill_tasks.py --tools` writes requests in English and Korean for which a tool is needed, and as many for which none is. Exit: on requests with unseen wordings, the right tool in at least 95 %, a call without need in at most 2 %. **Compared with a plain keyword rule**; if the rule is as good, it is the default and the language model only words the answer.
+5. **Use from other programs.** `lm_chat --serve`: JSON over stdin and stdout, or native messaging for the camera extension ([wisenet-camera-discovery](https://github.com/melchi45/wisenet-camera-discovery), its roadmap item F64).
+
+Rules: the number comes from the tool, never from the model's text, and the answer shows the tool's result beside the sentence. Model files are not bundled.
+
+Owner decisions: the first tools (detection of people and vehicles is proposed); whether ONNX Runtime may be a dependency behind the option; the version, as its GPU packages up to 1.26 need CUDA 12 and newer ones CUDA 13, while this project is measured with CUDA 12.9.
+
+Related and independent of it: **export to ONNX** of an MLP trained here, so that programs with ONNX Runtime can run it without this library.
+
+### M8. Video analysis on request, over MCP (started 2027-01-01)
+
+Asked for by the owner: requests such as "tell me which cameras show people", "does somebody loiter for more than 5 minutes" or "is the person of camera A on another camera" come from the prompt panel of [wisenet-camera-discovery](https://github.com/melchi45/wisenet-camera-discovery) (its roadmap items F65 and F66) with pictures and JSON of several cameras, are understood by a language model of this project, answered with the help of ONNX, and shown there. Design: [docs/10_video_analyst.md](docs/10_video_analyst.md).
+
+| Step | What | Exit |
+|---|---|---|
+| 1 ✅ | `nn_mcp`, an MCP server over stdio: `analyze`, `stop`, `status`; find, count, loiter and same on objects sent as JSON; requests understood by keywords | `ctest` talks to the program; every kind on made-up cameras |
+| 2 ✅ | The language model chooses: synthetic requests in Korean and English, a GPT small enough to train on a CPU, measured against the keywords of step 1 on wordings neither has seen | the better one is the default; numbers in chapter 10: model 95.0 %, keywords 78.2 % |
+| 3 ✅ | ONNX module (M7 step 1) and detection of people and vehicles in pictures without objects, on the CPU or with CUDA | the same people as a reference program on test pictures: 27 of 27 and 6 of 6. CUDA not run yet |
+| 4 | Together with the extension | its tests run the real `nn_mcp` |
+
+M8 is M7 with a fixed set of tools; M7 steps 3 and 4 (any tool, called in the middle of an answer) stay open.
 
 ### Ongoing: documentation
 
