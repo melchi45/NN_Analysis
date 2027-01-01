@@ -1,0 +1,14 @@
+{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","id":"two","method":"tools/list"}
+not json
+{"jsonrpc":"2.0","id":3,"method":"no/such"}
+{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"영상에 사람이 있는 영상을 분석해줘","cameras":[{"id":"a","name":"Gate \"1\"","time":1000,"objects":[{"type":"person","x":0.1,"y":0.1,"width":0.1,"height":0.3}]},{"id":"b","time":1000,"objects":[]}]}}}
+{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"5분 이상 배회하는 사람","cameras":[{"id":"a","time":1000,"objects":[{"type":"person","x":0.1,"y":0.1,"width":0.1,"height":0.3,"track":4}]}]}}}
+{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"analyze","arguments":{"session":"s1","cameras":[{"id":"a","time":9000,"objects":[{"type":"person","x":0.1,"y":0.1,"width":0.1,"height":0.3,"track":4}]}]}}}
+{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"stop","arguments":{"session":"s1"}}}
+{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"analyze","arguments":{"session":"s1","cameras":[{"id":"a"}]}}}
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"how is the weather","cameras":[{"id":"a"}]}}}
+{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"find people","cameras":[{"id":"a","objects":[{"type":"person","x":5,"y":0,"width":900,"height":1}]}]}}}
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"delete","arguments":{}}}
+{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"status"}}
