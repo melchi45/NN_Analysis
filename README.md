@@ -31,6 +31,26 @@ Stage 5 mini GPT    self-attention + transformer blocks (GPT-2 architecture)  va
         + options   KV cache, BPE, RoPE, dropout, tying, batched generation   tiny-shakespeare: 1.60 nats/char
 ```
 
+## Key features
+
+What the library and its programs can do today. [Roadmap / TODO](#roadmap--todo) lists the same work step by step with its measurements.
+
+| Area | Features | Programs | Details |
+|---|---|---|---|
+| **Classic network** | The original node/link back-propagation network without MFC; momentum, epoch training, learned sigmoid steepness | `classic_train` | [1](docs/01_mlp_backprop.md) |
+| **Tensor MLP** | Any layer sizes; sigmoid, tanh, ReLU, GELU; MSE or softmax cross-entropy; SGD with momentum or AdamW | `mlp_train` | [2](docs/02_tensor_mlp.md) |
+| **Language models** | Character MLP; mini GPT with causal self-attention, learned or rotary positions, weight tying, dropout | `charlm_train`, `gpt_train` | [3](docs/03_language_model.md), [4](docs/04_transformer_gpt.md) |
+| **Tokenizers** | Characters, BPE, GPT-2 style byte-level BPE, chat tokens | `gpt_train --tokenizer` | [3](docs/03_language_model.md) |
+| **Training** | Cosine schedule, gradient clipping and accumulation, early stopping, mixed precision (bf16, fp16), runs that stop and resume bit for bit | `gpt_train` (all); `charlm_train`, `mlp_train` (resuming, accumulation) | [3](docs/03_language_model.md), [5](docs/05_usage.md) |
+| **Pre-trained models** | Imports GPT-2 small (124 M) and the Korean KoGPT2 from `safetensors` files; fine-tuning | `gpt2_import`, `gpt_train --init-from` | [5](docs/05_usage.md) |
+| **Chat** | Instruction tuning (SFT) in English and Korean, preference tuning (DPO), calculator calls while answering | `chat_tasks`, `gpt_train --chat`, `dpo_train`, `lm_chat` | [4](docs/04_transformer_gpt.md), [5](docs/05_usage.md) |
+| **Generation** | KV cache; temperature, top-k, top-p, repetition controls; several prompts at once; attention maps | `lm_generate`, `lm_chat` | [4](docs/04_transformer_gpt.md) |
+| **Evaluation** | Exact loss, perplexity and bits per character; a fixed set of 100 requests in English and Korean | `lm_eval`, `lm_chat --eval-set` | [5](docs/05_usage.md), [eval](eval/README.md) |
+| **Speed** | AVX2 and OpenMP on the CPU; optional CUDA backend (`-DNN_USE_CUDA=ON`) that runs whole GPT training and generation steps on the GPU | `nn_bench` | [5](docs/05_usage.md), [6](docs/06_results.md) |
+| **Quality** | Gradient checks of the layers, unit and training regression tests, results that don't depend on the number of threads; CI on Windows, Linux and macOS with a sanitizer build | `ctest` | [7](docs/07_ci.md) |
+
+**Not included:** image layers (convolution, pooling), reading or running ONNX models, and video input. The library works on numbers and text.
+
 ## Quick start
 
 ```bash
