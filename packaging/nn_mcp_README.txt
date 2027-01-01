@@ -12,10 +12,12 @@ ONNX format takes its place when its .onnx file is put into the same folder.
 
 With another MCP client: a server with the command
 
-  nn_mcp --model requests.ckpt --detector yolox_nano.onnx
+  nn_mcp --model requests.ckpt --chat tools.ckpt --detector yolox_nano.onnx
+
+--chat adds the tool "ask": one question, answered in a sentence.
 
 Windows needs the "Visual C++ Redistributable" of Microsoft (for onnxruntime.dll).
 
-Licenses: nn_mcp and requests.ckpt GPL v3 (LICENSE), ONNX Runtime MIT
+Licenses: nn_mcp, requests.ckpt and tools.ckpt GPL v3 (LICENSE), ONNX Runtime MIT
 (onnxruntime-LICENSE.txt, onnxruntime-ThirdPartyNotices.txt).
 Source: https://github.com/melchi45/nn_analysis

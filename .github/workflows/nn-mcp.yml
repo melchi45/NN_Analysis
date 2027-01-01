@@ -67,7 +67,7 @@ jobs:
       - name: Pack
         run: |
           mkdir -p package
-          cp models/requests.ckpt package/
+          cp models/requests.ckpt models/tools.ckpt package/
           cp LICENSE package/LICENSE.txt
           cp packaging/nn_mcp_README.txt package/README.txt
           cp ort/LICENSE package/onnxruntime-LICENSE.txt
@@ -88,8 +88,9 @@ jobs:
         run: |
           curl -fsSL --retry 3 -o yolox_nano.onnx https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx
           cd package
-          echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}' | ./nn_mcp --model requests.ckpt --detector ../yolox_nano.onnx | tee ../status.txt
+          echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}' | ./nn_mcp --model requests.ckpt --chat tools.ckpt --detector ../yolox_nano.onnx | tee ../status.txt
           grep -q '"understands":"model","pictures":true' ../status.txt
+          grep -q '"asks":true' ../status.txt
 
       - uses: actions/upload-artifact@v4
         with:

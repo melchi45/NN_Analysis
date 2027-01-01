@@ -1,12 +1,15 @@
 // Video analysis on request for camera programs, as an MCP server (chapter 10).
 //
-//   nn_mcp [--model requests.ckpt] [--detector yolox_nano.onnx] [--device auto|cpu|cuda]
+//   nn_mcp [--model requests.ckpt] [--chat tools.ckpt] [--detector yolox_nano.onnx] [--device auto|cpu|cuda]
 //
 // One JSON-RPC message per line on stdin and stdout. Without --model requests
-// are read by keywords; without --detector pictures are not looked at.
-// Tools: analyze {request | session, cameras}, stop {session}, status {}.
+// are read by keywords; without --detector pictures are not looked at; without
+// --chat there is no tool `ask`.
+// Tools: analyze {request | session, cameras}, stop {session}, status {},
+// ask {question, cameras} (chapter 10.7).
 // Nothing but messages goes to stdout; stderr is for the log.
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -30,13 +33,17 @@
 #include "nn/analyst/detector.h"
 #include "nn/analyst/request_model.h"
 #include "nn/args.h"
+#include "nn/data/chat.h"
 #include "nn/data/json.h"
+#include "nn/tools/calls.h"
+#include "nn/tools/choose.h"
+#include "nn/tools/detect.h"
 
 using namespace nn;
 
 namespace {
 
-const char* const kVersion = "0.1.0";
+const char* const kVersion = "0.1.1";
 const char* const kProtocols[] = {"2025-06-18", "2025-03-26", "2024-11-05"};
 constexpr size_t kMaxLine = 64u * 1024 * 1024;
 constexpr size_t kMaxCameras = 64, kMaxObjects = 300, kMaxVector = 4096, kMaxSessions = 16, kMaxRequest = 1000;
@@ -75,10 +82,24 @@ const char* const kTools = R"([
 {"name":"status","title":"Status","description":"Version, and what this build can do.","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}
 ])";
 
+// Listed only with --chat.
+const char* const kAsk = R"({"name":"ask","title":"Ask a question","description":"Answers one question in a sentence, in Korean or English: how many people or vehicles there are, whether there are any, or a calculation. The numbers come from the objects, the detector or the calculator, listed in 'calls'. Nothing is remembered. To watch cameras for longer, use analyze.","inputSchema":{"type":"object","properties":{"question":{"type":"string"},"cameras":{"type":"array","description":"As for analyze: 'objects', or a 'picture' to look at","items":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"picture":{"type":"object"},"objects":{"type":"array","items":{"type":"object"}}},"required":["id"]}}},"required":["question"]},"annotations":{"readOnlyHint":true}})";
+
 class Server {
 public:
     std::unique_ptr<RequestModel> model;
     std::unique_ptr<Detector> detector;
+
+    // The model that words the answers of `ask`.
+    void use_chat(const std::string& checkpoint) {
+        std::unique_ptr<Tokenizer> tokenizer;
+        std::unique_ptr<LanguageModel> chat = load_language_model(checkpoint, tokenizer);
+        const ChatTokenizer* tok = dynamic_cast<const ChatTokenizer*>(tokenizer.get());
+        if (tok == nullptr) throw std::runtime_error(checkpoint + " is not a chat checkpoint");
+        chat_ = std::move(chat);
+        chat_tokenizer_ = std::move(tokenizer);
+        chat_tok_ = tok;
+    }
 
     // The answer as one line, empty for a notification.
     std::string handle(const std::string& line) {
@@ -121,6 +142,7 @@ private:
         if (method == "tools/list") {
             std::string tools = kTools;
             for (size_t i = tools.find('\n'); i != std::string::npos; i = tools.find('\n', i)) tools.erase(i, 1);
+            if (chat_) tools.insert(tools.size() - 1, std::string(",") + kAsk);
             return "{\"tools\":" + tools + "}";
         }
         if (method != "tools/call") throw RpcError{-32601, "unknown method " + method};
@@ -131,6 +153,7 @@ private:
         try {
             if (name == "analyze") return analyze(args);
             if (name == "stop") return stop(args);
+            if (name == "ask" && chat_) return ask(args);
             if (name == "status") return status();
         } catch (const std::invalid_argument& e) {
             return "{\"content\":[{\"type\":\"text\",\"text\":" + quote(e.what()) + "}],\"isError\":true}";
@@ -145,7 +168,89 @@ private:
     std::string status() const {
         const std::string reads = model ? "model" : "keywords";
         return result(std::string("NN_Analysis ") + kVersion + ": requests are read by " + (model ? "a language model" : "keywords") + ", pictures " + (detector ? "on the " + detector->device() : "not at all"),
-                      std::string("{\"version\":") + quote(kVersion) + ",\"understands\":" + quote(reads) + ",\"pictures\":" + (detector ? "true,\"device\":" + quote(detector->device()) : "false") + "}");
+                      std::string("{\"version\":") + quote(kVersion) + ",\"understands\":" + quote(reads) + ",\"pictures\":" + (detector ? "true,\"device\":" + quote(detector->device()) : "false") + ",\"asks\":" + (chat_ ? "true" : "false") + "}");
+    }
+
+    // One question, one sentence. Rules choose what to look up (chapter 11.7), the
+    // model words it, and a sentence that does not fit the result is left out.
+    std::string ask(const json::Value& args) {
+        const std::string question = text(args.find("question"));
+        if (question.empty() || question.size() > kMaxRequest) throw std::invalid_argument("'question' is missing or longer than " + std::to_string(kMaxRequest) + " bytes");
+        std::vector<const json::Value*> pictures;
+        std::vector<CameraView> cameras;
+        const json::Value* given = args.find("cameras");
+        if (given != nullptr && given->is_array() && !given->items.empty()) cameras = read_cameras(args, pictures);
+
+        // A camera named in the question is the only one that is looked at.
+        std::vector<CameraName> names;
+        for (const CameraView& c : cameras) names.push_back({c.id, c.name});
+        const PreparedRequest prepared = prepare_request(question, names);
+        const std::string only = prepared.cameras.empty() ? std::string() : prepared.cameras[0];
+        if (!only.empty())
+            for (size_t i = cameras.size(); i-- > 0;)
+                if (cameras[i].id != only) {
+                    cameras.erase(cameras.begin() + static_cast<std::ptrdiff_t>(i));
+                    pictures.erase(pictures.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+
+        const std::vector<std::string> chosen = choose_tools_by_keywords(question, static_cast<int>(cameras.size()));
+        std::vector<ToolValue> images;
+        for (size_t i = 0; i < cameras.size(); ++i) {
+            const std::string call = "detect(@" + std::to_string(i + 1) + ")";
+            if (pictures[i] != nullptr && std::find(chosen.begin(), chosen.end(), call) != chosen.end()) cameras[i].objects = look(*pictures[i], cameras[i].id);
+            Picture stands_for;  // the camera: the tool below has its objects already
+            stands_for.width = stands_for.height = 1;
+            stands_for.rgb.resize(3);
+            images.push_back(ToolValue::of(std::move(stands_for)));
+        }
+        Tool detect;
+        detect.name = "detect";
+        detect.inputs = {{"image", ToolValue::kImage}};
+        detect.run = [&](const std::vector<ToolValue>& in) {
+            for (size_t i = 0; i < images.size(); ++i)
+                if (images[i].image == in[0].image) return describe_objects(cameras[i].objects);
+            throw std::runtime_error("no such picture");
+        };
+
+        std::string calls, found;
+        std::vector<std::string> said;
+        for (size_t i = 0; i < cameras.size(); ++i) {
+            if (std::find(chosen.begin(), chosen.end(), "detect(@" + std::to_string(i + 1) + ")") == chosen.end()) continue;
+            said.push_back(describe_objects(cameras[i].objects));
+            calls += (calls.empty() ? "" : ",") + std::string("{\"tool\":\"detect\",\"camera\":") + quote(cameras[i].id) + ",\"result\":" + quote(said.back()) + "}";
+            found += (found.empty() ? "" : "; ") + (cameras[i].name.empty() ? cameras[i].id : cameras[i].name) + ": " + said.back();
+        }
+        // The model has learned to speak about one or two pictures. With more, or
+        // when they don't fit into its context, the results stand for themselves.
+        std::string sentence;
+        if (said.size() <= 2) {
+            if (said.empty() || images.size() > 2) images.resize(std::min<size_t>(images.size(), 2));
+            ToolRegistry registry;
+            registry.add(detect);
+            ToolCalls tools(std::move(registry), images);
+            const std::string marked = tools.mark(question);
+            size_t tokens = chat_tok_->encode(marked, true).size() + 64;
+            for (const std::string& s : said) tokens += s.size() + 14;
+            if (tokens <= static_cast<size_t>(chat_->context_size())) {
+                SamplingOptions greedy;
+                greedy.top_k = 1;
+                Rng rng(1);
+                std::string raw;
+                sentence = chat_reply_after(*chat_, *chat_tok_, {{"user", marked}}, chosen, 64, greedy, rng, CalculatorMode(true, true), &raw, tools);
+                if (!agrees_with_results(sentence, said)) sentence.clear();
+                raw = tools.strip(raw);
+                for (size_t at = raw.find("<<"); at != std::string::npos; at = raw.find("<<", at + 2)) {
+                    const size_t eq = raw.find('=', at), end = raw.find(">>", at);
+                    if (eq == std::string::npos || end == std::string::npos || eq > end) break;
+                    calls += (calls.empty() ? "" : ",") + std::string("{\"tool\":\"calc\",\"input\":") + quote(raw.substr(at + 2, eq - at - 2)) + ",\"result\":" + quote(raw.substr(eq + 1, end - eq - 1)) + "}";
+                }
+            } else if (said.empty()) {
+                throw std::invalid_argument("the question is too long for this model");
+            }
+        }
+        if (sentence.empty() && found.empty()) found = "I can count people and vehicles on the cameras, and calculate.";
+        const std::string answer = sentence.empty() ? found : sentence;
+        return result(sentence.empty() || said.empty() ? answer : answer + " (" + found + ")", "{\"answer\":" + quote(answer) + ",\"worded\":" + (sentence.empty() ? "false" : "true") + ",\"calls\":[" + calls + "]}");
     }
 
     std::string choose(const PreparedRequest& prepared) {
@@ -291,6 +396,9 @@ private:
         return result(found == 0 ? "Nothing found" : s.str(), o.str());
     }
 
+    std::unique_ptr<Tokenizer> chat_tokenizer_;
+    const ChatTokenizer* chat_tok_ = nullptr;  // chat_tokenizer_
+    std::unique_ptr<LanguageModel> chat_;
     std::map<std::string, Open> sessions_;
     int last_session_ = 0;
 };
@@ -317,7 +425,7 @@ int main(int argc, char** argv) {
     try {
         Args args(argc, argv);
         if (args.has("version") || args.has("help")) {
-            std::cout << (args.has("version") ? kVersion : "usage: nn_mcp [--model CKPT] [--detector ONNX] [--device auto|cpu|cuda]\nAn MCP server: it reads messages from stdin.") << "\n";
+            std::cout << (args.has("version") ? kVersion : "usage: nn_mcp [--model CKPT] [--chat CKPT] [--detector ONNX] [--device auto|cpu|cuda]\nAn MCP server: it reads messages from stdin.") << "\n";
             return 0;
         }
         // Without one that can't be used the server still does the rest, and "status" tells.
@@ -325,6 +433,11 @@ int main(int argc, char** argv) {
             if (args.has("model")) server.model.reset(new RequestModel(args.str("model", "")));
         } catch (const std::exception& e) {
             std::cerr << "nn_mcp: requests are read by keywords: " << e.what() << "\n";
+        }
+        try {
+            if (args.has("chat")) server.use_chat(args.str("chat", ""));
+        } catch (const std::exception& e) {
+            std::cerr << "nn_mcp: no answers in sentences: " << e.what() << "\n";
         }
         try {
             if (args.has("detector")) server.detector.reset(new Detector(args.str("detector", ""), args.str("device", "auto")));

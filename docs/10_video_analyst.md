@@ -56,6 +56,7 @@ Requests are read by the language model of section 10.5, or without one by keywo
 | `analyze` | `request` or `session`; `cameras`: `id`, `name`, `time` (ms), `picture` (`mimeType` `image/jpeg`, `data` in base64; looked at when there are no `objects`), `objects` with `type`, `confidence`, `x`, `y`, `width`, `height` (parts of the picture), `track`, `vector` | `understood` (`kind`, `object`, `camera`, `seconds`), `continues`, `session`, `needsVectors`, `cameras` with `count` and `matches` (the object, `id`, `seconds`, `new`, `likeness`, `like`) |
 | `stop` | `session` | `stopped` |
 | `status` | – | `version`, what it understands with, whether it can read pictures |
+| `ask` | `question`; `cameras` as for `analyze` | `answer`, `worded` (whether the model wrote it), `calls` with `tool`, `camera` or `input`, and `result`; only with `--chat` (section 10.7) |
 
 ```bash
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"how many people","cameras":[{"id":"gate","objects":[{"type":"person","x":0.1,"y":0.1,"width":0.1,"height":0.3}]}]}}}' | ./build/bin/nn_mcp
@@ -64,6 +65,7 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"a
 | Option | Meaning |
 |---|---|
 | `--model models/requests.ckpt` | read requests with the language model (section 10.5) |
+| `--chat models/tools.ckpt` | answer single questions in a sentence (section 10.7) |
 | `--detector yolox_nano.onnx` | look at pictures (section 10.6) |
 | `--device auto`, `cpu`, `cuda` | where the detector runs |
 
@@ -118,3 +120,46 @@ cmake --build build --parallel
 - **CUDA**: `--device cuda` needs the GPU package of ONNX Runtime with CUDA and cuDNN. `auto` takes the processor when that does not start. Not run on a graphics card yet.
 
 Packages for Windows and Linux with the program, the model and ONNX Runtime are built by `.github/workflows/nn-mcp.yml` and attached to releases. For the extension they belong into the folder `nn-analysis` of its data folder; the README.txt of the package names it.
+
+## 10.7 One question, one sentence
+
+`analyze` is for watching: its answer is a list for a program. Somebody who types "How many people are there?" wants a sentence. That is the tool `ask`, available with `--chat models/tools.ckpt`.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant C as Camera program<br/>or Claude Desktop
+    participant N as nn_mcp
+    participant D as detector<br/>(ONNX Runtime)
+    participant L as language model<br/>(tools.ckpt)
+
+    C->>N: ask: "How many people at Gate?" + cameras
+    Note over N: rules decide: the detector is needed,<br/>and only for the camera Gate
+    N->>D: picture of Gate
+    D-->>N: 3 persons, 1 bus
+    N->>L: the question and the result
+    L-->>N: I see 3 people.
+    Note over N: does the sentence fit the result?<br/>If not, it is left out
+    N-->>C: I see 3 people. (Gate: 3 persons, 1 bus)
+```
+
+**How to read it.** Time runs from top to bottom. Step by step:
+
+- **The question decides what is done (1, 2).** If it names a camera, only that one is looked at. A calculation or a greeting needs no picture at all.
+- **The detector counts (2, 3)**, unless the program sent the objects already. Then no picture is needed.
+- **The model only writes the sentence (4, 5).** It gets the result and puts it into words, in the language of the question. Chapter 11.7 says why it does not decide more.
+- **The sentence is checked (6).** A sentence with another number than the result is not passed on; the answer is then the result itself, and `worded` is `false`. With more than two cameras the results are always listed, because the model has learned to speak about two at most.
+
+| Question | Cameras | Answer |
+|---|---|---|
+| 사람이 몇 명 있어? | Gate | 사람이 3명 보입니다. |
+| How many people are there? | Gate, Yard, Hall | Gate: 3 persons, 1 bus; Yard: 1 car; Hall: nothing |
+| What is 17 times 23? | – | 17 times 23 is 391. |
+
+With YOLOX-nano on 2 CPU cores an answer about one picture of 810 × 1080 takes about 50 ms, one without a picture about 15 ms. Nothing is remembered between questions.
+
+```bash
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"ask","arguments":{"question":"What is 17 times 23?"}}}' | ./build/bin/nn_mcp --chat models/tools.ckpt
+```
+
+**Why not a server of its own?** The plan was `lm_chat --serve`. But `nn_mcp` already has the connection: the camera extension starts it and speaks MCP with it, and so do Claude Desktop and others. A second program with another protocol would have to be installed and connected again.
