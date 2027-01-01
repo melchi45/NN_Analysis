@@ -245,6 +245,14 @@ static void TestAnswers() {
     CHECK(agrees_with_results("Picture 1: 3 people. Picture 2: no people.", two) && agrees_with_results("1번 사진: 사람이 3명 보입니다. 2번 사진: 사람은 보이지 않습니다.", two));
     CHECK(!agrees_with_results("Picture 1: 3 people. Picture 2: 1 person.", two));
 
+    for (const char* sum : {"What is 17 times 23?", "8 나누기 5은?", "17*23"}) CHECK(is_sum(sum));
+    for (const char* other : {"More than 2 cars at camera 1?", "Tell me if 2 people stay for more than 5 minutes", "3명이 5분 이상 모두 머무르면 알려줘", "How is the weather?", ""}) CHECK(!is_sum(other));
+
+    for (const char* good : {"100 divided by 7 is 14.285714.", "It is 14.29.", "It is about 14.", "100 나누기 7은 14.3입니다."}) CHECK(holds_number(good, "14.285714"));
+    for (const char* bad : {"100 나누기 7은 1485입니다.", "It is 14.5.", "It is 14.2.", "It is -14.29.", "It is 100.", ""}) CHECK(!holds_number(bad, "14.285714"));
+    CHECK(holds_number("17 times 23 is 391.", "391") && !holds_number("17 times 23 is 39.", "391") && !holds_number("It is 3910.", "391") && !holds_number("It is 391.4.", "391"));
+    CHECK(holds_number("It is -18.", "-18") && !holds_number("It is 18.", "-18") && holds_number("It is 1,485.", "1485") && holds_number("Can't.", "error"));
+
     ChatTokenizer poor(std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::build("abc<>="))));
     Noise n0(poor);
     CHECK(throws<std::runtime_error>([&] { chat_reply(n0, poor, {{"user", "a"}}, 9, greedy, rng, {}, nullptr, &tools); }));
