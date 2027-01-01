@@ -31,7 +31,7 @@ NN_Analysis is a C++17 project that builds neural networks from scratch, without
 | **Video analysis on request** | An MCP server for camera programs: finds and counts people and vehicles, tells who stays too long or looks alike on another camera; single questions answered in a sentence; requests in Korean and English, read by a small GPT trained here (95.0% of 101 hand-written requests, keywords 78.2%); JPEG pictures with an ONNX detector (`-DNN_USE_ONNX=ON`) | `nn_mcp` | [10](docs/10_video_analyst.md) |
 | **Tools** | Programs that the language model can call while it writes an answer: a calculator, and counting people and vehicles in a JPEG picture with an ONNX model; only calls that exist can be written | `tool_run`, `lm_chat --detector` | [11](docs/11_tools.md) |
 | **Speed** | AVX2 and OpenMP on the CPU; optional CUDA backend (`-DNN_USE_CUDA=ON`) that runs whole GPT training and generation steps on the GPU | `nn_bench` | [5](docs/05_usage.md), [6](docs/06_results.md) |
-| **Quality** | Gradient checks of the layers, unit and training regression tests, results that don't depend on the number of threads; CI on Windows, Linux and macOS with a sanitizer build | `ctest` | [7](docs/07_ci.md) |
+| **Quality** | Gradient checks of the layers, unit and training regression tests, results that don't depend on the number of threads; CI on Windows, Linux and macOS, with sanitizer builds for memory errors and for data races between threads | `ctest` | [7](docs/07_ci.md) |
 
 **Not included:** image layers (convolution, pooling) and video streams. The library itself works on numbers and text; only `nn_mcp`, `tool_run` and `lm_chat` can look at single pictures, with the optional ONNX Runtime.
 
@@ -692,7 +692,6 @@ Every chapter cites its sources in footnotes at the point where a method is intr
 - Larger models and longer training runs on tiny-shakespeare
 - Video analysis on request: try it with real cameras, and run the picture detector on a graphics card ([chapter 10](docs/10_video_analyst.md))
 - Tools for the language model: a model that has read much text before (GPT-2, KoGPT2) should choose the tool. The small one trained from nothing is not better than rules ([chapter 11.7](docs/11_tools.md))
-- A ThreadSanitizer job in CI for the parallel loops
 
 [ROADMAP.md](ROADMAP.md) has the full status: what is finished and where it was measured, the order of the next steps, and how each one is accepted.
 
