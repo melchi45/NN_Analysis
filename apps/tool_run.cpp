@@ -6,9 +6,7 @@
 //
 // The result goes to stdout as one line; errors go to stderr, exit code 1.
 
-#include <fstream>
 #include <iostream>
-#include <iterator>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -31,20 +29,6 @@ const char* const kUsage =
     "  --detector FILE   YOLOX model in the ONNX format: adds the tool 'detect'\n"
     "                    (needs a build with -DNN_USE_ONNX=ON)\n"
     "  --device D        auto | cpu | cuda: where the detector runs [auto]\n";
-
-Picture read_jpeg(const std::string& path) {
-    constexpr std::streamoff kMaxBytes = 64 * 1024 * 1024;
-    std::ifstream in(path, std::ios::binary | std::ios::ate);
-    if (!in) throw std::runtime_error("cannot open " + path);
-    if (in.tellg() > kMaxBytes) throw std::runtime_error(path + " is larger than 64 MB");
-    in.seekg(0);
-    const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    try {
-        return decode_jpeg(std::vector<uint8_t>(bytes.begin(), bytes.end()));
-    } catch (const std::exception& e) {
-        throw std::runtime_error(path + ": " + e.what());
-    }
-}
 
 }  // namespace
 

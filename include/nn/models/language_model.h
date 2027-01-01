@@ -2,6 +2,7 @@
 // checkpoint loading and text generation work the same for both.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -125,6 +126,11 @@ struct SamplingOptions {
     real repetition_penalty = real(1.0);  // >1: tokens already used become less likely; 1 = off
     int no_repeat_ngram = 0;              // n > 0: never repeat an n-gram of tokens; 0 = off
     bool penalize_prompt = false;         // also count the prompt's tokens
+    // Given the logits and the tokens so far, lowers the logits of tokens that
+    // must not come next (to -1e9). Returns true when it decided the choice, and
+    // the repetition controls are then left out for this token. Called from
+    // several threads in generate_batch; must not throw.
+    std::function<bool(Tensor&, const std::vector<int>&)> restrict_tokens;
 };
 
 // The repetition controls of opt, applied to logits [V] for the next token

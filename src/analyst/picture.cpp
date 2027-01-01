@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <stdexcept>
 
 namespace nn {
@@ -337,6 +339,20 @@ Picture resize(const Picture& from, int width, int height) {
         for (size_t x = 0; x < line.size(); ++x) p.rgb[y * line.size() + x] = static_cast<uint8_t>(std::min(255.0f, line[x]));
     }
     return p;
+}
+
+Picture read_jpeg(const std::string& path) {
+    constexpr std::streamoff kMaxBytes = 64 * 1024 * 1024;
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    if (!in) throw std::runtime_error("cannot open " + path);
+    if (in.tellg() > kMaxBytes) throw std::runtime_error(path + " is larger than 64 MB");
+    in.seekg(0);
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    try {
+        return decode_jpeg(std::vector<uint8_t>(bytes.begin(), bytes.end()));
+    } catch (const std::exception& e) {
+        throw std::runtime_error(path + ": " + e.what());
+    }
 }
 
 }  // namespace nn

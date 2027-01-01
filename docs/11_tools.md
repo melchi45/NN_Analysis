@@ -1,6 +1,6 @@
 # 11. Tools a language model may call
 
-> **Status (2027-01-01):** the registry, two tools and `tool_run` work (milestone M7 step 2, [ROADMAP.md](../ROADMAP.md)). The language model does not call them yet, except for the calculator of chapter 6.40; that is step 3.
+> **Status (2027-01-01):** the registry, two tools, `tool_run` and calls from `lm_chat` work (milestone M7 steps 2 and 3, [ROADMAP.md](../ROADMAP.md)). No checkpoint in this repository has learned to call `detect` yet; training data for that is step 4.
 
 A small language model is bad at arithmetic and cannot see. A program is good at both. So the model should only *choose* a tool and put its result into a sentence, while the tool does the work. This chapter describes the list of tools and how to try one alone.
 
@@ -78,4 +78,125 @@ A tool of your own is a `Tool` with a name, a description, its inputs and a func
 - **The difference is one car at the limit.** Only objects with a confidence of at least 0.4 count. That small, distant car has 0.415 here and just under 0.4 in the reference, because the two programs shrink the picture with slightly different rounding. With a limit of 0.35 both count 10.
 - **The model misses things.** These tables compare two programs with the same model, not the program with the truth. YOLOX-nano is the smallest of its family: a count is a good hint and no proof.
 
-`ctest` checks the registry and the wording (`test_tools`) and runs the program (`tool_run_calc`, `tool_run_unknown`). `.github/workflows/nn-mcp.yml` runs `detect` on a real picture on Windows and Linux.
+`ctest` checks the registry, the wording and the calls (`test_tools`: among others, models that answer with random characters, with three tokenizers, must only ever write calls that exist) and runs the program (`tool_run_calc`, `tool_run_unknown`). `.github/workflows/nn-mcp.yml` runs `detect` on a real picture on Windows and Linux.
+
+## 11.5 Where ONNX runs, and how it is related to this program
+
+"ONNX" is two things. A `.onnx` **file** is a trained network in a common format, here YOLOX-nano, which was trained elsewhere. **ONNX Runtime** is a library that calculates such a file. The question is how much of that is part of this C++ program.
+
+```mermaid
+flowchart LR
+    subgraph P["One process: tool_run, nn_mcp or lm_chat"]
+        direction TB
+        subgraph OWN["Code of this project (C++)"]
+            J["decode_jpeg, resize<br/>picture to numbers"]
+            L["MiniGPT<br/>the language model"]
+            R["read_yolox<br/>numbers to boxes"]
+            D["describe_objects<br/>3 persons, 1 bus"]
+        end
+        subgraph ORT["ONNX Runtime, a library"]
+            S["Session::Run<br/>calculates YOLOX"]
+        end
+    end
+    F[("yolox_nano.onnx<br/>a file from elsewhere")] --> S
+    J --> S
+    S --> R
+    R --> D
+    L ~~~ J
+```
+
+**How to read it.** The outer frame is one running program. The inner frames say who wrote the code. The arrows are the way of a picture.
+
+- **ONNX really runs inside the C++ program.** There is no Python, no second program and no network. `Detector::find` calls `Session::Run` like any other function.
+- **The connection is narrow.** Only one file, `src/analyst/detector.cpp`, uses ONNX Runtime. It is compiled in with `-DNN_USE_ONNX=ON`; the normal build does not contain it.
+- **The language model has nothing to do with ONNX.** It is calculated by this project's own code (chapters 2 to 4), also when both are in the same program.
+
+Checked on a Linux build, processor only, 2 cores, median of 15 runs, YOLOX-nano (416 × 416 pixels):
+
+| What | Result |
+|---|---|
+| Programs linked with ONNX Runtime | with the option: `tool_run`, `nn_mcp`, `lm_chat`; without it: none |
+| Start: reading the model file | 45 ms, once |
+| A picture of 810 × 1080: decode the JPEG | 23 ms, own code |
+| shrink it and read the boxes | 6 ms, own code |
+| calculate the network | **18 ms, ONNX Runtime** |
+
+So ONNX Runtime does the seeing, and takes about 40 % of the time of one picture. The rest is own code around it.
+
+## 11.6 Connecting the language model and ONNX
+
+There are several ways to let a language model and an ONNX model work together:
+
+| Way | How | For | Against | Decision |
+|---|---|---|---|---|
+| A. Code in between | the language model only chooses a task; a program runs ONNX and writes the answer in a fixed form | nothing can be invented; easy to test | only tasks that were foreseen | **in use**: `nn_mcp` (chapter 10) |
+| B. Tool call | while writing, the model calls `detect`; the program runs ONNX and puts the result into the text | free questions and sentences; a new ONNX model is one more tool | the model must learn when to call, and could still miscopy the result | **in use**: `lm_chat` (this section) |
+| C. Picture as input | an ONNX model turns the picture into numbers that go straight into the GPT | questions that nobody foresaw ("what is the man holding?") | needs many pictures with texts for training, and a larger model | later, if A and B are not enough |
+| D. The GPT as an ONNX file too | ONNX Runtime calculates both | one engine | gives up the own engine, which this project is about; does not connect anything by itself | no |
+
+**A for watching cameras, B for conversations.** Both use the same `Detector`, so they see the same things. C can be added later without changing A or B.
+
+### One answer, step by step
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor You
+    participant App as lm_chat<br/>(the program)
+    participant GPT as MiniGPT<br/>(the language model)
+    participant Calls as ToolCalls<br/>(the referee)
+    participant Tool as detect<br/>(ONNX Runtime)
+
+    You->>App: "How many people?" + street.jpg
+    App->>GPT: [@1 image] How many people?
+    Note over GPT: knows only that there is<br/>a picture with the name @1
+    GPT->>Calls: I see <<
+    Note over Calls: from here on only the letters of<br/>calls that exist are allowed
+    GPT->>Calls: detect(@1)=
+    Calls->>Tool: picture 1
+    Tool-->>Calls: 3 persons, 1 bus
+    Calls-->>GPT: 3 persons, 1 bus>>
+    Note over GPT: reads the result and goes on writing
+    GPT-->>App: 3 people.
+    App-->>You: I see 3 people.<br/>[detect(@1): 3 persons, 1 bus]
+```
+
+**How to read it.** Time runs from top to bottom. What the model writes in the end is `I see <<detect(@1)=3 persons, 1 bus>>3 people.` You see it without the part between the marks.
+
+- **Names instead of files (2).** The model never sees the picture or its file name. The program calls it `@1`. Small models copy badly (chapter 6.42), and two characters are hard to get wrong.
+- **The referee (3, 4).** After `<<` the program removes every next character that does not lead to a call that exists. Whatever the model "wants", it cannot call an unknown tool or a picture that is not there. This needs no training.
+- **Only now ONNX runs (5, 6).** A question that needs no picture costs no time for one. The result of a picture is kept, so a second call is free.
+- **The result comes from the tool (7).** If the tool fails, the program writes `error`, so that the model does not fill in a number of its own.
+- **You can check (9).** The tool's own words are shown below the answer, because the model might still copy them wrongly into its sentence.
+
+```bash
+# with ONNX Runtime (chapter 10.6), and a chat checkpoint that has learned to call detect
+./build/bin/lm_chat --ckpt chat.ckpt --detector yolox_nano.onnx --image street.jpg --ask "How many people are in the picture?"
+```
+
+`--image a.jpg,b.jpg` gives two pictures, `@1` and `@2`. `--show-calls` prints the answer with its calls. The calculator works beside it (`--calculator`) and keeps its form `<<7+5=`. In code: `ToolCalls` (`nn/tools/calls.h`), given to `chat_reply` or `generate_chat_answers`. The checkpoint's tokenizer must know the characters of the calls; otherwise the program says so and stops.
+
+### The calculator gives the same answers as before
+
+The exit criterion of step 3 was that the results of chapters 6.40 and 6.41 do not change. Their checkpoints (GPT-2 and KoGPT2, about 500 MB each) are not in this repository, so the program before and after the change was compared on a small model: 364,320 parameters, trained for 2,500 steps on the arithmetic of `tools/skill_tasks.py --calculator` mixed with questions about pictures.
+
+| Run, 212 held-out arithmetic requests | Right | Before and after |
+|---|---|---|
+| without the calculator | 39 | identical files |
+| `--calculator` | 161 (206 calls) | identical files |
+| `--calculator --check-calls` | 164 (17 calls repaired) | identical files |
+| `--calculator --no-repeat-ngram 4` | 161 | identical files |
+| both request sets of `eval/`, `--calculator` | – | identical files |
+
+Without tools the new code is not entered, so the same is expected of the large models. Running them again is left to whoever has the checkpoints.
+
+### Does it work with a real ONNX model?
+
+The same small model had seen 3,000 made-up questions of the form `[@1 image] How many cars are there?` with made-up results, and never a picture. With `--detector` it answered two questions (people, cars) about each of four of the pictures of section 11.4. All eight answers state what the detector found, for example `I see 3 people.` with `[detect(@1): 3 persons, 1 bus]` below. Without `--detector`, the same model invents a result: `<<detect(@1)=11 bicycles, 11 buses, 11 trucks>>`. This is why the program and not the model must write it.
+
+Eight questions in the wording of the training data are a check that the parts fit together. They do not measure how well a model decides; that is step 4.
+
+### What is still open
+
+- **Step 4, training.** A model must learn *when* to call. The referee only makes sure that a call is valid, not that it is useful.
+- **`nn_mcp` looks too early.** It calculates all pictures before it reads the request. So it also works for requests that it does not understand, or that name only one camera. It should read the request first and then look only at the pictures it needs.

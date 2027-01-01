@@ -9,6 +9,7 @@
 #include <stdexcept>
 
 #include "nn/data/calculator.h"
+#include "nn/tools/calls.h"
 #include "nn/data/json.h"
 #include "nn/loss.h"
 #include "nn/serialize.h"
@@ -322,7 +323,7 @@ std::string answer_text(const ChatTokenizer& tok, const std::vector<int>& out, s
 std::vector<int> continuation(const ChatTokenizer& tok, const std::vector<int>& answer, const std::string& text,
                               const std::string& piece) {
     for (const char* lead : {"=", "<", ">", "(", "#"}) {
-        const std::vector<int> all = tok.encode(lead + piece);
+        const std::vector<int> all = tok.encode(lead + piece, true);
         for (size_t k = 1; k < all.size(); ++k) {
             if (tok.decode(std::vector<int>(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(k))) != lead) continue;
             std::vector<int> rest(all.begin() + static_cast<std::ptrdiff_t>(k), all.end());
@@ -332,7 +333,7 @@ std::vector<int> continuation(const ChatTokenizer& tok, const std::vector<int>& 
             break;
         }
     }
-    return tok.encode(piece);
+    return tok.encode(piece, true);
 }
 
 // The text of the last user message in a chat prompt.
@@ -347,13 +348,61 @@ std::string last_user_message(const ChatTokenizer& tok, const std::vector<int>& 
                                        prompt.begin() + static_cast<std::ptrdiff_t>(e)));
 }
 
+// SamplingOptions::restrict_tokens for answers with tools: see chat.h.
+std::function<bool(Tensor&, const std::vector<int>&)> call_restriction(const ChatTokenizer& tok, const ToolCalls& tools,
+                                                                       bool calculator) {
+    for (const std::string& c : tools.calls()) {
+        const std::string text = "<<" + c + "=";
+        if (tok.decode(tok.encode(text, true)) != text)
+            throw std::runtime_error("the checkpoint's tokenizer cannot write the tool call " + text);
+    }
+    // What each token adds to a text, and the tokens that can begin a call.
+    const std::vector<int> lead = tok.encode("<", true);
+    const size_t skip = tok.decode(lead).size();
+    std::vector<std::string> adds(static_cast<size_t>(tok.vocab_size()));
+    std::vector<int> begins;
+    std::vector<int> two = lead;
+    two.push_back(0);
+    for (int id = 0; id < tok.vocab_size(); ++id) {
+        if (tok.is_special(id)) continue;
+        two.back() = id;
+        adds[static_cast<size_t>(id)] = tok.decode(two).substr(skip);
+        if (adds[static_cast<size_t>(id)].find('<') != std::string::npos) begins.push_back(id);
+    }
+    const int user = tok.special_id(ChatTokenizer::kUser), assistant = tok.special_id(ChatTokenizer::kAssistant);
+    const int end = tok.special_id(ChatTokenizer::kEnd);
+    return [&tok, &tools, calculator, adds, begins, user, assistant, end](Tensor& logits, const std::vector<int>& seq) {
+        size_t a = seq.size();
+        while (a > 0 && seq[a - 1] != assistant) --a;
+        const std::string text = tok.decode(std::vector<int>(seq.begin() + static_cast<std::ptrdiff_t>(a), seq.end()));
+        real* z = logits.data();
+        z[user] = z[assistant] = real(-1e9);  // the answer is found by its marker: no second one
+        const size_t open = ToolCalls::inside(text);
+        if (open == std::string::npos) {
+            const std::string last = text.empty() ? text : text.substr(text.size() - 1);
+            for (const int id : begins)
+                if (!tools.may_begin(last + adds[static_cast<size_t>(id)], calculator)) z[id] = real(-1e9);
+            return false;
+        }
+        const std::string from = text.substr(open);
+        bool any = false;
+        for (int id = 0; id < tok.vocab_size(); ++id) {
+            const std::string& add = adds[static_cast<size_t>(id)];
+            if (!add.empty() && tools.may_begin(from + add, calculator)) any = true;
+            else if (id != end) z[id] = real(-1e9);
+        }
+        if (any) z[end] = real(-1e9);  // only when nothing fits may the answer end here
+        return true;
+    };
+}
+
 }  // namespace
 
 std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const ChatTokenizer& tok,
                                                     std::vector<std::vector<int>> prompts, int max_new_tokens,
                                                     const SamplingOptions& opt, Rng& rng, CalculatorMode calculator,
                                                     std::vector<int>* calls, std::vector<int>* failed,
-                                                    std::vector<int>* repaired) {
+                                                    std::vector<int>* repaired, ToolCalls* tools) {
     const size_t n = prompts.size();
     if (calls) calls->assign(n, 0);
     if (failed) failed->assign(n, 0);
@@ -361,7 +410,9 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
     const int end_id = tok.special_id(ChatTokenizer::kEnd);
     SamplingOptions so = opt;
     so.stop_tokens = {end_id};
-    if (!calculator || n == 0) return generate_batch(model, std::move(prompts), max_new_tokens, so, rng);
+    if ((!calculator && !tools) || n == 0) return generate_batch(model, std::move(prompts), max_new_tokens, so, rng);
+
+    if (tools) so.restrict_tokens = call_restriction(tok, *tools, calculator.on);
 
     // Generation also pauses after every token whose text contains '=': the
     // end of an open call, if the answer so far ends with "<<expr=".
@@ -409,10 +460,15 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
                 continue;
             }
             std::string expr;
+            bool is_tool = false;  // expr is a call of `tools`, not an expression
+            const auto open_call = [&](const std::string& t) {
+                is_tool = tools && tools->open(t, expr);
+                return is_tool || (calculator.on && open_calculator_call(t, expr));
+            };
             std::vector<int> answer(s.begin() + static_cast<std::ptrdiff_t>(plen[i]), s.end());
             std::string text = tok.decode(answer);
             std::string piece;  // what follows the answer: the result and ">>"
-            if (!open_calculator_call(text, expr)) {
+            if (!open_call(text)) {
                 // A token may hold the '=' of a call and more (KoGPT2 has "=1"):
                 // then that token is replaced by its text up to the '='.
                 const size_t eq = text.rfind('=');
@@ -420,13 +476,13 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
                 const std::string head_text = tok.decode(head);
                 if (eq == std::string::npos || eq < head_text.size() ||
                     text.compare(0, head_text.size(), head_text) != 0 ||
-                    !open_calculator_call(text.substr(0, eq + 1), expr))
+                    !open_call(text.substr(0, eq + 1)))
                     continue;  // an '=' of the text: go on
                 piece = text.substr(head_text.size(), eq + 1 - head_text.size());
                 answer = std::move(head);
                 text = head_text;
             }
-            if (calculator.check) {
+            if (calculator.check && !is_tool) {
                 // The call "<<expr=" is text + piece. If its numbers are
                 // repaired, the answer is cut back to the last token that
                 // ends at or before "<<", and the rest is written anew.
@@ -446,14 +502,20 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
                     if (repaired) ++(*repaired)[i];
                 }
             }
-            double v = 0;
-            if (!evaluate_expression(expr, v)) {
-                if (failed) ++(*failed)[i];
-                continue;  // the model writes the result itself
+            std::string result;
+            bool bad = false;
+            if (is_tool) {
+                result = tools->run(expr, bad);  // "error" when it failed
+            } else {
+                double v = 0;
+                bad = !evaluate_expression(expr, v);
+                result = format_number(v);
             }
-            if (calls) ++(*calls)[i];
+            if (bad && failed) ++(*failed)[i];
+            if (bad && !is_tool) continue;  // the model writes the result itself
+            if (!bad && calls) ++(*calls)[i];
             seqs[i].resize(plen[i] + answer.size());  // drops a token cut back above
-            piece += format_number(v) + ">>";
+            piece += result + ">>";
             for (int t : continuation(tok, answer, text, piece)) {
                 if (seqs[i].size() >= limit[i]) break;
                 seqs[i].push_back(t);
@@ -466,14 +528,14 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
 
 std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
                        int max_new_tokens, const SamplingOptions& opt, Rng& rng, CalculatorMode calculator,
-                       std::string* raw) {
+                       std::string* raw, ToolCalls* tools) {
     std::vector<int> prompt = chat_prompt(tok, history);
     const size_t n = prompt.size();
     std::vector<std::vector<int>> out =
-        generate_chat_answers(model, tok, {std::move(prompt)}, max_new_tokens, opt, rng, calculator);
+        generate_chat_answers(model, tok, {std::move(prompt)}, max_new_tokens, opt, rng, calculator, nullptr, nullptr, nullptr, tools);
     const std::string text = answer_text(tok, out[0], n);
     if (raw) *raw = text;
-    return strip_calculator_calls(text);
+    return strip_calculator_calls(tools ? tools->strip(text) : text);
 }
 
 bool has_repeated_ngram(const std::vector<int>& ids, size_t from, int n) {

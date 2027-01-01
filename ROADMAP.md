@@ -47,7 +47,8 @@ Last updated: 2027-01-01.
 | The same skills and calculator in Korean on KoGPT2 (`tools/skill_tasks.py --lang ko`) | merged (PR #46): KoGPT2 SFT score 0.208 → 0.345 (arithmetic 0 → 7 of 10 with the calculator, held-out sums 98 of 123), rewrites 1 → 3 of 15, Korean Dolly test loss +0.13; fixes the calculator for Metaspace tokenizers (space before the result, the token "=1") | sections 5.4, 6.41, 8.37 |
 | Wider calculator data (`tools/skill_tasks.py --arith wide`, `--hold-out`) | this PR: square roots 8 → 10 of 10 (English), 1 → 7 of 9 (Korean); unseen wordings learned from other verbs and containers (English arithmetic 10 of 10, Korean 8); operand copying not better (English 7 → 9, Korean 17 → 30 errors); Dolly losses unchanged | sections 5.5, 6.42 |
 | Calculator calls checked against the request (`lm_chat --check-calls`) | this PR: an unsupported number of a call is replaced by the unused request number it resembles; 57 repairs on the four models of 6.40–6.42, none made an answer wrong; Korean wide model: request-set arithmetic 10 of 10, score 0.357 → 0.381, held-out sums 95 → 108; English skill test 90.5 → 91.2 % | sections 5.4, 6.43, 8.37 |
-| Tool registry and `tool_run` (M7 step 2) | this PR: `calc` and `detect` run alone; people counted as the reference program does on 8 of 8 pictures, vehicles on 7 (one car at the confidence limit) | chapter 11 |
+| Tool registry and `tool_run` (M7 step 2) | merged (PR #57): `calc` and `detect` run alone; people counted as the reference program does on 8 of 8 pictures, vehicles on 7 (one car at the confidence limit) | chapter 11 |
+| Tool calls while answering (M7 step 3, `lm_chat --detector --image`) | this PR: the model can only write calls that exist; a small model answers 8 of 8 questions about pictures with the detector's numbers; calculator answers identical before and after | chapters 11.5, 11.6 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
 **Folded into step 3:** the CPU loops read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called after the cheap checks. 6.13 finds no measurable difference either way.
@@ -147,11 +148,13 @@ Steps, each a PR of its own:
 
 1. **ONNX module. Done for one kind of model with M8 step 3:** `Detector` (chapter 10.6) runs YOLOX files. A general `OnnxModel` waits for a second kind. The plan was: `OnnxModel` in a library of its own (`nn_onnx`) behind `-DNN_USE_ONNX=ON`, off by default, so the normal build stays without dependencies. Loads a file, lists inputs and outputs, runs on `Tensor`s; inference only, hence no `Layer` (there is no `backward()`). Exit: a tiny ONNX file made by a script gives the reference values in `ctest`; builds without the option are unchanged.
 2. **Tool registry and a program without a language model. Done (2027-01-01, chapter 11).** People are counted like the reference on all 8 test pictures. The plan was: A tool has a name, the types of its inputs and a function that returns short text. `tool_run --tool detect --image a.jpg` with a detection model whose licence allows it (YOLOX, Apache 2.0) and decoding of JPEG. The registry lists what may run; nothing outside it does. Exit: counts of people on test pictures equal those of a reference program.
-3. **Generic calls.** The calculator becomes the first tool: `<<7+5=12>>` stays as it is, others are written `<<detect(@1)=3 persons, 1 car>>`. While a call is being written, sampling is limited to names of the registry and to inputs that exist, so a call is always valid. Exit: the calculator results of 6.40 and 6.41 are unchanged.
+3. **Generic calls. Done (2027-01-01, chapter 11.6)**, except that the models of 6.40 and 6.41 were not run again: their checkpoints are not in the repository. The calculator was compared on a small model instead. To do by the owner: `lm_chat --calculator` on both checkpoints before and after. The plan was: The calculator becomes the first tool: `<<7+5=12>>` stays as it is, others are written `<<detect(@1)=3 persons, 1 car>>`. While a call is being written, sampling is limited to names of the registry and to inputs that exist, so a call is always valid. Exit: the calculator results of 6.40 and 6.41 are unchanged.
 4. **Training data and measurement.** `tools/skill_tasks.py --tools` writes requests in English and Korean for which a tool is needed, and as many for which none is. Exit: on requests with unseen wordings, the right tool in at least 95 %, a call without need in at most 2 %. **Compared with a plain keyword rule**; if the rule is as good, it is the default and the language model only words the answer.
 5. **Use from other programs.** `lm_chat --serve`: JSON over stdin and stdout, or native messaging for the camera extension ([wisenet-camera-discovery](https://github.com/melchi45/wisenet-camera-discovery), its roadmap item F64).
 
 Rules: the number comes from the tool, never from the model's text, and the answer shows the tool's result beside the sentence. Model files are not bundled.
+
+How the language model and ONNX are connected, and the ways that were not chosen: chapter 11.6.
 
 Owner decisions: the first tools (detection of people and vehicles is proposed); whether ONNX Runtime may be a dependency behind the option; the version, as its GPU packages up to 1.26 need CUDA 12 and newer ones CUDA 13, while this project is measured with CUDA 12.9.
 
@@ -168,7 +171,7 @@ Asked for by the owner: requests such as "tell me which cameras show people", "d
 | 3 ✅ | ONNX module (M7 step 1) and detection of people and vehicles in pictures without objects, on the CPU or with CUDA | the same people as a reference program on test pictures: 27 of 27 and 6 of 6. CUDA not run yet |
 | 4 | Together with the extension | its tests run the real `nn_mcp` |
 
-M8 is M7 with a fixed set of tools; M7 steps 3 and 4 (any tool, called in the middle of an answer) stay open.
+M8 is M7 with a fixed set of tools; M7 step 4 (training data) stays open. Found while measuring (chapter 11.6): `nn_mcp` looks at every picture before it reads the request; it should read first and look only at the cameras it needs.
 
 ### Ongoing: documentation
 

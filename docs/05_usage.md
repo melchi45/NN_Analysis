@@ -315,6 +315,7 @@ python tools/answer_quality.py ans.jsonl   # chrF against the references, repeat
 ./build/bin/lm_chat --ckpt en.ckpt --eval-set eval/requests_en.jsonl --max-tokens 128 --report-out en.json --answers-out en_ans.jsonl
 ./build/bin/lm_chat --eval-set eval/requests_ko.jsonl --check-set   # no checkpoint: every reference passes its checks
 ./build/bin/lm_chat --ckpt calc.ckpt --calculator --show-calls --ask "What is 17 times 23?"   # the model calls a calculator
+./build/bin/lm_chat --ckpt chat.ckpt --detector yolox_nano.onnx --image street.jpg --ask "How many people are in the picture?"   # calls an ONNX model (chapter 11.6)
 ```
 `--repetition-penalty X` (X > 1) and `--no-repeat-ngram N` work against loops in the answer (section 3.7); they look at the answer's own tokens, and `--penalize-prompt` makes them count the request too. They apply in every mode, `--eval` included (which stays greedy). `--eval` also prints how many answers ran to `--max-tokens` without the end token and how many contain a repeated 4-gram of tokens, and `--answers-out F` writes `{"request", "reference", "answer"}` per line for `tools/answer_quality.py` (chapter 6.26).
 

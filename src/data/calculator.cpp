@@ -234,6 +234,8 @@ bool repair_call_numbers(const std::string& request, const std::string& answer, 
     return true;
 }
 
+bool is_expression_text(const std::string& text) { return std::all_of(text.begin(), text.end(), expression_char); }
+
 bool open_calculator_call(const std::string& text, std::string& expr) {
     if (text.empty() || text.back() != '=') return false;
     const size_t open = text.rfind("<<");
