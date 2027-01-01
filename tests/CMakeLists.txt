@@ -271,3 +271,9 @@ if(NN_USE_CUDA AND WIN32)
     message(WARNING "CMake < 3.22: add ${CUDAToolkit_BIN_DIR} to PATH before running ctest")
   endif()
 endif()
+
+# Chapter 10: video analysis on request
+nn_add_test(test_analyst nn)
+add_test(NAME nn_mcp_session
+  COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:nn_mcp> -DIN=${CMAKE_CURRENT_SOURCE_DIR}/mcp_session.jsonl
+          -P ${CMAKE_CURRENT_SOURCE_DIR}/mcp_check.cmake)

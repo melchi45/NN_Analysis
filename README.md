@@ -46,6 +46,7 @@ What the library and its programs can do today. [Roadmap / TODO](#roadmap--todo)
 | **Chat** | Instruction tuning (SFT) in English and Korean, preference tuning (DPO), calculator calls while answering | `chat_tasks`, `gpt_train --chat`, `dpo_train`, `lm_chat` | [4](docs/04_transformer_gpt.md), [5](docs/05_usage.md) |
 | **Generation** | KV cache; temperature, top-k, top-p, repetition controls; several prompts at once; attention maps | `lm_generate`, `lm_chat` | [4](docs/04_transformer_gpt.md) |
 | **Evaluation** | Exact loss, perplexity and bits per character; a fixed set of 100 requests in English and Korean | `lm_eval`, `lm_chat --eval-set` | [5](docs/05_usage.md), [eval](eval/README.md) |
+| **Video analysis on request** | An MCP server for camera programs: finds and counts people and vehicles, tells who stays too long or looks alike on another camera; requests in Korean and English | `nn_mcp` | [10](docs/10_video_analyst.md) |
 | **Speed** | AVX2 and OpenMP on the CPU; optional CUDA backend (`-DNN_USE_CUDA=ON`) that runs whole GPT training and generation steps on the GPU | `nn_bench` | [5](docs/05_usage.md), [6](docs/06_results.md) |
 | **Quality** | Gradient checks of the layers, unit and training regression tests, results that don't depend on the number of threads; CI on Windows, Linux and macOS with a sanitizer build | `ctest` | [7](docs/07_ci.md) |
 
@@ -191,7 +192,7 @@ Next (tooling and quality):
 ```
 classic/include/nn_classic/  stage 1: the original node/link network (header-only)
 include/nn/, src/            stages 2–5: tensor library (tensor, layers, data, models, optim, loss)
-apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench
+apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench, nn_mcp
 tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
 eval/                        fixed request set for the chat models, in English and Korean (chapter 6.38)

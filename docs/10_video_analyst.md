@@ -1,6 +1,6 @@
 # 10. Video analysis on request (MCP)
 
-> **Status: design (2027-01-01).** Each section says what is built; the steps are milestone M8 of [ROADMAP.md](../ROADMAP.md).
+> **Status (2027-01-01):** requests by keywords on objects sent as JSON work (step 1). The language model and pictures (steps 2 and 3 of milestone M8, [ROADMAP.md](../ROADMAP.md)) are next.
 
 A person types "tell me if somebody loiters for more than 5 minutes". A small language model trained here understands the request, a program decides it from the pictures and data of the cameras, and the answer goes back to the program that asked. The first such program is the browser extension [wisenet-camera-discovery](https://github.com/melchi45/wisenet-camera-discovery).
 
@@ -45,6 +45,26 @@ sequenceDiagram
 
 `same` compares vectors of clothes and shape that the client sends. It suggests; it does not identify anybody, and no names or faces are used.
 
+Requests are read by keywords (`choose_by_keywords`, `src/analyst/request.cpp`). Before that, `prepare_request` replaces the names of cameras by `@1` and times by `$1`; after it, `read_choice` puts them back. "Camera A" and "카메라 1" mean the first camera of the list when no name fits. A choice that is not one of the known forms is never acted on.
+
 ## 10.3 Protocol
 
-MCP over stdin and stdout: one JSON-RPC message per line. Tools: `analyze`, `stop`, `status`. Pictures and objects are used for the answer and then dropped; a session keeps only positions, times and vectors, in memory.
+`nn_mcp` is an MCP server over stdin and stdout: one JSON-RPC message per line. Tools:
+
+| Tool | Arguments | Result (`structuredContent`) |
+|---|---|---|
+| `analyze` | `request` or `session`; `cameras`: `id`, `name`, `time` (ms), `objects` with `type`, `confidence`, `x`, `y`, `width`, `height` (parts of the picture), `track`, `vector` | `understood` (`kind`, `object`, `camera`, `seconds`), `continues`, `session`, `needsVectors`, `cameras` with `count` and `matches` (the object, `id`, `seconds`, `new`, `likeness`, `like`) |
+| `stop` | `session` | `stopped` |
+| `status` | – | `version`, what it understands with, whether it can read pictures |
+
+```bash
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"how many people","cameras":[{"id":"gate","objects":[{"type":"person","x":0.1,"y":0.1,"width":0.1,"height":0.3}]}]}}}' | ./build/bin/nn_mcp
+```
+
+For Claude Desktop and other MCP clients: a server with the command `nn_mcp` and no arguments.
+
+## 10.4 Following people
+
+A session (`src/analyst/analyst.cpp`) keeps who it saw. An object continues the one with the same `track` of the client; without one, the nearest within one height of the box. Someone not seen for 10 seconds has left, and the time starts again. `same` keeps vectors for an hour and adds up those of one person. At most 16 sessions; one that is not used for 10 minutes ends. Everything is in memory.
+
+Limits: 64 cameras, 300 objects a camera, 64 MB a message.
