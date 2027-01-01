@@ -161,9 +161,9 @@ Asked for by the owner: requests such as "tell me which cameras show people", "d
 
 | Step | What | Exit |
 |---|---|---|
-| 1 | `nn_mcp`, an MCP server over stdio: `analyze`, `stop`, `status`; find, count, loiter and same on objects sent as JSON; requests understood by keywords | `ctest` talks to the program; every kind on made-up cameras |
-| 2 | The language model chooses: synthetic requests in Korean and English, a GPT small enough to train on a CPU, measured against the keywords of step 1 on wordings neither has seen | the better one is the default; numbers in chapter 10 |
-| 3 | ONNX module (M7 step 1) and detection of people and vehicles in pictures without objects, on the CPU or with CUDA | the same people as a reference program on test pictures |
+| 1 ✅ | `nn_mcp`, an MCP server over stdio: `analyze`, `stop`, `status`; find, count, loiter and same on objects sent as JSON; requests understood by keywords | `ctest` talks to the program; every kind on made-up cameras |
+| 2 ✅ | The language model chooses: synthetic requests in Korean and English, a GPT small enough to train on a CPU, measured against the keywords of step 1 on wordings neither has seen | the better one is the default; numbers in chapter 10: model 95.0 %, keywords 78.2 % |
+| 3 ✅ | ONNX module (M7 step 1) and detection of people and vehicles in pictures without objects, on the CPU or with CUDA | the same people as a reference program on test pictures: 27 of 27 and 6 of 6. CUDA not run yet |
 | 4 | Together with the extension | its tests run the real `nn_mcp` |
 
 M8 is M7 with a fixed set of tools; M7 steps 3 and 4 (any tool, called in the middle of an answer) stay open.
