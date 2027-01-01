@@ -47,6 +47,7 @@ Last updated: 2027-01-01.
 | The same skills and calculator in Korean on KoGPT2 (`tools/skill_tasks.py --lang ko`) | merged (PR #46): KoGPT2 SFT score 0.208 → 0.345 (arithmetic 0 → 7 of 10 with the calculator, held-out sums 98 of 123), rewrites 1 → 3 of 15, Korean Dolly test loss +0.13; fixes the calculator for Metaspace tokenizers (space before the result, the token "=1") | sections 5.4, 6.41, 8.37 |
 | Wider calculator data (`tools/skill_tasks.py --arith wide`, `--hold-out`) | this PR: square roots 8 → 10 of 10 (English), 1 → 7 of 9 (Korean); unseen wordings learned from other verbs and containers (English arithmetic 10 of 10, Korean 8); operand copying not better (English 7 → 9, Korean 17 → 30 errors); Dolly losses unchanged | sections 5.5, 6.42 |
 | Calculator calls checked against the request (`lm_chat --check-calls`) | this PR: an unsupported number of a call is replaced by the unused request number it resembles; 57 repairs on the four models of 6.40–6.42, none made an answer wrong; Korean wide model: request-set arithmetic 10 of 10, score 0.357 → 0.381, held-out sums 95 → 108; English skill test 90.5 → 91.2 % | sections 5.4, 6.43, 8.37 |
+| Tool registry and `tool_run` (M7 step 2) | this PR: `calc` and `detect` run alone; people counted as the reference program does on 8 of 8 pictures, vehicles on 7 (one car at the confidence limit) | chapter 11 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
 **Folded into step 3:** the CPU loops read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called after the cheap checks. 6.13 finds no measurable difference either way.
@@ -126,7 +127,7 @@ From a model that continues text to one that answers requests. Full plan, estima
 
 Owner decisions before step 3: target domain, language (Korean / English), data sources and their licences.
 
-### M7. ONNX models as tools of the language model (proposed 2027-01-01)
+### M7. ONNX models as tools of the language model (started 2027-01-01)
 
 Asked for by the owner: a request to the language model ("how many people are in this picture?") runs an ONNX model and answers with its result. It is the calculator of chapter 6.40 with another program behind it: the model writes the call, the program runs it and appends the result, the model goes on writing.
 
@@ -144,8 +145,8 @@ What the measurements so far say about it:
 
 Steps, each a PR of its own:
 
-1. **ONNX module.** `OnnxModel` in a library of its own (`nn_onnx`) behind `-DNN_USE_ONNX=ON`, off by default, so the normal build stays without dependencies. Loads a file, lists inputs and outputs, runs on `Tensor`s; inference only, hence no `Layer` (there is no `backward()`). Exit: a tiny ONNX file made by a script gives the reference values in `ctest`; builds without the option are unchanged.
-2. **Tool registry and a program without a language model.** A tool has a name, the types of its inputs and a function that returns short text. `tool_run --tool detect --image a.jpg` with a detection model whose licence allows it (YOLOX, Apache 2.0) and decoding of JPEG. The registry lists what may run; nothing outside it does. Exit: counts of people on test pictures equal those of a reference program.
+1. **ONNX module. Done for one kind of model with M8 step 3:** `Detector` (chapter 10.6) runs YOLOX files. A general `OnnxModel` waits for a second kind. The plan was: `OnnxModel` in a library of its own (`nn_onnx`) behind `-DNN_USE_ONNX=ON`, off by default, so the normal build stays without dependencies. Loads a file, lists inputs and outputs, runs on `Tensor`s; inference only, hence no `Layer` (there is no `backward()`). Exit: a tiny ONNX file made by a script gives the reference values in `ctest`; builds without the option are unchanged.
+2. **Tool registry and a program without a language model. Done (2027-01-01, chapter 11).** People are counted like the reference on all 8 test pictures. The plan was: A tool has a name, the types of its inputs and a function that returns short text. `tool_run --tool detect --image a.jpg` with a detection model whose licence allows it (YOLOX, Apache 2.0) and decoding of JPEG. The registry lists what may run; nothing outside it does. Exit: counts of people on test pictures equal those of a reference program.
 3. **Generic calls.** The calculator becomes the first tool: `<<7+5=12>>` stays as it is, others are written `<<detect(@1)=3 persons, 1 car>>`. While a call is being written, sampling is limited to names of the registry and to inputs that exist, so a call is always valid. Exit: the calculator results of 6.40 and 6.41 are unchanged.
 4. **Training data and measurement.** `tools/skill_tasks.py --tools` writes requests in English and Korean for which a tool is needed, and as many for which none is. Exit: on requests with unseen wordings, the right tool in at least 95 %, a call without need in at most 2 %. **Compared with a plain keyword rule**; if the rule is as good, it is the default and the language model only words the answer.
 5. **Use from other programs.** `lm_chat --serve`: JSON over stdin and stdout, or native messaging for the camera extension ([wisenet-camera-discovery](https://github.com/melchi45/wisenet-camera-discovery), its roadmap item F64).

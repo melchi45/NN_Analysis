@@ -29,3 +29,7 @@ nn_add_app(gpt2_import)
 nn_add_app(nn_mcp)
 target_link_libraries(nn_mcp PRIVATE nn_detector)
 nn_add_app(request_eval)
+
+# Chapter 11: one tool of the registry, without a language model
+nn_add_app(tool_run)
+target_link_libraries(tool_run PRIVATE nn_detector)

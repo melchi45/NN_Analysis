@@ -139,7 +139,7 @@ std::vector<SeenObject> Detector::find(const Picture& p, double min_confidence) 
 
 struct Detector::Runtime {};
 bool Detector::compiled() { return false; }
-Detector::Detector(const std::string&, const std::string&) { throw std::runtime_error("nn_mcp was built without ONNX (-DNN_USE_ONNX=ON)"); }
+Detector::Detector(const std::string&, const std::string&) { throw std::runtime_error("this program was built without ONNX (-DNN_USE_ONNX=ON)"); }
 std::vector<SeenObject> Detector::find(const Picture&, double) { return {}; }
 
 #endif

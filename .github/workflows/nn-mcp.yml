@@ -49,12 +49,20 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN_USE_ONNX=ON -DONNXRUNTIME_ROOT="$PWD/ort" \
             '-DCMAKE_BUILD_RPATH=$ORIGIN'
-          cmake --build build --config Release --parallel --target nn_mcp request_eval test_analyst
+          cmake --build build --config Release --parallel --target nn_mcp request_eval test_analyst tool_run test_tools
           if [ "$RUNNER_OS" = Windows ]; then cp ort/lib/onnxruntime*.dll build/bin/; fi
 
       - name: Test
         working-directory: build
-        run: ctest -C Release --output-on-failure -R 'analyst|nn_mcp|request_model'
+        run: ctest -C Release --output-on-failure -R 'analyst|nn_mcp|request_model|tool'
+
+      # Chapter 11: a real picture, with the numbers of the reference program.
+      - name: Count in a picture
+        run: |
+          curl -fsSL --retry 3 -o yolox_nano.onnx https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx
+          curl -fsSL --retry 3 -o dog.jpg https://raw.githubusercontent.com/Megvii-BaseDetection/YOLOX/0.3.0/assets/dog.jpg
+          ./build/bin/tool_run --tool detect --image dog.jpg --detector yolox_nano.onnx | tr -d '\r' | tee count.txt
+          grep -qx '1 bicycle, 1 car' count.txt
 
       - name: Pack
         run: |
