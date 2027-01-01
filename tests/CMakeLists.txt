@@ -11,6 +11,18 @@ endfunction()
 # Unit tests
 nn_add_test(test_core nn)
 nn_add_test(test_gradcheck nn_f64)   # double precision for finite differences
+nn_add_test(test_threads nn)         # every parallel loop, on several threads
+
+# ThreadSanitizer (chapter 7.1): does it see a race of OpenMP threads, and none in correct loops?
+if(NN_SANITIZE_THREAD)
+  add_executable(race_check race_check.cpp)
+  target_link_libraries(race_check PRIVATE OpenMP::OpenMP_CXX)
+  add_test(NAME threads_no_false_report COMMAND race_check ok)
+  set_tests_properties(threads_no_false_report PROPERTIES ENVIRONMENT "ARCHER_OPTIONS=verbose=1"
+    PASS_REGULAR_EXPRESSION "Archer detected OpenMP application with TSan" FAIL_REGULAR_EXPRESSION "WARNING: ThreadSanitizer")
+  add_test(NAME threads_race_reported COMMAND race_check race)
+  set_tests_properties(threads_race_reported PROPERTIES PASS_REGULAR_EXPRESSION "WARNING: ThreadSanitizer: data race")
+endif()
 
 # CUDA backend: cuBLAS vs CPU loops, in float and double (exit code 77 = no GPU).
 if(NN_USE_CUDA)

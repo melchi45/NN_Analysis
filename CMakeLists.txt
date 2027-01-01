@@ -29,6 +29,18 @@ if(NN_SANITIZE)
   add_link_options(-fsanitize=address,undefined)
 endif()
 
+# ThreadSanitizer: data races between the OpenMP threads. Used by the CI
+# "threads" job. Needs Clang with its OpenMP runtime and Archer, which tells the
+# sanitizer where the threads wait for each other (docs/07_ci.md, 7.1).
+option(NN_SANITIZE_THREAD "Build with -fsanitize=thread (Clang only, with OpenMP)" OFF)
+if(NN_SANITIZE_THREAD)
+  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang" OR NN_SANITIZE OR NOT NN_USE_OPENMP)
+    message(FATAL_ERROR "NN_SANITIZE_THREAD needs Clang and OpenMP, and not NN_SANITIZE")
+  endif()
+  add_compile_options(-fsanitize=thread -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=thread)
+endif()
+
 # AVX2 + FMA on x86-64: the CPU matrix multiplication (src/gemm.cpp) uses a
 # 6x16 AVX2 micro-kernel, and the compilers vectorize the other loops 8 wide.
 # F16C (fp16 conversions, nn/precision.h) comes with every AVX2 CPU.
@@ -57,6 +69,9 @@ endforeach()
 
 if(NN_USE_OPENMP)
   find_package(OpenMP COMPONENTS CXX)
+  if(NN_SANITIZE_THREAD AND NOT OpenMP_CXX_FOUND)
+    message(FATAL_ERROR "NN_SANITIZE_THREAD: no OpenMP found (Ubuntu: libomp-dev)")
+  endif()
 endif()
 
 # Optional GPU backend: large matrix multiplications of ops::linear_forward /

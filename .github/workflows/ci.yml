@@ -95,6 +95,39 @@ jobs:
         run: ctest --output-on-failure --timeout 1800
 
   # ---------------------------------------------------------------------------
+  # 1b') Data races between the OpenMP threads, under ThreadSanitizer
+  # ---------------------------------------------------------------------------
+  # Archer (in libomp-dev) tells the sanitizer where OpenMP threads wait for each
+  # other. The two threads_ tests fail if it is missing, or if a race on purpose
+  # is not seen. test_threads runs every parallel loop
+  # on several threads. The long training tests would take too long here.
+  threads:
+    name: threads (ubuntu-clang, TSan)
+    runs-on: ubuntu-24.04
+    env:
+      OMP_NUM_THREADS: 4
+      TSAN_OPTIONS: ignore_noninstrumented_modules=1:halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the OpenMP runtime of Clang
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends clang-18 libclang-rt-18-dev libomp-18-dev
+
+      - name: Build
+        run: |
+          export CC=clang-18 CXX=clang++-18
+          cmake -S . -B build-tsan -DCMAKE_BUILD_TYPE=RelWithDebInfo -DNN_SANITIZE_THREAD=ON
+          cmake --build build-tsan --parallel
+
+      - name: Test
+        working-directory: build-tsan
+        run: |
+          ctest --output-on-failure --timeout 900 \
+            -R '^(threads_|test_|mlp_|gpt_sample_text|gpt_val_text|gpt_rope|lm_generate_batch|nn_mcp)'
+
+  # ---------------------------------------------------------------------------
   # 1c) CUDA build (-DNN_USE_CUDA=ON) on runners without a GPU
   # ---------------------------------------------------------------------------
   # Compiles the cuBLAS path and the nvcc kernels (src/cuda_kernels.cu), then

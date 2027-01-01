@@ -116,7 +116,7 @@ Larger runs depend on M1–M3; the rest can start any time.
 ### M5. Tooling and quality
 
 - **Done (2026-12-15).** CI job `cuda-build`: builds `-DNN_USE_CUDA=ON` with CUDA 12.9 on Ubuntu (GCC) and Windows (MSVC) and runs `ctest` without a GPU (`test_cuda` skipped, everything else on the CPU path; chapter 7.1 ⑤)
-- ThreadSanitizer job for the OpenMP kernels (needs an instrumented OpenMP runtime)
+- **Done (2027-01-02).** CI job `threads`: ThreadSanitizer with Archer, which tells it how OpenMP threads wait for each other; `test_threads` runs all 31 parallel loops of the CPU code on large data. No data race found (chapter 7.1)
 - Owner actions: Coverity Scan secrets (chapter 7.2); a dedicated benchmark runner (`BENCH_RUNNER`) and GitHub Pages on `gh-pages` (chapter 7.3)
 
 ### M6. Assistant model (chat format, SFT, DPO)
