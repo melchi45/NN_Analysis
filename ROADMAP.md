@@ -51,6 +51,7 @@ Last updated: 2027-01-01.
 | Tool calls while answering (M7 step 3, `lm_chat --detector --image`) | merged (PR #58): the model can only write calls that exist; a small model answers 8 of 8 questions about pictures with the detector's numbers; calculator answers identical before and after | chapters 11.5, 11.6 |
 | Who chooses the tool (M7 step 4, `tools/tool_tasks.py`, `tool_eval`, `gpt_train --skip-results`, `models/tools.ckpt`) | merged (PR #60): goal of 95 % / 2 % not reached; rules are the default | chapter 11.7 |
 | Questions from other programs (M7 step 5, `nn_mcp --chat`, tool `ask`) | merged (PR #61): one question, one sentence; counts from the detector and results of the calculator are checked before the sentence is passed on | chapter 10.7 |
+| ONNX files of trained MLPs (`mlp_train --onnx`, `nn/onnx_export.h`) | merged (PR #64): written without a library; ONNX Runtime gives the same numbers, largest difference 1.0e-7 | chapter 5.4 |
 | Theory guide (study material built from chapters 1–9) | published; mirrors the docs | [theory guide](https://claude.ai/artifact/6kuqpnDAXxmGL9YDNPNzun), linked from the README |
 
 **Folded into step 3:** the CPU loops read the host pointer once (`data()`) instead of calling `operator[]` per element, and `dev::enabled()` is called after the cheap checks. 6.13 finds no measurable difference either way.
@@ -160,7 +161,7 @@ How the language model and ONNX are connected, and the ways that were not chosen
 
 Owner decisions: the first tools (detection of people and vehicles is proposed); whether ONNX Runtime may be a dependency behind the option; the version, as its GPU packages up to 1.26 need CUDA 12 and newer ones CUDA 13, while this project is measured with CUDA 12.9.
 
-Related and independent of it: **export to ONNX** of an MLP trained here, so that programs with ONNX Runtime can run it without this library.
+**Export to ONNX** of an MLP trained here, related and independent of it: **done (2027-01-02, chapter 5.4).** `mlp_train --onnx` writes a file that ONNX Runtime runs without this library, with the standardization of the inputs and the softmax in it. ONNX Runtime 1.26 gives the same numbers (largest difference 1.0e-7). Not for the language models.
 
 ### M8. Video analysis on request, over MCP (done, 2027-01-02)
 

@@ -20,7 +20,8 @@ public:
     int n_in() const { return X.cols(); }
     int n_out() const { return Y.cols(); }
 
-    // z-score every input column (mean 0, std 1)
+    // z-score every input column (mean 0, std 1); what was subtracted and divided
+    // by stays in `mean` and `stddev`, as new inputs need the same
     void standardize();
 
     // Copy rows idx[begin..end) into xb / yb / labels
@@ -30,6 +31,7 @@ public:
     Tensor X;                 // [N, n_in]
     Tensor Y;                 // [N, n_out]  (one-hot targets)
     std::vector<int> label;   // argmax of each Y row
+    std::vector<double> mean, stddev;  // of each input column; empty before standardize()
 };
 
 // 0..n-1 shuffled with the given generator

@@ -99,6 +99,7 @@ set(NN_SOURCES
   src/layers/linear.cpp
   src/layers/activations.cpp
   src/serialize.cpp
+  src/onnx_export.cpp
   src/train_state.cpp
   src/layers/embedding.cpp
   src/layers/dropout.cpp
