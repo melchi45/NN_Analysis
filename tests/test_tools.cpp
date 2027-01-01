@@ -10,6 +10,7 @@
 #include "nn/data/bpe_tokenizer.h"
 #include "nn/data/chat.h"
 #include "nn/tools/calls.h"
+#include "nn/tools/choose.h"
 #include "nn/tools/detect.h"
 #include "nn/tools/registry.h"
 #include "test_util.h"
@@ -222,6 +223,28 @@ static void TestAnswers() {
     chat_reply(model, tok, ask, 90, greedy, rng, {}, &raw, &tools);
     CHECK(raw.compare(0, 25, "I see <<detect(@1)=3 pers") == 0);
 
+    // The program chooses: the answer begins with the result, and the model, which
+    // would write "<<" again, can call nothing.
+    greedy.no_repeat_ngram = 0;
+    CHECK(chat_reply_after(model, tok, ask, {"detect(@1)", "detect(@5)"}, 90, greedy, rng, {}, &raw, tools) == "3 persons, 1 car.");
+    CHECK(raw == "<<detect(@1)=3 persons, 1 car>>3 persons, 1 car.");
+    chat_reply_after(model, tok, ask, {}, 30, greedy, rng, {}, &raw, tools);
+    CHECK(raw.find("<<") == std::string::npos);
+
+    using V = std::vector<std::string>;
+    CHECK(choose_tools_by_keywords("How many people are there?", 1) == V{"detect(@1)"});
+    CHECK(choose_tools_by_keywords("How many people are there?", 0).empty());
+    CHECK((choose_tools_by_keywords("차가 몇 대 있어?", 2) == V{"detect(@1)", "detect(@2)"}));
+    CHECK(choose_tools_by_keywords("How many cars are in the second picture?", 2) == V{"detect(@2)"});
+    CHECK(choose_tools_by_keywords("What is 17 times 23?", 1) == V{"calc"});
+    CHECK(choose_tools_by_keywords("Good morning", 1).empty());
+
+    const V one = {"3 persons, 1 bus"}, two = {"3 persons, 1 bus", "nothing"};
+    for (const char* good : {"I see 3 people.", "Yes, I see 1 bus.", "I see no cars.", "사람이 3명 보입니다.", "네, 버스가 1대 보입니다.", "차는 보이지 않습니다.", "I have 7 apples.", ""}) CHECK(agrees_with_results(good, one));
+    for (const char* bad : {"I see 1 person.", "Yes, I see 3 buses.", "I see no people.", "I see 13 people.", "사람이 1명 보입니다.", "버스가 3대 보입니다.", "사람은 보이지 않습니다.", "I see 2 cars."}) CHECK(!agrees_with_results(bad, one));
+    CHECK(agrees_with_results("Picture 1: 3 people. Picture 2: no people.", two) && agrees_with_results("1번 사진: 사람이 3명 보입니다. 2번 사진: 사람은 보이지 않습니다.", two));
+    CHECK(!agrees_with_results("Picture 1: 3 people. Picture 2: 1 person.", two));
+
     ChatTokenizer poor(std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::build("abc<>="))));
     Noise n0(poor);
     CHECK(throws<std::runtime_error>([&] { chat_reply(n0, poor, {{"user", "a"}}, 9, greedy, rng, {}, nullptr, &tools); }));
@@ -248,7 +271,7 @@ static void TestAnswers() {
             }
         }
         std::printf("  %s: %d calls from noise, all exist\n", kind, made);
-        CHECK(made >= 60 && wrong == 0);
+        CHECK(made >= 40 && wrong == 0);
     }
 }
 

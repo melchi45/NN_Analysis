@@ -49,7 +49,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNN_USE_ONNX=ON -DONNXRUNTIME_ROOT="$PWD/ort" \
             '-DCMAKE_BUILD_RPATH=$ORIGIN'
-          cmake --build build --config Release --parallel --target nn_mcp request_eval test_analyst tool_run test_tools
+          cmake --build build --config Release --parallel --target nn_mcp request_eval test_analyst tool_run tool_eval test_tools
           if [ "$RUNNER_OS" = Windows ]; then cp ort/lib/onnxruntime*.dll build/bin/; fi
 
       - name: Test

@@ -27,6 +27,7 @@
 #include "nn/data/request_set.h"
 #include "nn/models/language_model.h"
 #include "nn/tools/calls.h"
+#include "nn/tools/choose.h"
 #include "nn/tools/detect.h"
 
 #ifdef _WIN32
@@ -195,7 +196,9 @@ int main(int argc, char** argv) {
                      "  --detector FILE   YOLOX model (ONNX): the model can call detect(@1), which counts\n"
                      "                    people and vehicles (needs a build with -DNN_USE_ONNX=ON)\n"
                      "  --device D        auto | cpu | cuda: where the detector runs [auto]\n"
-                     "  --max-tokens N    longest answer                        [64]\n"
+                     "  --choose W        who chooses the calls of the detector: rules (keywords; the model\n"
+                     "                    only words the answer) | model [rules, chapter 11.7]\n"
+                     "  --max-tokens N    longest answer                        [64, with --detector 192]\n"
                      "  --top-k N         sample among the k best (1 = greedy)  [1]\n"
                      "  --top-p P         nucleus sampling                      [1 = off]\n"
                      "  --temperature X   sampling temperature                  [1.0]\n"
@@ -224,7 +227,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "loaded %s model, %zu parameters, chat tokenizer (%s), vocabulary %d, context %d\n",
                      model->type().c_str(), model->num_parameters(), tok->inner().kind().c_str(),
                      model->vocab_size(), model->context_size());
-        const int max_tokens = args.i("max-tokens", 64);
+        const int max_tokens = args.i("max-tokens", args.has("detector") ? 192 : 64);
         SamplingOptions so;
         so.top_k = args.i("top-k", 1);
         so.top_p = static_cast<real>(args.d("top-p", 1.0));
@@ -312,17 +315,28 @@ int main(int argc, char** argv) {
         // The answer, and below it what the tools said: the number of the tool
         // can be compared with the model's sentence.
         const auto print = [&](const std::string& answer, const std::string& raw) {
-            std::printf("%s\n", (args.has("show-calls") ? raw : answer).c_str());
             std::vector<std::pair<std::string, std::string>> results;
             if (tools) tools->strip(raw, &results);
+            std::vector<std::string> said;
+            for (const auto& r : results) said.push_back(r.second);
+            // A sentence that contradicts the tool is not shown, only what the tool said.
+            if (args.has("show-calls") || said.empty() || agrees_with_results(answer, said)) std::printf("%s\n", (args.has("show-calls") ? raw : answer).c_str());
+            else std::fprintf(stderr, "the model's sentence did not fit the result and was left out: %s\n", answer.c_str());
             for (const auto& r : results) std::printf("[%s: %s]\n", r.first.c_str(), r.second.c_str());
         };
         const auto marked = [&](const std::string& request) { return tools ? tools->mark(request) : request; };
+        const std::string chooser = args.str("choose", "rules");
+        if (chooser != "rules" && chooser != "model") throw std::runtime_error("--choose must be rules or model");
+        const std::string images = args.str("image", "");
+        const int pictures = tools ? static_cast<int>(std::count(images.begin(), images.end(), ',')) + 1 : 0;
+        const auto reply = [&](const std::vector<ChatMessage>& messages, const std::string& request, std::string* raw) {
+            if (!tools || chooser == "model") return chat_reply(*model, *tok, messages, max_tokens, so, rng, calculator, raw, tools.get());
+            return chat_reply_after(*model, *tok, messages, choose_tools_by_keywords(request, pictures), max_tokens, so, rng, calculator, raw, *tools);
+        };
 
         if (args.has("ask")) {
             std::string raw;
-            const std::string answer =
-                chat_reply(*model, *tok, {{"user", marked(args.str("ask", ""))}}, max_tokens, so, rng, calculator, &raw, tools.get());
+            const std::string answer = reply({{"user", marked(args.str("ask", ""))}}, args.str("ask", ""), &raw);
             print(answer, raw);
             return 0;
         }
@@ -346,7 +360,7 @@ int main(int argc, char** argv) {
             history.push_back({"user", marked(line)});
             FitHistory(*tok, history, model->context_size(), max_tokens);
             std::string raw;
-            const std::string answer = chat_reply(*model, *tok, history, max_tokens, so, rng, calculator, &raw, tools.get());
+            const std::string answer = reply(history, line, &raw);
             print(answer, raw);
             history.push_back({"assistant", raw});  // the model's own text, calls included
         }

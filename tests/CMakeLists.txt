@@ -287,3 +287,6 @@ add_test(NAME tool_run_calc COMMAND tool_run --tool calc --text "17*23")
 set_tests_properties(tool_run_calc PROPERTIES PASS_REGULAR_EXPRESSION "^391[\r\n]+$")
 add_test(NAME tool_run_unknown COMMAND tool_run --tool rm --text "x")
 set_tests_properties(tool_run_unknown PROPERTIES PASS_REGULAR_EXPRESSION "no such tool: rm")
+# The checkpoint of chapter 11.7 chooses about as well as when it was added (47 of 60, 3 of 60).
+add_test(NAME tool_requests
+  COMMAND tool_eval --set ${CMAKE_SOURCE_DIR}/eval/tool_requests.jsonl --ckpt ${CMAKE_SOURCE_DIR}/models/tools.ckpt --target 0.7 --max-needless 0.1)

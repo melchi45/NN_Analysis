@@ -116,6 +116,7 @@ Every program prints its options with `--help`. They assume they are run from th
 | `dpo_train` | M6 | preference tuning (DPO) of a chat checkpoint on chosen/rejected answer pairs |
 | `nn_mcp` | M8 | MCP server for video analysis on request ([chapter 10](10_video_analyst.md)) |
 | `tool_run` | M7 | runs one tool of the registry, e.g. counts people in a picture ([chapter 11](11_tools.md)) |
+| `tool_eval` | M7 | does a model call the right tool, compared with rules ([chapter 11.7](11_tools.md)) |
 | `request_eval` | M8 | how many requests about cameras are read right, by keywords and by the model |
 | `nn_bench` | 5 | measure matrix-product GFLOP/s, GPT training speed, generation and prefill throughput, write JSON |
 
@@ -250,7 +251,7 @@ The text is read whole (files of any size), the tokenizer is trained and the tex
 # or fine-tune a text checkpoint: its architecture and tokenizer are kept, chat tokens added
 ./build/bin/gpt_train --init-from gpt.ckpt --chat tasks_train.jsonl --lr 0.0003 --steps 1000
 ```
-`--chat FILE` replaces `--text`: one conversation per row, and only the answer tokens are trained (section 4.19; `--loss-on all` trains every token for comparison). Without `--chat-val`, the last 10% of the conversations are held out. The validation loss is always on the answer tokens. At the end, the best checkpoint answers every validation request greedily and the exact-match rate is printed per task; `--target-exact X` makes the exit code 1 below X (used by ctest). Conversations longer than `--block`+1 tokens are cut, and the number of cut ones is printed: choose `--block` so that it is 0.
+`--chat FILE` replaces `--text`: one conversation per row, and only the answer tokens are trained (section 4.19; `--loss-on all` trains every token for comparison). `--skip-results` leaves out what the program writes when the model is used, `12>>` in `<<7+5=12>>12` (chapter 11.7). Without `--chat-val`, the last 10% of the conversations are held out. The validation loss is always on the answer tokens. At the end, the best checkpoint answers every validation request greedily and the exact-match rate is printed per task; `--target-exact X` makes the exit code 1 below X (used by ctest). Conversations longer than `--block`+1 tokens are cut, and the number of cut ones is printed: choose `--block` so that it is 0.
 
 ### lm_generate
 ```bash
@@ -315,7 +316,7 @@ python tools/answer_quality.py ans.jsonl   # chrF against the references, repeat
 ./build/bin/lm_chat --ckpt en.ckpt --eval-set eval/requests_en.jsonl --max-tokens 128 --report-out en.json --answers-out en_ans.jsonl
 ./build/bin/lm_chat --eval-set eval/requests_ko.jsonl --check-set   # no checkpoint: every reference passes its checks
 ./build/bin/lm_chat --ckpt calc.ckpt --calculator --show-calls --ask "What is 17 times 23?"   # the model calls a calculator
-./build/bin/lm_chat --ckpt chat.ckpt --detector yolox_nano.onnx --image street.jpg --ask "How many people are in the picture?"   # calls an ONNX model (chapter 11.6)
+./build/bin/lm_chat --ckpt models/tools.ckpt --detector yolox_nano.onnx --image street.jpg --ask "How many people are in the picture?"   # an ONNX model counts (chapter 11.6)
 ```
 `--repetition-penalty X` (X > 1) and `--no-repeat-ngram N` work against loops in the answer (section 3.7); they look at the answer's own tokens, and `--penalize-prompt` makes them count the request too. They apply in every mode, `--eval` included (which stays greedy). `--eval` also prints how many answers ran to `--max-tokens` without the end token and how many contain a repeated 4-gram of tokens, and `--answers-out F` writes `{"request", "reference", "answer"}` per line for `tools/answer_quality.py` (chapter 6.26).
 
