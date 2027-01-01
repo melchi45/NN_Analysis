@@ -239,10 +239,17 @@ private:
                 sentence = chat_reply_after(*chat_, *chat_tok_, {{"user", marked}}, chosen, 64, greedy, rng, CalculatorMode(true, true), &raw, tools);
                 if (!agrees_with_results(sentence, said)) sentence.clear();
                 raw = tools.strip(raw);
+                std::string sum, sum_result;  // the last calculation
                 for (size_t at = raw.find("<<"); at != std::string::npos; at = raw.find("<<", at + 2)) {
                     const size_t eq = raw.find('=', at), end = raw.find(">>", at);
                     if (eq == std::string::npos || end == std::string::npos || eq > end) break;
-                    calls += (calls.empty() ? "" : ",") + std::string("{\"tool\":\"calc\",\"input\":") + quote(raw.substr(at + 2, eq - at - 2)) + ",\"result\":" + quote(raw.substr(eq + 1, end - eq - 1)) + "}";
+                    sum = raw.substr(at + 2, eq - at - 2);
+                    sum_result = raw.substr(eq + 1, end - eq - 1);
+                    calls += (calls.empty() ? "" : ",") + std::string("{\"tool\":\"calc\",\"input\":") + quote(sum) + ",\"result\":" + quote(sum_result) + "}";
+                }
+                if (!sum.empty() && !holds_number(sentence, sum_result)) {
+                    sentence.clear();
+                    found += (found.empty() ? "" : "; ") + sum + " = " + sum_result;
                 }
             } else if (said.empty()) {
                 throw std::invalid_argument("the question is too long for this model");
@@ -345,7 +352,8 @@ private:
         std::vector<CameraName> names;
         for (const CameraView& c : cameras) names.push_back({c.id, c.name});
         const PreparedRequest prepared = prepare_request(request, names);
-        const Request understood = read_choice(choose(prepared), prepared);
+        // The small model has not seen arithmetic and reads "8 / 5" as a search.
+        const Request understood = is_sum(request) ? Request() : read_choice(choose(prepared), prepared);
         if (understood.kind == Request::kNone)
             return result("The request was not understood. Ask which cameras show people or vehicles, how many, whether somebody stays longer than a time, or whether a person is also on another camera.",
                           "{\"understood\":{\"kind\":\"none\"},\"continues\":false,\"cameras\":[]}");

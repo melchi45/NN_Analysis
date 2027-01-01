@@ -231,6 +231,10 @@ Next, if this is to become better: a model that has read much text before (GPT-2
 
 The small model sometimes says "Yes, I see 10 buses" although the tool said `10 cars`. `agrees_with_results` compares the numbers and the "no ..." of the sentence with the result, in both languages. If they do not fit, `lm_chat` shows only the tool's result. With real pictures and the real detector (6 questions about each of the 8 pictures of section 11.4): 40 right sentences, 7 times only the result, once a sentence that is true but answers something else ("Yes, I see 1 bicycle." to "Is there a bus?"), and no wrong number.
 
+The same is done for the calculator in `nn_mcp` (`holds_number`): asked "100 나누기 7은?", the model called `100/7`, got `14.285714`, and wrote "1485입니다". It copies whole numbers well and fractions badly. The sentence has to hold the result, as it is or rounded; otherwise the answer is `100/7 = 14.285714`. `lm_chat` shows the sentence as it is. Of 200 made-up sums with numbers up to 300, in both languages, the calculation was right in all, and the sentence of the model wrong in 56: mostly fractions.
+
+A program that asks `analyze` first has to get "not understood" for a sum. The small model of chapter 10 has not learned any and read 15 of these 200 as a search or as watching; `is_sum` now decides that before the model. The choice for the 101 requests of `eval/camera_requests.jsonl` stays the same.
+
 ### Doing it again
 
 ```bash

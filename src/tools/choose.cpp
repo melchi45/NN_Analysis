@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <initializer_list>
 
@@ -70,6 +71,18 @@ int type_before(const std::string& s, size_t from, size_t to) {
 
 }  // namespace
 
+bool is_sum(const std::string& request) {
+    std::string s;
+    for (const char c : request) s += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    for (const char* w : {"camera", "vehicle", "카메라", "차량", "명"})
+        if (s.find(w) != std::string::npos) return false;
+    for (const Name& n : kEnglish)
+        if (s.find(n.word) != std::string::npos) return false;
+    for (const Name& n : kKorean)
+        if (s.find(n.word) != std::string::npos) return false;
+    return choose_tools_by_keywords(request, 0) == std::vector<std::string>{"calc"};
+}
+
 bool agrees_with_results(const std::string& answer, const std::vector<std::string>& results) {
     std::string s;
     for (const char c : answer) s += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
@@ -106,6 +119,29 @@ bool agrees_with_results(const std::string& answer, const std::vector<std::strin
         }
     }
     return true;
+}
+
+bool holds_number(const std::string& answer, const std::string& result) {
+    char* rest = nullptr;
+    const double wanted = std::strtod(result.c_str(), &rest);
+    if (rest == result.c_str() || *rest != '\0') return true;
+    std::string s;
+    for (size_t i = 0; i < answer.size(); ++i)  // "1,485" is one number
+        if (!(answer[i] == ',' && i > 0 && digit(answer[i - 1]) && i + 1 < answer.size() && digit(answer[i + 1]))) s += answer[i];
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (!digit(s[i])) continue;
+        const bool negative = i > 0 && s[i - 1] == '-';
+        size_t end = i, decimals = 0;
+        while (end < s.size() && digit(s[end])) ++end;
+        if (end + 1 < s.size() && s[end] == '.' && digit(s[end + 1]))
+            for (++end; end < s.size() && digit(s[end]); ++end) ++decimals;
+        const double n = std::strtod(s.substr(i, end - i).c_str(), nullptr) * (negative ? -1 : 1);
+        // A whole number has to be exact; of a fraction the last digit may be rounded.
+        const double off = wanted == std::floor(wanted) ? 1e-9 : 0.5 * std::pow(10.0, -static_cast<double>(decimals)) + 1e-9;
+        if (std::fabs(n - wanted) <= off) return true;
+        i = end - 1;
+    }
+    return false;
 }
 
 }  // namespace nn
