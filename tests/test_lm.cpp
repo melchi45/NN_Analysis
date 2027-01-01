@@ -1336,6 +1336,27 @@ static void TestChatData(const std::string& dir) {
     CHECK((ids == std::vector<int>{U, a, b, A, b, a, E}));
     CHECK((ans == std::vector<char>{0, 0, 0, 0, 1, 1, 1}));
     CHECK((chat_prompt(tok, {{"user", "ab"}}) == std::vector<int>{U, a, b, A}));
+    {
+        // Without the results of calls: what stands between '=' and the end of ">>".
+        const std::string answer = "1+2 is <<1+2=3>>3, <<f(@1)=4 a>>4 a=b";
+        const std::string trained = "1111111" "111111" "000" "111" "11111111" "00000" "111111" "1";  // the last: the end token
+        for (const char* kind : {"char", "bpe", "bytebpe"}) {
+            const ChatTokenizer t(build_tokenizer(kind, answer + "\n" + answer, std::string(kind) == "bytebpe" ? 262 : 22));
+            std::vector<int> id;
+            std::vector<char> train;
+            render_chat(t, {{"user", "1"}, {"assistant", answer}}, id, train, true);
+            size_t at = 0;
+            bool same = true;
+            for (size_t i = 3; i + 1 < id.size(); ++i) {  // after user, "1", assistant
+                const size_t n = t.decode({id[i]}).size();
+                bool all_given = true;  // a token is left out when all of it is a result
+                for (size_t k = at; k < at + n; ++k) all_given = all_given && trained[k] == '0';
+                same = same && train[i] == (all_given ? 0 : 1);
+                at += n;
+            }
+            CHECK(same && at == answer.size() && train.back() == 1);
+        }
+    }
 
     std::vector<int> x, y;
     ChatDataset ds(tok, {convs[0]}, 8);

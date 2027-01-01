@@ -218,18 +218,45 @@ std::string chat_corpus_text(const std::vector<Conversation>& convs) {
 // ---------------------------------------------------------------------------
 // Rendering
 // ---------------------------------------------------------------------------
+namespace {
+
+// Clears train[first..] of the tokens that lie within the result of a call,
+// "<<call=result>>", its ">>" included.
+void skip_results(const ChatTokenizer& tok, const std::vector<int>& ids, size_t first, std::vector<char>& train) {
+    std::vector<size_t> end;  // where each token of the answer ends in its text
+    std::vector<int> head;
+    std::string text;
+    for (size_t i = first; i < ids.size(); ++i) {
+        head.push_back(ids[i]);
+        text = tok.decode(head);
+        end.push_back(text.size());
+    }
+    for (size_t at = text.find("<<"); at != std::string::npos; at = text.find("<<", at + 2)) {
+        const size_t eq = text.find('=', at);
+        const size_t close = eq == std::string::npos ? eq : text.find(">>", eq);
+        if (close == std::string::npos) break;
+        for (size_t k = 0; k < end.size(); ++k)
+            if ((k == 0 ? 0 : end[k - 1]) > eq && end[k] <= close + 2) train[first + k] = 0;
+        at = close;
+    }
+}
+
+}  // namespace
+
 void render_chat(const ChatTokenizer& tok, const std::vector<ChatMessage>& messages, std::vector<int>& ids,
-                 std::vector<char>& is_answer) {
+                 std::vector<char>& is_answer, bool without_results) {
     ids.clear();
     is_answer.clear();
     for (const ChatMessage& m : messages) {
         const bool answer = m.role == "assistant";
         ids.push_back(tok.special_id(answer ? ChatTokenizer::kAssistant : ChatTokenizer::kUser));
         is_answer.push_back(0);  // the role token is given, not predicted
+        const size_t first = ids.size();
         for (int id : tok.encode(m.content, true)) {
             ids.push_back(id);
             is_answer.push_back(answer ? 1 : 0);
         }
+        if (answer && without_results && m.content.find("<<") != std::string::npos) skip_results(tok, ids, first, is_answer);
         if (answer) {
             ids.push_back(tok.special_id(ChatTokenizer::kEnd));
             is_answer.push_back(1);  // learning to stop is part of the answer
@@ -248,12 +275,13 @@ std::vector<int> chat_prompt(const ChatTokenizer& tok, const std::vector<ChatMes
 // ---------------------------------------------------------------------------
 // ChatDataset
 // ---------------------------------------------------------------------------
-ChatDataset::ChatDataset(const ChatTokenizer& tok, const std::vector<Conversation>& convs, int T, bool loss_on_all)
+ChatDataset::ChatDataset(const ChatTokenizer& tok, const std::vector<Conversation>& convs, int T, bool loss_on_all,
+                         bool without_results)
     : T_(T), pad_(tok.special_id(ChatTokenizer::kEnd)) {
     if (T < 1) throw std::invalid_argument("ChatDataset: block size must be positive");
     for (const Conversation& c : convs) {
         Row r;
-        render_chat(tok, c.messages, r.ids, r.train);
+        render_chat(tok, c.messages, r.ids, r.train, without_results);
         if (loss_on_all) std::fill(r.train.begin(), r.train.end(), char(1));
         r.train[0] = 0;  // nothing predicts the first token
         if (r.ids.size() > static_cast<size_t>(T) + 1) {
@@ -380,8 +408,9 @@ std::function<bool(Tensor&, const std::vector<int>&)> call_restriction(const Cha
         const size_t open = ToolCalls::inside(text);
         if (open == std::string::npos) {
             const std::string last = text.empty() ? text : text.substr(text.size() - 1);
+            const bool nothing = !calculator && tools.calls().empty();
             for (const int id : begins)
-                if (!tools.may_begin(last + adds[static_cast<size_t>(id)], calculator)) z[id] = real(-1e9);
+                if (nothing || !tools.may_begin(last + adds[static_cast<size_t>(id)], calculator)) z[id] = real(-1e9);
             return false;
         }
         const std::string from = text.substr(open);
@@ -536,6 +565,29 @@ std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std
     const std::string text = answer_text(tok, out[0], n);
     if (raw) *raw = text;
     return strip_calculator_calls(tools ? tools->strip(text) : text);
+}
+
+std::string chat_reply_after(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
+                             const std::vector<std::string>& chosen, int max_new_tokens, const SamplingOptions& opt,
+                             Rng& rng, CalculatorMode calculator, std::string* raw, ToolCalls& tools) {
+    const std::vector<std::string> exist = tools.calls();
+    std::string begin;
+    for (const std::string& call : chosen) {
+        if (std::find(exist.begin(), exist.end(), call) == exist.end()) continue;
+        bool failed = false;
+        begin += "<<" + call + "=" + tools.run(call, failed) + ">>";
+    }
+    std::vector<int> prompt = chat_prompt(tok, history);
+    const size_t n = prompt.size();
+    if (!begin.empty())
+        for (const int id : tok.encode(begin, true)) prompt.push_back(id);
+    ToolCalls none(ToolRegistry(), {});  // no call of its own, and none that it makes up
+    if (std::find(chosen.begin(), chosen.end(), "calc") == chosen.end()) calculator = CalculatorMode();
+    const std::vector<std::vector<int>> out =
+        generate_chat_answers(model, tok, {std::move(prompt)}, max_new_tokens, opt, rng, calculator, nullptr, nullptr, nullptr, &none);
+    const std::string text = answer_text(tok, out[0], n);
+    if (raw) *raw = text;
+    return strip_calculator_calls(tools.strip(text));
 }
 
 bool has_repeated_ngram(const std::vector<int>& ids, size_t from, int n) {

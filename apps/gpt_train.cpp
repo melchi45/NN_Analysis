@@ -49,6 +49,8 @@ void PrintUsage() {
         "  --chat FILE          train on JSON Lines conversations instead of --text\n"
         "  --chat-val FILE      validation conversations [last 10% of --chat]\n"
         "  --loss-on K          chat: answer (mask the prompt) | all  [answer]\n"
+        "  --skip-results       chat: no loss on the results of calls, 12>> in <<7+5=12>>12, which the\n"
+        "                       program writes when the model is used (chapter 11.7)\n"
         "  --init-from CKPT     start from a GPT checkpoint: its architecture and tokenizer\n"
         "                       (chat special tokens are added if missing)\n"
         "  --answer-tokens N    chat: longest generated answer when scoring  [64]\n"
@@ -268,9 +270,9 @@ int main(int argc, char** argv) {
     std::unique_ptr<TextDataset> ds;
     std::unique_ptr<ChatDataset> chat_ds, chat_train_eval, chat_val_ds;
     if (chat) {
-        chat_ds.reset(new ChatDataset(*ctok, chat_train, T, loss_on == "all"));
-        chat_train_eval.reset(new ChatDataset(*ctok, chat_train, T, false));
-        chat_val_ds.reset(new ChatDataset(*ctok, chat_val, T, false));
+        chat_ds.reset(new ChatDataset(*ctok, chat_train, T, loss_on == "all", args.has("skip-results")));
+        chat_train_eval.reset(new ChatDataset(*ctok, chat_train, T, false, args.has("skip-results")));
+        chat_val_ds.reset(new ChatDataset(*ctok, chat_val, T, false, args.has("skip-results")));
     } else {
         ds.reset(val_ids.empty() ? new TextDataset(std::move(train_ids), 0.1)
                                  : new TextDataset(std::move(train_ids), std::move(val_ids)));

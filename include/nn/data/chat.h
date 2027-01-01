@@ -99,9 +99,10 @@ std::string chat_corpus_text(const std::vector<Conversation>& convs);
 
 // Renders a conversation. is_answer[i] is 1 for the tokens the model learns
 // to write (assistant content and its <|end|>), 0 otherwise. Characters the
-// tokenizer does not know are skipped.
+// tokenizer does not know are skipped. without_results: 0 also for the results of
+// calls, "12>>" in "<<7+5=12>>12", which the program writes and not the model.
 void render_chat(const ChatTokenizer& tok, const std::vector<ChatMessage>& messages, std::vector<int>& ids,
-                 std::vector<char>& is_answer);
+                 std::vector<char>& is_answer, bool without_results = false);
 
 // Prompt for the next answer: the rendered history followed by <|assistant|>.
 std::vector<int> chat_prompt(const ChatTokenizer& tok, const std::vector<ChatMessage>& history);
@@ -112,7 +113,8 @@ std::vector<int> chat_prompt(const ChatTokenizer& tok, const std::vector<ChatMes
 // padding. Conversations longer than T+1 tokens are cut.
 class ChatDataset {
 public:
-    ChatDataset(const ChatTokenizer& tok, const std::vector<Conversation>& convs, int T, bool loss_on_all = false);
+    ChatDataset(const ChatTokenizer& tok, const std::vector<Conversation>& convs, int T, bool loss_on_all = false,
+                bool without_results = false);
 
     // B random conversations.
     void random_batch(int B, Rng& rng, std::vector<int>& x, std::vector<int>& y) const;
@@ -172,6 +174,14 @@ std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const 
 std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
                        int max_new_tokens, const SamplingOptions& opt, Rng& rng, CalculatorMode calculator = {},
                        std::string* raw = nullptr, ToolCalls* tools = nullptr);
+
+// The same when the program has chosen the calls (choose_tools_by_keywords): the
+// answer begins with them and their results, and the model only goes on from
+// there. It can't call these tools itself, and can write calculator calls only when
+// "calc" is among the chosen. Other calls that `tools` does not have are left out.
+std::string chat_reply_after(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
+                             const std::vector<std::string>& chosen, int max_new_tokens, const SamplingOptions& opt,
+                             Rng& rng, CalculatorMode calculator, std::string* raw, ToolCalls& tools);
 
 struct ExactMatch {
     int correct = 0, total = 0;

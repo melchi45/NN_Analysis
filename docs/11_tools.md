@@ -1,6 +1,6 @@
 # 11. Tools a language model may call
 
-> **Status (2027-01-01):** the registry, two tools, `tool_run` and calls from `lm_chat` work (milestone M7 steps 2 and 3, [ROADMAP.md](../ROADMAP.md)). No checkpoint in this repository has learned to call `detect` yet; training data for that is step 4.
+> **Status (2027-01-01):** the registry, two tools, `tool_run` and calls from `lm_chat` work (milestone M7 steps 2 to 4, [ROADMAP.md](../ROADMAP.md)). Rules choose the tool and a small model words the answer, because the model alone is not reliable enough yet (section 11.7).
 
 A small language model is bad at arithmetic and cannot see. A program is good at both. So the model should only *choose* a tool and put its result into a sentence, while the tool does the work. This chapter describes the list of tools and how to try one alone.
 
@@ -170,8 +170,8 @@ sequenceDiagram
 - **You can check (9).** The tool's own words are shown below the answer, because the model might still copy them wrongly into its sentence.
 
 ```bash
-# with ONNX Runtime (chapter 10.6), and a chat checkpoint that has learned to call detect
-./build/bin/lm_chat --ckpt chat.ckpt --detector yolox_nano.onnx --image street.jpg --ask "How many people are in the picture?"
+# with ONNX Runtime (chapter 10.6)
+./build/bin/lm_chat --ckpt models/tools.ckpt --detector yolox_nano.onnx --image street.jpg --ask "How many people are in the picture?"
 ```
 
 `--image a.jpg,b.jpg` gives two pictures, `@1` and `@2`. `--show-calls` prints the answer with its calls. The calculator works beside it (`--calculator`) and keeps its form `<<7+5=`. In code: `ToolCalls` (`nn/tools/calls.h`), given to `chat_reply` or `generate_chat_answers`. The checkpoint's tokenizer must know the characters of the calls; otherwise the program says so and stops.
@@ -196,7 +196,48 @@ The same small model had seen 3,000 made-up questions of the form `[@1 image] Ho
 
 Eight questions in the wording of the training data are a check that the parts fit together. They do not measure how well a model decides; that is step 4.
 
-### What is still open
+### Found on the way
 
-- **Step 4, training.** A model must learn *when* to call. The referee only makes sure that a call is valid, not that it is useful.
 - **`nn_mcp` looked too early (fixed).** It used to calculate all pictures before it read the request. Now it reads first and looks only at the pictures it needs. With 8 cameras (2 cores, the whole program from start to end, median of 7 runs): a request that it does not understand takes 96 ms instead of 450 ms, one that names a camera 136 ms instead of 441 ms. A request about all cameras takes as long as before (about 0.4 s).
+
+The picture above shows the way in which the model itself calls (`--choose model`). By default rules choose the call before the model writes; why is the subject of the next section.
+
+## 11.7 Who should choose the tool?
+
+Calling a tool takes a decision first: does this request need one, and which? "How many cars are there?" needs the detector, "How many wheels does a car have?" does not. Two ways were compared:
+
+- **Rules**: known words. `choose_tools_by_keywords` uses the word lists that `nn_mcp` already had, and a few signs of arithmetic.
+- **A model**: a GPT with 772,736 parameters and a character tokenizer, trained on 200,000 synthetic conversations in Korean and English (`tools/tool_tasks.py`).
+
+Two sets of requests were written by hand, half Korean and half English, half needing a tool. `eval/tool_requests.jsonl` (120) was written before the rules were put together and before any training data. The data were then revised once after looking at errors on it, so `eval/tool_requests_2.jsonl` (60) was written after that and before the model was measured. `tool_eval` runs them without ONNX: the sets say what the detector would answer.
+
+| | Right tool, set 1 | set 2 | both | Called without need, both |
+|---|---|---|---|---|
+| Goal of step 4 | | | ≥ 95 % | ≤ 2 % |
+| Rules | 43 of 60 | 25 of 30 | 68 of 90 (75.6 %) | **6 of 90 (6.7 %)** |
+| Model | 47 of 60 | 21 of 30 | 68 of 90 (75.6 %) | 9 of 90 (10.0 %) |
+
+**The goal is not reached by either.** The model finds as many as the rules and calls more often without need. The plan said that the rules are the default if they are as good, so they are: the program makes the call, puts the result at the beginning of the answer, and the model goes on from there. `--choose model` lets the model decide.
+
+What the three trainings showed:
+
+- **Made-up requests are easy, real ones are not.** On 600 held-out requests of the generator the last model picks the right tool in 349 of 350 cases. On requests written by a person it is about three of four. It has learned the sentences of the generator and not what the words mean. A model that small, trained from nothing, has never read any other text.
+- **Do not train on what the program writes.** In `<<detect(@1)=3 persons, 1 car>>` the result is random for the model. Learning to guess it wastes most of the effort. `gpt_train --skip-results` leaves the results out of the loss.
+- **The same sentence with another noun teaches the noun.** "How many cats do you see?" has to be in the data as often as "How many cars do you see?". Otherwise the model answers to "How many ... do you see?".
+
+Next, if this is to become better: a model that has read much text before (GPT-2 or KoGPT2, chapters 6.18 and 6.25) trained on the same file, and requests that people really typed.
+
+### A sentence that contradicts the tool is not shown
+
+The small model sometimes says "Yes, I see 10 buses" although the tool said `10 cars`. `agrees_with_results` compares the numbers and the "no ..." of the sentence with the result, in both languages. If they do not fit, `lm_chat` shows only the tool's result. With real pictures and the real detector (6 questions about each of the 8 pictures of section 11.4): 40 right sentences, 7 times only the result, once a sentence that is true but answers something else ("Yes, I see 1 bicycle." to "Is there a bus?"), and no wrong number.
+
+### Doing it again
+
+```bash
+python3 tools/tool_tasks.py tools --train 200000 --val 600
+./build/bin/gpt_train --chat tools_train.jsonl --chat-val tools_val.jsonl --skip-results --block 160 --layers 3 --heads 4 --embd 128 \
+    --batch 32 --steps 7500 --eval-every 250 --eval-answers 1 --lr 2e-3 --dropout 0.05 --save tools.ckpt      # 45 minutes on 2 cores
+./build/bin/tool_eval --set eval/tool_requests_2.jsonl --ckpt tools.ckpt --show
+```
+
+`models/tools.ckpt` (3.1 MB) is the result of these commands. Its answer to anything that needs no tool is that it can count people and vehicles and calculate; it is no general chat model.

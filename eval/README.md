@@ -26,3 +26,7 @@ The format is in chapter 5 ("Request sets"). When adding or changing a request:
 - A changed file has a new fingerprint (`request_set_fnv1a` in the report): numbers from different fingerprints are not comparable.
 
 A person or a stronger model can judge the open answers and any verdict from the `--answers-out` file. Name the judge next to the numbers.
+
+## Requests that need a tool, or none
+
+`tool_requests.jsonl` (120) and `tool_requests_2.jsonl` (60) are for `tool_eval` ([chapter 11.7](../docs/11_tools.md)). Each line has the `request`; `seen`, what the detector would answer for picture 1, 2, ...; `tools`, the right calls (empty: none is needed); and `want`, of which one must stand in the answer. Do not change them after looking at a model's errors: write a new file instead.

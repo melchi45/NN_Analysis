@@ -691,7 +691,7 @@ Every chapter cites its sources in footnotes at the point where a method is intr
 
 - Larger models and longer training runs on tiny-shakespeare
 - Video analysis on request: test it together with the camera extension, and run the picture detector on a graphics card ([chapter 10](docs/10_video_analyst.md), milestone M8)
-- ONNX models as tools of the language model: the connection works ([chapter 11](docs/11_tools.md)); next, training data that teaches a model when to call a tool (milestone M7 step 4)
+- Tools for the language model: a model that has read much text before (GPT-2, KoGPT2) should choose the tool. The small one trained from nothing is not better than rules ([chapter 11.7](docs/11_tools.md))
 - A ThreadSanitizer job in CI for the parallel loops
 
 [ROADMAP.md](ROADMAP.md) has the full status: what is finished and where it was measured, the order of the next steps, and how each one is accepted.
@@ -701,7 +701,7 @@ Every chapter cites its sources in footnotes at the point where a method is intr
 ```
 classic/include/nn_classic/  stage 1: the original node/link network (header-only)
 include/nn/, src/            stages 2–5: tensor library (tensor, layers, data, models, optim, loss)
-apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench, nn_mcp, request_eval, tool_run
+apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench, nn_mcp, request_eval, tool_run, tool_eval
 tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
 eval/                        fixed request set for the chat models, in English and Korean (chapter 6.38)

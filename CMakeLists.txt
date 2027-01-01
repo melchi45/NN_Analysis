@@ -126,6 +126,7 @@ set(NN_SOURCES
   src/analyst/analyst.cpp
   src/tools/registry.cpp
   src/tools/calls.cpp
+  src/tools/choose.cpp
   src/analyst/picture.cpp
 )
 
