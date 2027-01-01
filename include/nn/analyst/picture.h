@@ -20,6 +20,9 @@ std::vector<uint8_t> decode_base64(const std::string& text);
 // than max_pixels, throw std::runtime_error, as does a damaged file.
 Picture decode_jpeg(const std::vector<uint8_t>& data, int max_pixels = 40000000);
 
+// A file of at most 64 MB with such a JPEG; errors name the file.
+Picture read_jpeg(const std::string& path);
+
 // Each new pixel is the mean of what it covers; enlarged, the nearest one.
 Picture resize(const Picture& from, int width, int height);
 

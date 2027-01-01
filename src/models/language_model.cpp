@@ -193,9 +193,16 @@ int sample_top_k_u(const TopKRow& row, int V, const SamplingOptions& opt, double
     return V - 1;
 }
 
+namespace {
+void control_tokens(Tensor& logits, const std::vector<int>& seq, size_t from, const SamplingOptions& opt) {
+    if (opt.restrict_tokens && opt.restrict_tokens(logits, seq)) return;
+    apply_repetition_controls(logits, seq, from, opt);
+}
+}  // namespace
+
 std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max_new_tokens,
                           const SamplingOptions& opt, Rng& rng) {
-    const bool controls = opt.repetition_penalty != real(1) || opt.no_repeat_ngram > 0;
+    const bool controls = opt.repetition_penalty != real(1) || opt.no_repeat_ngram > 0 || opt.restrict_tokens;
     const size_t from = opt.penalize_prompt ? 0 : prompt.size();
     // Greedy without repetition controls: the model may pick the token where
     // the logits are (chapter 6.36). The random number is drawn all the same.
@@ -218,7 +225,7 @@ std::vector<int> generate(LanguageModel& model, std::vector<int> prompt, int max
         } else {
             logits = model.continue_generation(prompt.back());  // one new token
         }
-        if (controls) apply_repetition_controls(logits, prompt, from, opt);
+        if (controls) control_tokens(logits, prompt, from, opt);
         int tok;
         if (picked && best >= 0) {
             rng.uniform01();
@@ -240,7 +247,7 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
     // prompt) but its output no longer grows; `fed` is what its cache saw last.
     std::vector<char> done(prompts.size(), 0);
     std::vector<int> fed(prompts.size(), 0);
-    const bool controls = opt.repetition_penalty != real(1) || opt.no_repeat_ngram > 0;
+    const bool controls = opt.repetition_penalty != real(1) || opt.no_repeat_ngram > 0 || opt.restrict_tokens;
     std::vector<size_t> from(prompts.size(), 0);
     if (!opt.penalize_prompt)
         for (size_t i = 0; i < prompts.size(); ++i) from[i] = prompts[i].size();
@@ -292,7 +299,7 @@ std::vector<std::vector<int>> generate_batch(LanguageModel& model, std::vector<s
                 toks[i] = sample_top_k_u(cand[i], V, opt, u[i]);
                 continue;
             }
-            if (controls) apply_repetition_controls(logits[i], prompts[i], from[i], opt);
+            if (controls) control_tokens(logits[i], prompts[i], from[i], opt);
             toks[i] = sample_token_u(logits[i], opt, u[i]);
         }
         for (size_t i = 0; i < prompts.size(); ++i) {

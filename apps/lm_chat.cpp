@@ -15,6 +15,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -25,6 +26,8 @@
 #include "nn/data/json.h"
 #include "nn/data/request_set.h"
 #include "nn/models/language_model.h"
+#include "nn/tools/calls.h"
+#include "nn/tools/detect.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -187,6 +190,11 @@ int main(int argc, char** argv) {
                      "  --calculator      compute the model's calls <<expr=  (calculator.h)\n"
                      "  --check-calls     with --calculator: repair a call's numbers miscopied from the request\n"
                      "  --show-calls      --ask / interactive: print the answer with its calls\n"
+                     "  --image FILES     --ask / interactive: JPEG pictures, separated by commas; the model\n"
+                     "                    knows them as @1, @2, ...\n"
+                     "  --detector FILE   YOLOX model (ONNX): the model can call detect(@1), which counts\n"
+                     "                    people and vehicles (needs a build with -DNN_USE_ONNX=ON)\n"
+                     "  --device D        auto | cpu | cuda: where the detector runs [auto]\n"
                      "  --max-tokens N    longest answer                        [64]\n"
                      "  --top-k N         sample among the k best (1 = greedy)  [1]\n"
                      "  --top-p P         nucleus sampling                      [1 = off]\n"
@@ -290,11 +298,32 @@ int main(int argc, char** argv) {
 
         Rng rng(static_cast<uint64_t>(args.i("seed", 1)));
 
+        // Chapter 11.6: the model calls ONNX models as tools while it writes.
+        std::unique_ptr<ToolCalls> tools;
+        if (args.has("image") != args.has("detector")) throw std::runtime_error("--image and --detector go together");
+        if (args.has("detector")) {
+            ToolRegistry registry;
+            registry.add(detect_tool(std::make_shared<Detector>(args.str("detector", ""), args.str("device", "auto"))));
+            std::vector<ToolValue> inputs;
+            std::stringstream files(args.str("image", ""));
+            for (std::string f; std::getline(files, f, ',');) inputs.push_back(ToolValue::of(read_jpeg(f)));
+            tools.reset(new ToolCalls(std::move(registry), std::move(inputs)));
+        }
+        // The answer, and below it what the tools said: the number of the tool
+        // can be compared with the model's sentence.
+        const auto print = [&](const std::string& answer, const std::string& raw) {
+            std::printf("%s\n", (args.has("show-calls") ? raw : answer).c_str());
+            std::vector<std::pair<std::string, std::string>> results;
+            if (tools) tools->strip(raw, &results);
+            for (const auto& r : results) std::printf("[%s: %s]\n", r.first.c_str(), r.second.c_str());
+        };
+        const auto marked = [&](const std::string& request) { return tools ? tools->mark(request) : request; };
+
         if (args.has("ask")) {
             std::string raw;
             const std::string answer =
-                chat_reply(*model, *tok, {{"user", args.str("ask", "")}}, max_tokens, so, rng, calculator, &raw);
-            std::printf("%s\n", (args.has("show-calls") ? raw : answer).c_str());
+                chat_reply(*model, *tok, {{"user", marked(args.str("ask", ""))}}, max_tokens, so, rng, calculator, &raw, tools.get());
+            print(answer, raw);
             return 0;
         }
 
@@ -314,11 +343,11 @@ int main(int argc, char** argv) {
             }
             if (line.empty()) continue;
             if (!keep_history) history.clear();
-            history.push_back({"user", line});
+            history.push_back({"user", marked(line)});
             FitHistory(*tok, history, model->context_size(), max_tokens);
             std::string raw;
-            const std::string answer = chat_reply(*model, *tok, history, max_tokens, so, rng, calculator, &raw);
-            std::printf("%s\n", (args.has("show-calls") ? raw : answer).c_str());
+            const std::string answer = chat_reply(*model, *tok, history, max_tokens, so, rng, calculator, &raw, tools.get());
+            print(answer, raw);
             history.push_back({"assistant", raw});  // the model's own text, calls included
         }
     } catch (const std::exception& e) {

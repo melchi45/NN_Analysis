@@ -26,6 +26,8 @@
 
 namespace nn {
 
+class ToolCalls;  // nn/tools/calls.h
+
 class ChatTokenizer : public Tokenizer {
 public:
     enum Special { kUser = 0, kAssistant = 1, kEnd = 2, kNumSpecial = 3 };
@@ -147,21 +149,29 @@ private:
 // the last user message of the prompt (repair_call_numbers); a repaired call
 // replaces the model's tokens of the call before the result is appended, and
 // repaired[i] counts such calls.
+// With tools (chapter 11.6), the model can also call those: a call stops at its
+// '=' in the same way and gets the tool's result. All prompts share the tools'
+// inputs. While a call is being written, only tokens that lead to a call that
+// exists (or, with calculator, to an expression) can be chosen. calls and
+// failed count both kinds. Throws std::runtime_error when the tokenizer cannot
+// write a call. Without tools, nothing differs from before.
 std::vector<std::vector<int>> generate_chat_answers(LanguageModel& model, const ChatTokenizer& tok,
                                                     std::vector<std::vector<int>> prompts, int max_new_tokens,
                                                     const SamplingOptions& opt, Rng& rng, CalculatorMode calculator,
                                                     std::vector<int>* calls = nullptr,
                                                     std::vector<int>* failed = nullptr,
-                                                    std::vector<int>* repaired = nullptr);
+                                                    std::vector<int>* repaired = nullptr,
+                                                    ToolCalls* tools = nullptr);
 
 // Greedy (or sampled) answer to the last user message. Generation stops at
 // <|end|> or after max_new_tokens; the returned text excludes <|end|>.
 // Complete calculator calls are removed from it (strip_calculator_calls);
 // with calculator, the model's calls are computed (generate_chat_answers),
-// and raw, if given, receives the answer with its calls.
+// and raw, if given, receives the answer with its calls. With tools, the
+// request should have been marked (ToolCalls::mark); their calls are removed too.
 std::string chat_reply(LanguageModel& model, const ChatTokenizer& tok, const std::vector<ChatMessage>& history,
                        int max_new_tokens, const SamplingOptions& opt, Rng& rng, CalculatorMode calculator = {},
-                       std::string* raw = nullptr);
+                       std::string* raw = nullptr, ToolCalls* tools = nullptr);
 
 struct ExactMatch {
     int correct = 0, total = 0;

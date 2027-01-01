@@ -29,6 +29,9 @@ std::string format_number(double v);
 // sets expr and returns true.
 bool open_calculator_call(const std::string& text, std::string& expr);
 
+// Whether text has only the calculator's characters (empty: true).
+bool is_expression_text(const std::string& text);
+
 // The text with every complete call "<<expr=value>>" removed, where expr
 // uses only the calculator's characters: what the user is shown.
 std::string strip_calculator_calls(const std::string& text);

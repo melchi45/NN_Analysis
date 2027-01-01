@@ -1,10 +1,15 @@
 // Tools a language model may call (chapter 11): registry, calculator, counts.
 
+#include <algorithm>
 #include <exception>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
+#include "nn/data/bpe_tokenizer.h"
+#include "nn/data/chat.h"
+#include "nn/tools/calls.h"
 #include "nn/tools/detect.h"
 #include "nn/tools/registry.h"
 #include "test_util.h"
@@ -86,8 +91,171 @@ static void TestCounts() {
     CHECK(throws<std::invalid_argument>([] { detect_tool(nullptr); }));
 }
 
+static Picture dot() {
+    Picture p;
+    p.width = p.height = 1;
+    p.rgb = {0, 0, 0};
+    return p;
+}
+
+// detect(image), compare(image, image) and a broken one; `runs` counts.
+static ToolRegistry some_tools(int* runs) {
+    ToolRegistry r;
+    r.add(calculator_tool());
+    Tool t = says("detect", "");
+    t.inputs = {{"image", ToolValue::kImage}};
+    t.run = [runs](const std::vector<ToolValue>&) {
+        ++*runs;
+        return std::string("3 persons, 1 car");
+    };
+    r.add(t);
+    Tool two = says("compare", "alike");
+    two.inputs = {{"a", ToolValue::kImage}, {"b", ToolValue::kImage}};
+    r.add(two);
+    Tool broken = says("broken", "");  // an empty result is refused
+    broken.inputs = {{"image", ToolValue::kImage}};
+    r.add(broken);
+    return r;
+}
+
+static void TestCalls() {
+    std::printf("[calls]\n");
+    int runs = 0;
+    ToolCalls c(some_tools(&runs), {ToolValue::of(dot()), ToolValue::of(dot())});
+    const std::vector<std::string> all = {"broken(@1)", "broken(@2)", "compare(@1,@1)", "compare(@1,@2)", "compare(@2,@1)", "compare(@2,@2)", "detect(@1)", "detect(@2)"};
+    CHECK(c.calls() == all);  // not calc: it has its own form
+    CHECK(c.mark("How many?") == "[@1 image] [@2 image] How many?");
+    CHECK(ToolCalls(some_tools(&runs), {}).calls().empty());
+    CHECK(ToolCalls(some_tools(&runs), {ToolValue::of(std::string("x"))}).calls().empty());  // no text tool but calc
+    CHECK(throws<std::invalid_argument>([&] { ToolCalls(some_tools(&runs), std::vector<ToolValue>(20, ToolValue::of(dot()))); }));
+
+    std::string call;
+    CHECK(c.open("I see <<detect(@2)=", call) && call == "detect(@2)");
+    CHECK(!c.open("I see <<detect(@3)=", call) && !c.open("<<detect(@1)", call) && !c.open("<<detect(@1)=3>> x=", call) && !c.open("detect(@1)=", call));
+    for (const char* good : {"", "a = b", "<<", "x <<de", "<<detect(@1)=", "<<detect(@1)=3 pe", "<<detect(@1)=3>> <<compare(@2,"}) CHECK(c.may_begin(good, false));
+    for (const char* bad : {"<<x", "<<detect(@3", "<<detect(@1)x", "<<=", "<<7+5=", "<<detect(@1)=3>> <<rm", "<<<", "<<<detect(@1)=", "<<detect(@1)>>"}) CHECK(!c.may_begin(bad, false));
+    CHECK(c.may_begin("<<7+5=", true) && c.may_begin("<<7+", true) && !c.may_begin("<<=", true) && !c.may_begin("<<rm", true));
+
+    bool failed = true;
+    CHECK(c.run("detect(@1)", failed) == "3 persons, 1 car" && !failed && runs == 1);
+    CHECK(c.run("detect(@1)", failed) == "3 persons, 1 car" && runs == 1);  // kept
+    CHECK(c.run("broken(@1)", failed) == "error" && failed);
+    CHECK(throws<std::invalid_argument>([&] { c.run("detect(@9)", failed); }));
+
+    std::vector<std::pair<std::string, std::string>> results;
+    CHECK(c.strip("I see <<detect(@1)=3 persons, 1 car>>3 people. <<7+5=12>>12 <<detect(@1)=3 persons, 1 car>><<detect(", &results) == "I see 3 people. <<7+5=12>>12 <<detect(");
+    CHECK(results.size() == 1 && results[0].first == "detect(@1)" && results[0].second == "3 persons, 1 car");
+}
+
+// Writes "I see <<"; in a call it wants a 'z', then "detect(@7)=", so that only
+// the restriction leads to a call that exists; after the result it copies that.
+struct Stubborn : LanguageModel {
+    const ChatTokenizer& tok;
+    explicit Stubborn(const ChatTokenizer& t) : tok(t) {}
+    std::string type() const override { return "stubborn"; }
+    std::map<std::string, int> config() const override { return {}; }
+    int vocab_size() const override { return tok.vocab_size(); }
+    int context_size() const override { return 1 << 20; }
+    Tensor next_token_logits(const std::vector<int>& c) override {
+        size_t a = c.size();
+        while (a > 0 && c[a - 1] != tok.special_id(ChatTokenizer::kAssistant)) --a;
+        const std::string ans = tok.decode(std::vector<int>(c.begin() + static_cast<std::ptrdiff_t>(a), c.end()));
+        Tensor z({vocab_size()});
+        const auto want = [&](const std::string& target, size_t at, real w) {
+            z[static_cast<size_t>(at < target.size() ? tok.encode(target.substr(at, 1)).at(0) : tok.special_id(ChatTokenizer::kEnd))] = w;
+        };
+        const size_t open = ans.find("<<"), eq = ans.find('='), close = ans.find(">>");
+        if (open == std::string::npos || open + 2 > ans.size()) {
+            want("I see <<", ans.size(), real(2));
+        } else if (eq == std::string::npos) {
+            want("z", 0, real(3));
+            want("detect(@7)=", ans.size() - open - 2, real(2));
+        } else if (close == std::string::npos) {
+            want("9 cars>>", ans.size() - eq - 1, real(2));  // its own invention
+        } else {
+            want(ans.substr(eq + 1, close - eq - 1) + ".", ans.size() - close - 2, real(2));
+        }
+        return z;
+    }
+};
+
+// Random logits: whatever the model would like, a call must exist.
+// Begins each answer with "a <<".
+struct Noise : LanguageModel {
+    const ChatTokenizer& tok;
+    int V;
+    Rng rng{7};
+    std::vector<int> start;
+    explicit Noise(const ChatTokenizer& t) : tok(t), V(t.vocab_size()), start(t.encode("a <<", true)) {}
+    std::string type() const override { return "noise"; }
+    std::map<std::string, int> config() const override { return {}; }
+    int vocab_size() const override { return V; }
+    int context_size() const override { return 1 << 20; }
+    Tensor next_token_logits(const std::vector<int>& c) override {
+        Tensor z({V});
+        rng.fill_uniform(z, 0, 5);
+        size_t n = 0;
+        while (c[c.size() - 1 - n] != tok.special_id(ChatTokenizer::kAssistant)) ++n;
+        if (n < start.size()) z[static_cast<size_t>(start[n])] = real(100);
+        return z;
+    }
+};
+
+static void TestAnswers() {
+    std::printf("[answers]\n");
+    const std::string letters = "abcdefghijklmnopqrstuvwxyzI0123456789 <>=*+-./@(),[]?";
+    ChatTokenizer tok(std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::build(letters))));
+    Stubborn model(tok);
+    SamplingOptions greedy;
+    greedy.top_k = 1;
+    Rng rng(1);
+    int runs = 0;
+    ToolCalls tools(some_tools(&runs), {ToolValue::of(dot())});
+    std::string raw;
+    const std::vector<ChatMessage> ask = {{"user", tools.mark("how many?")}};
+    CHECK(chat_reply(model, tok, ask, 90, greedy, rng, {}, &raw, &tools) == "I see 3 persons, 1 car.");
+    CHECK(raw == "I see <<detect(@1)=3 persons, 1 car>>3 persons, 1 car." && runs == 1);
+    CHECK(chat_reply(model, tok, ask, 90, greedy, rng, true, &raw, &tools) == "I see 3 persons, 1 car.");  // with the calculator too
+    CHECK(chat_reply(model, tok, ask, 90, greedy, rng, {}, &raw) == "I see <<zzz" + std::string(79, 'z'));  // without tools it goes astray
+    // Repetition controls must not forbid the second same call.
+    greedy.no_repeat_ngram = 2;
+    chat_reply(model, tok, ask, 90, greedy, rng, {}, &raw, &tools);
+    CHECK(raw.compare(0, 25, "I see <<detect(@1)=3 pers") == 0);
+
+    ChatTokenizer poor(std::unique_ptr<Tokenizer>(new CharTokenizer(CharTokenizer::build("abc<>="))));
+    Noise n0(poor);
+    CHECK(throws<std::runtime_error>([&] { chat_reply(n0, poor, {{"user", "a"}}, 9, greedy, rng, {}, nullptr, &tools); }));
+
+    // Tokens of several characters, some with "<<" and '=' in the middle.
+    std::string corpus;
+    for (int i = 0; i < 40; ++i) corpus += "a <<detect(@1)=3>>b <<broken(@2)=error>> persons <<detect(@2)=1>>c <<compare(@1,@2)=x>> x <<7+5=12>> d = e\n";
+    for (const char* kind : {"char", "bpe", "bytebpe"}) {
+        ChatTokenizer t(build_tokenizer(kind, corpus, std::string(kind) == "bytebpe" ? 300 : 60));
+        Noise noise(t);
+        ToolCalls two(some_tools(&runs), {ToolValue::of(dot()), ToolValue::of(dot())});
+        SamplingOptions any;
+        int made = 0, wrong = 0;
+        for (int round = 0; round < 40; ++round) {
+            std::vector<std::vector<int>> prompts(2, chat_prompt(t, {{"user", "a"}}));
+            const size_t len = prompts[0].size();
+            std::vector<int> calls;
+            auto out = generate_chat_answers(noise, t, prompts, 60, any, rng, {}, &calls, nullptr, nullptr, &two);
+            for (size_t i = 0; i < out.size(); ++i) {
+                if (out[i].back() == t.special_id(ChatTokenizer::kEnd)) out[i].pop_back();  // is written "<|end|>"
+                const std::string text = t.decode(std::vector<int>(out[i].begin() + static_cast<std::ptrdiff_t>(len), out[i].end()));
+                wrong += two.may_begin(text, false) ? 0 : 1;
+                made += calls[i];
+            }
+        }
+        std::printf("  %s: %d calls from noise, all exist\n", kind, made);
+        CHECK(made >= 60 && wrong == 0);
+    }
+}
+
 int main() {
     TestRegistry();
     TestCounts();
+    TestCalls();
+    TestAnswers();
     return test::finish("test_tools");
 }
