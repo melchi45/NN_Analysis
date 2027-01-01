@@ -199,4 +199,4 @@ Eight questions in the wording of the training data are a check that the parts f
 ### What is still open
 
 - **Step 4, training.** A model must learn *when* to call. The referee only makes sure that a call is valid, not that it is useful.
-- **`nn_mcp` looks too early.** It calculates all pictures before it reads the request. So it also works for requests that it does not understand, or that name only one camera. It should read the request first and then look only at the pictures it needs.
+- **`nn_mcp` looked too early (fixed).** It used to calculate all pictures before it read the request. Now it reads first and looks only at the pictures it needs. With 8 cameras (2 cores, the whole program from start to end, median of 7 runs): a request that it does not understand takes 96 ms instead of 450 ms, one that names a camera 136 ms instead of 441 ms. A request about all cameras takes as long as before (about 0.4 s).

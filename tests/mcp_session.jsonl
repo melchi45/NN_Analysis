@@ -12,3 +12,6 @@ not json
 {"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"find people","cameras":[{"id":"a","objects":[{"type":"person","x":5,"y":0,"width":900,"height":1}]}]}}}
 {"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"delete","arguments":{}}}
 {"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"status"}}
+{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"how is the weather","cameras":[{"id":"b","picture":{"mimeType":"image/jpeg","data":"AAAA"}}]}}}
+{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"how many people at Gate","cameras":[{"id":"a","name":"Gate","objects":[{"type":"person","x":0.1,"y":0.1,"width":0.1,"height":0.3}]},{"id":"b","name":"Yard","picture":{"mimeType":"image/jpeg","data":"AAAA"}}]}}}
+{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"analyze","arguments":{"request":"how many people","cameras":[{"id":"a","name":"Gate","objects":[{"type":"person","x":0.1,"y":0.1,"width":0.1,"height":0.3}]},{"id":"b","name":"Yard","picture":{"mimeType":"image/jpeg","data":"AAAA"}}]}}}
