@@ -1030,7 +1030,10 @@ static void TestChatTokenizer(const std::string& dir) {
 // "3 times 4 is <<3*4=X>>X." where X is the result already after "<<3*4="
 // and ">>" in the answer, else 13 (the model's own, wrong product). Request
 // "b": "Hi = hello." (an '=' that is no call). Request "c": "<<3*=1>>1."
-// (no valid expression). Each step puts all weight on the next character.
+// (no valid expression). Request "d 34 plus 12": "34 plus 12 is <<34+13=X>>X."
+// (an operand miscopied), where the call is the one already in the answer if
+// it has one, so a repaired call is copied on. Each step puts all weight on
+// the next character.
 struct ScriptedChat : LanguageModel {
     const ChatTokenizer& tok;
     explicit ScriptedChat(const ChatTokenizer& t) : tok(t) {}
@@ -1053,6 +1056,13 @@ struct ScriptedChat : LanguageModel {
             const size_t eq = ans.find("<<3*4="), close = ans.find(">>");
             if (eq != std::string::npos && close != std::string::npos && close > eq + 6) x = ans.substr(eq + 6, close - eq - 6);
             target = "3 times 4 is <<3*4=" + x + ">>" + x + ".";
+        } else if (req == "d 34 plus 12") {
+            std::string call = "<<34+13=", x = "47";
+            const size_t lt = ans.find("<<"), eq = ans.find('=', lt == std::string::npos ? 0 : lt);
+            if (lt != std::string::npos && eq != std::string::npos) call = ans.substr(lt, eq - lt + 1);
+            const size_t close = ans.find(">>");
+            if (eq != std::string::npos && close != std::string::npos && close > eq + 1) x = ans.substr(eq + 1, close - eq - 1);
+            target = "34 plus 12 is " + call + x + ">>" + x + ".";
         } else if (req == "b") {
             target = "Hi = hello.";
         } else {
@@ -1100,6 +1110,24 @@ static void TestCalculator() {
     CHECK(!evaluate_expression(std::string(200, '-') + "1", v));
     CHECK(format_number(12) == "12" && format_number(-3) == "-3" && format_number(-0.0) == "0");
     CHECK(format_number(2.5) == "2.5" && format_number(1.0 / 3) == "0.333333" && format_number(1e20) == "100000000000000000000");
+
+    // Numbers of a call checked against the request (6.43).
+    auto repair = [](const std::string& req, const std::string& ans, std::string expr) {
+        return repair_call_numbers(req, ans, expr) ? expr : std::string("-");
+    };
+    CHECK(repair("What is 760 plus 998?", "", "760+98") == "760+998");
+    CHECK(repair("What is 760 plus 998?", "", "755+982") == "760+998");  // two numbers
+    CHECK(repair("12 / 6?", "", "126/6") == "12/6" && repair("60 / 2?", "", "60/4") == "60/2");
+    CHECK(repair("I have 3 apples and buy 4 more.", "You have ", "2+4") == "3+4");
+    CHECK(repair("What is 9 times 9?", "", "9*9") == "-");                 // nothing to repair
+    CHECK(repair("What is half of 64?", "", "64/2") == "-");               // 2 is not in the request
+    CHECK(repair("A box holds 12 eggs. How many in three boxes?", "", "12*3") == "-");
+    CHECK(repair("Boxes of 7, eight boxes.", "", "8*8") == "-");           // two unsupported, one left
+    CHECK(repair("What is 15 percent of 80?", "", "80*0.15") == "-");      // a decimal is no miscopy of 15
+    CHECK(repair("What is 7 plus 500?", "", "7+12") == "-");               // too different
+    CHECK(repair("34 plus 12", "", "34+21") == "-");                     // two digits swapped: 2 of 2 changed
+    CHECK(repair("2 bags of 12, then 5 more", "<<2*12=24>>24 and ", "24+5") == "-");  // an earlier result
+    CHECK(repair("2.5 times 4", "", "2.6*4") == "2.5*4" && repair("sqrt of 625", "", "sqrt(652)") == "sqrt(625)");
 
     std::string e;
     CHECK(open_calculator_call("It is <<7+5=", e) && e == "7+5");
@@ -1155,6 +1183,20 @@ static void TestCalculator() {
     em = evaluate_exact_match(model, tok, convs, 64, 0, 64, SamplingOptions(), true);
     CHECK(em.correct == 2 && em.calculator_calls == 1 && em.calls[0] == 1 && em.raw[0] == "3 times 4 is <<3*4=12>>12.");
 
+    // --check-calls: the miscopied operand is repaired before the result is
+    // computed; without the check the calculator computes the wrong call.
+    std::vector<std::vector<int>> dp = {chat_prompt(tok, {{"user", "d 34 plus 12"}}), prompts[0]};
+    std::vector<int> repaired;
+    on = generate_chat_answers(model, tok, dp, 64, greedy, rng, true, &calls, &failed, &repaired);
+    CHECK(answer(on[0], dp[0].size()) == "34 plus 12 is <<34+13=47>>47." && repaired[0] == 0);
+    on = generate_chat_answers(model, tok, dp, 64, greedy, rng, CalculatorMode(true, true), &calls, &failed, &repaired);
+    CHECK(answer(on[0], dp[0].size()) == "34 plus 12 is <<34+12=46>>46." && calls[0] == 1 && repaired[0] == 1);
+    CHECK(answer(on[1], dp[1].size()) == "3 times 4 is <<3*4=12>>12." && repaired[1] == 0);
+    CHECK(!CalculatorMode(false, true).check);  // the check needs the calculator
+    convs.push_back({{{"user", "d 34 plus 12"}, {"assistant", "34 plus 12 is <<34+12=46>>46."}}, "arithmetic"});
+    em = evaluate_exact_match(model, tok, convs, 64, 0, 64, SamplingOptions(), CalculatorMode(true, true));
+    CHECK(em.correct == 3 && em.calculator_repaired == 1 && em.calculator_calls == 2);
+
     // A Metaspace tokenizer (KoGPT2) puts "▁" in front of a text it encodes:
     // the appended result must still continue the answer without a space.
     std::string vocab = R"J("<s>":0,"</s>":1,"<usr>":2,"<pad>":3,"<sys>":4,"<unk>":5,"\u2581":6)J";
@@ -1180,6 +1222,11 @@ static void TestCalculator() {
     // Without the calculator the model writes "=1" as one token (its own 13).
     const std::vector<std::vector<int>> moff = generate_chat_answers(mmodel, mtok, mp, 64, greedy, rng, false);
     CHECK(std::find(moff[0].begin(), moff[0].end(), mtok.encode("=1").back()) != moff[0].end());
+    // The repaired call also continues the answer exactly (no "▁" before it).
+    mp = {chat_prompt(mtok, {{"user", "d 34 plus 12"}})};
+    on = generate_chat_answers(mmodel, mtok, mp, 64, greedy, rng, CalculatorMode(true, true), &calls, &failed, &repaired);
+    mans.assign(on[0].begin() + static_cast<std::ptrdiff_t>(mp[0].size()), on[0].end() - 1);
+    CHECK(mtok.decode(mans) == "34 plus 12 is <<34+12=46>>46." && repaired[0] == 1);
     std::printf("  calculator calls in generation ok\n");
 }
 
