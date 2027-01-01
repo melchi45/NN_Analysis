@@ -1,6 +1,6 @@
 # Roadmap
 
-Status and plan of NN_Analysis. The README keeps the short checklist; this file says where the work stands, what comes next in which order, and how each step is accepted.
+Status and plan of NN_Analysis. The README only names the next goals; this file says where the work stands, what comes next in which order, and how each step is accepted.
 
 Last updated: 2027-01-01.
 
@@ -8,7 +8,7 @@ Last updated: 2027-01-01.
 
 | Area | State | Where |
 |---|---|---|
-| Stages 1–5 (classic network to mini GPT) | done, CI green on 4 platforms | README "Plan", chapters 1–6 |
+| Stages 1–5 (classic network to mini GPT) | done, CI green on 4 platforms | README (first table), chapters 1–6 |
 | Model options (KV cache, BPE, RoPE, dropout, tying, batched generation, resume) | done | chapters 5, 6.9 |
 | Tooling (sanitizers, benchmark history, attention maps, steepness port) | done; two owner actions open (see M5) | chapter 7 |
 | CUDA step 1: large linear products with cuBLAS | merged (PR #7) | chapters 5.2, 6.11 |
