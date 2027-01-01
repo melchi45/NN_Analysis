@@ -124,6 +124,7 @@ set(NN_SOURCES
   src/analyst/request.cpp
   src/analyst/request_model.cpp
   src/analyst/analyst.cpp
+  src/tools/registry.cpp
   src/analyst/picture.cpp
 )
 
@@ -166,9 +167,9 @@ nn_add_library(nn)
 # Chapter 10: pictures are looked at with ONNX Runtime. Off by default, so that
 # the normal build has no dependency. ONNXRUNTIME_ROOT is the unpacked release
 # of https://github.com/microsoft/onnxruntime/releases (include/, lib/).
-option(NN_USE_ONNX "Find people and vehicles in pictures with ONNX Runtime (nn_mcp)" OFF)
+option(NN_USE_ONNX "Find people and vehicles in pictures with ONNX Runtime (nn_mcp, tool_run)" OFF)
 set(ONNXRUNTIME_ROOT "" CACHE PATH "Folder of ONNX Runtime with include/ and lib/")
-add_library(nn_detector STATIC src/analyst/detector.cpp)
+add_library(nn_detector STATIC src/analyst/detector.cpp src/tools/detect.cpp)
 target_link_libraries(nn_detector PUBLIC nn)
 if(MSVC)
   target_compile_options(nn_detector PRIVATE /W4 /utf-8 /wd4996)

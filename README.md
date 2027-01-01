@@ -29,10 +29,11 @@ NN_Analysis is a C++17 project that builds neural networks from scratch, without
 | **Generation** | KV cache; temperature, top-k, top-p, repetition controls; several prompts at once; attention maps | `lm_generate`, `lm_chat` | [4](docs/04_transformer_gpt.md) |
 | **Evaluation** | Exact loss, perplexity and bits per character; a fixed set of 100 requests in English and Korean | `lm_eval`, `lm_chat --eval-set` | [5](docs/05_usage.md), [eval](eval/README.md) |
 | **Video analysis on request** | An MCP server for camera programs: finds and counts people and vehicles, tells who stays too long or looks alike on another camera; requests in Korean and English, read by a small GPT trained here (95.0% of 101 hand-written requests, keywords 78.2%); JPEG pictures with an ONNX detector (`-DNN_USE_ONNX=ON`) | `nn_mcp` | [10](docs/10_video_analyst.md) |
+| **Tools** | A list of permitted programs with typed inputs, for a language model to call later: a calculator, and counting people and vehicles in a JPEG picture with an ONNX model | `tool_run` | [11](docs/11_tools.md) |
 | **Speed** | AVX2 and OpenMP on the CPU; optional CUDA backend (`-DNN_USE_CUDA=ON`) that runs whole GPT training and generation steps on the GPU | `nn_bench` | [5](docs/05_usage.md), [6](docs/06_results.md) |
 | **Quality** | Gradient checks of the layers, unit and training regression tests, results that don't depend on the number of threads; CI on Windows, Linux and macOS with a sanitizer build | `ctest` | [7](docs/07_ci.md) |
 
-**Not included:** image layers (convolution, pooling) and video streams. The library itself works on numbers and text; only `nn_mcp` can look at single pictures, with the optional ONNX Runtime.
+**Not included:** image layers (convolution, pooling) and video streams. The library itself works on numbers and text; only `nn_mcp` and `tool_run` can look at single pictures, with the optional ONNX Runtime.
 
 ## Quick start
 
@@ -674,6 +675,7 @@ There is no `backward` anywhere in this stack. Writing text only uses the dials 
 | [docs/08_diagrams.md](docs/08_diagrams.md) | **Mermaid diagrams** with explanations: architecture, class structure, model and transformer data flow, training and generation flows, sequence diagrams, call stacks |
 | [docs/09_references_ip.md](docs/09_references_ip.md) | **References, patents and IP**: papers behind every method, standards, related software, data-set provenance and licenses, relevant patents, licensing of this repository |
 | [docs/10_video_analyst.md](docs/10_video_analyst.md) | **video analysis on request**: an MCP server that understands requests and answers them from the pictures and data of cameras |
+| [docs/11_tools.md](docs/11_tools.md) | **tools a language model may call**: the registry, the calculator, counting people and vehicles in a picture |
 
 Every chapter cites its sources in footnotes at the point where a method is introduced.
 
@@ -689,7 +691,7 @@ Every chapter cites its sources in footnotes at the point where a method is intr
 
 - Larger models and longer training runs on tiny-shakespeare
 - Video analysis on request: test it together with the camera extension, and run the picture detector on a graphics card ([chapter 10](docs/10_video_analyst.md), milestone M8)
-- ONNX models as tools of the language model: you ask in plain language, the model picks a tool, and ONNX Runtime does the work, e.g. counting people in a picture (milestone M7)
+- ONNX models as tools of the language model: you ask in plain language, the model picks a tool, and ONNX Runtime does the work, e.g. counting people in a picture. The tools exist ([chapter 11](docs/11_tools.md)); next, the model calls them while it writes (milestone M7 step 3)
 - A ThreadSanitizer job in CI for the parallel loops
 
 [ROADMAP.md](ROADMAP.md) has the full status: what is finished and where it was measured, the order of the next steps, and how each one is accepted.
@@ -699,7 +701,7 @@ Every chapter cites its sources in footnotes at the point where a method is intr
 ```
 classic/include/nn_classic/  stage 1: the original node/link network (header-only)
 include/nn/, src/            stages 2–5: tensor library (tensor, layers, data, models, optim, loss)
-apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench, nn_mcp, request_eval
+apps/                        classic_train, mlp_train, charlm_train, gpt_train, dpo_train, gpt2_import, lm_generate, lm_chat, lm_eval, chat_tasks, nn_bench, nn_mcp, request_eval, tool_run
 tests/                       unit tests, gradient checks, training regression tests (ctest)
 data/                        iris.dat, twoclass.dat, cross.dat, sample.txt
 eval/                        fixed request set for the chat models, in English and Korean (chapter 6.38)

@@ -280,3 +280,10 @@ add_test(NAME nn_mcp_session
 # The checkpoint of chapter 10.5 reads at least as many requests as it did when it was added, minus a few.
 add_test(NAME request_model
   COMMAND request_eval --set ${CMAKE_SOURCE_DIR}/eval/camera_requests.jsonl --model ${CMAKE_SOURCE_DIR}/models/requests.ckpt --target 0.9)
+
+# Chapter 11: tools a language model may call
+nn_add_test(test_tools nn_detector)
+add_test(NAME tool_run_calc COMMAND tool_run --tool calc --text "17*23")
+set_tests_properties(tool_run_calc PROPERTIES PASS_REGULAR_EXPRESSION "^391[\r\n]+$")
+add_test(NAME tool_run_unknown COMMAND tool_run --tool rm --text "x")
+set_tests_properties(tool_run_unknown PROPERTIES PASS_REGULAR_EXPRESSION "no such tool: rm")

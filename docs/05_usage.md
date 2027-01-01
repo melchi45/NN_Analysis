@@ -115,6 +115,7 @@ Every program prints its options with `--help`. They assume they are run from th
 | `lm_chat` | M6 | chat with a fine-tuned checkpoint, or score it by exact match or on the fixed request set |
 | `dpo_train` | M6 | preference tuning (DPO) of a chat checkpoint on chosen/rejected answer pairs |
 | `nn_mcp` | M8 | MCP server for video analysis on request ([chapter 10](10_video_analyst.md)) |
+| `tool_run` | M7 | runs one tool of the registry, e.g. counts people in a picture ([chapter 11](11_tools.md)) |
 | `request_eval` | M8 | how many requests about cameras are read right, by keywords and by the model |
 | `nn_bench` | 5 | measure matrix-product GFLOP/s, GPT training speed, generation and prefill throughput, write JSON |
 
