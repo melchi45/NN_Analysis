@@ -693,6 +693,8 @@ Every chapter cites its sources in footnotes at the point where a method is intr
 - Video analysis on request: try it with real cameras, and run the picture detector on a graphics card ([chapter 10](docs/10_video_analyst.md))
 - Tools for the language model: a model that has read much text before (GPT-2, KoGPT2) should choose the tool. The small one trained from nothing is not better than rules ([chapter 11.7](docs/11_tools.md))
 
+[TEST.md](TEST.md) (Korean) lists what still has to be tried by hand: with a graphics card, in a browser on Windows, and with real cameras.
+
 [ROADMAP.md](ROADMAP.md) has the full status: what is finished and where it was measured, the order of the next steps, and how each one is accepted.
 
 ## Layout

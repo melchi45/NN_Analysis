@@ -2,7 +2,7 @@
 
 Status and plan of NN_Analysis. The README only names the next goals; this file says where the work stands, what comes next in which order, and how each step is accepted.
 
-Last updated: 2027-01-01.
+Last updated: 2027-01-02. Tests that need a graphics card, a browser on Windows or real cameras: [TEST.md](TEST.md).
 
 ## Where it stands
 
