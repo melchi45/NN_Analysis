@@ -225,7 +225,7 @@ What the three trainings showed:
 - **Do not train on what the program writes.** In `<<detect(@1)=3 persons, 1 car>>` the result is random for the model. Learning to guess it wastes most of the effort. `gpt_train --skip-results` leaves the results out of the loss.
 - **The same sentence with another noun teaches the noun.** "How many cats do you see?" has to be in the data as often as "How many cars do you see?". Otherwise the model answers to "How many ... do you see?".
 
-Next, if this is to become better: a model that has read much text before (GPT-2 or KoGPT2, chapters 6.18 and 6.25) trained on the same file, and requests that people really typed.
+Next, if this is to become better: a model that has read much text before (GPT-2 or KoGPT2, chapters 6.18 and 6.25) trained on the same file (section 11.8 does that with one command), and requests that people really typed.
 
 ### A sentence that contradicts the tool is not shown
 
@@ -245,3 +245,38 @@ python3 tools/tool_tasks.py tools --train 200000 --val 600
 ```
 
 `models/tools.ckpt` (3.1 MB) is the result of these commands. Its answer to anything that needs no tool is that it can count people and vehicles and calculate; it is no general chat model.
+
+## 11.8 The same with GPT-2 and KoGPT2
+
+> **Status (2027-01-02):** the script is tested with tiny made-up models. It has not run with the real ones yet: they need a graphics card. There are no results here until then.
+
+The model of section 11.7 has read nothing but made-up sentences. GPT-2 (English) and KoGPT2 (Korean) have read much real text before. Whether that helps them to understand requests in words they were not trained on is the open question. One command answers it for both:
+
+```powershell
+py -3 tools/train_tools.py --smoke                    # first: everything with tiny models, about 10 seconds, no download
+py -3 tools/train_tools.py gpt2 kogpt2 --download     # then the real ones
+```
+
+```mermaid
+flowchart TD
+    A["1 - Fetch the weights<br/>into external/"] --> B["2 - Convert them into<br/>a checkpoint"]
+    B --> C["3 - Make up 60,000<br/>conversations"]
+    C --> D["4 - Train, 4,000 steps"]
+    D --> E["5 - Ask the 180<br/>hand-written requests"]
+    E --> F["6 - report.md:<br/>model against rules"]
+    D -. "stopped? the same command<br/>goes on from here" .-> D
+```
+
+**How to read it.** From top to bottom; a step that is done is not repeated.
+
+- **Steps 1 and 2** bring a model that somebody else trained into the format of this program. Without `--download` nothing is fetched; files already in `external/gpt2` and `external/kogpt2` are used. KoGPT2 needs the Python packages `torch` and `safetensors` once, for the conversion.
+- **Step 3** uses the same generator as section 11.7. The requests of step 5 are left out of it.
+- **Step 4** is the long one. By the speed measured in chapter 6.40 (about 4,000 tokens/s on an RTX 2000 Ada) it should take about 40 minutes a model. Every 250 steps the whole state is saved, so the computer may be switched off in between.
+- **Step 5** is the measurement of section 11.7, for Korean and English apart, as GPT-2 knows hardly any Korean and KoGPT2 little English.
+- **Step 6** names the winner. Only a model that is right more often *and* calls without need no more often than the rules counts as better; the goal stays 95 % and 2 %.
+
+Everything is written to `out/train_tools`: `report.md`, and for each model its checkpoint `tools.ckpt`, the training log and every wrong answer. It needs about 4 GB of disk space a model. `--init-from FILE` starts from another checkpoint, for example the chat models of chapters 6.23 and 6.25; `--help` lists the rest.
+
+**Licence.** KoGPT2 is CC BY-NC-SA 4.0. A model trained from it may not be used commercially and must not be put into `models/` or into the packages of `nn_mcp` (chapter 9.3).
+
+**Checked with the tiny models** (one layer, 132,160 and 156,928 parameters, the file formats and tokenizers of the real ones): a run that was stopped and went on gives the same checkpoint, byte for byte, as one without a stop. Trained longer (2,500 steps), both begin to call tools: 55 and 60 of 90 right, from 0. `ctest` runs `--smoke` on all systems that have Python (`train_tools_smoke`).

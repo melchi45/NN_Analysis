@@ -322,3 +322,12 @@ if(NN_USE_ONNX)
     COMMAND test_onnx_export ${CMAKE_CURRENT_BINARY_DIR}/iris.onnx ${PROJECT_SOURCE_DIR}/data/iris.dat 0.95)
   set_tests_properties(onnx_export_iris PROPERTIES DEPENDS mlp_train_onnx)
 endif()
+
+# Chapter 11.8: from downloaded weights to the report, with tiny made-up models
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME train_tools_smoke
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/train_tools.py --smoke --again
+            --build $<TARGET_FILE_DIR:gpt_train> --out ${CMAKE_CURRENT_BINARY_DIR}/train_tools)
+  set_tests_properties(train_tools_smoke PROPERTIES PASS_REGULAR_EXPRESSION "The whole way works")
+endif()
