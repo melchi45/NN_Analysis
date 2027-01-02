@@ -262,9 +262,10 @@ flowchart TD
     A["1 - Fetch the weights<br/>into external/"] --> B["2 - Convert them into<br/>a checkpoint"]
     B --> C["3 - Make up 60,000<br/>conversations"]
     C --> D["4 - Train, 4,000 steps"]
-    D --> E["5 - Ask the 180<br/>hand-written requests"]
+    D --> S{"Stopped<br/>on the way?"}
+    S -->|"yes: start the same<br/>command again"| D
+    S -->|"no"| E["5 - Ask the 180<br/>hand-written requests"]
     E --> F["6 - report.md:<br/>model against rules"]
-    D -. "stopped? the same command<br/>goes on from here" .-> D
 ```
 
 **How to read it.** From top to bottom; a step that is done is not repeated.
