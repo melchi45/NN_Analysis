@@ -6,6 +6,6 @@ out/
 *.ckpt
 !models/requests.ckpt
 !models/tools.ckpt
-external/gpt2/
+external/
 !examples/classic_nets/*.net
 __pycache__/

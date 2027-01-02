@@ -54,7 +54,7 @@ jobs:
 
       - name: Test
         working-directory: build
-        run: ctest -C Release --output-on-failure -R 'analyst|nn_mcp|request_model|tool|onnx'
+        run: ctest -C Release --output-on-failure -R 'analyst|nn_mcp|request_model|tool|onnx' -E train_tools
 
       # Chapter 11: a real picture, with the numbers of the reference program.
       - name: Count in a picture

@@ -707,7 +707,8 @@ eval/                        fixed request set for the chat models, in English a
 examples/classic_nets/       saved classic networks: iris.net, twoclass.net, cross.net
 tools/                       figures in docs/ (plot_attention.py, plot_cpu_vs_cuda.py + run_cpu_vs_cuda.ps1, make_neuron_matrix_svg.py),
                              GPT-2/KoGPT2 references and conversion, Dolly to chat format,
-                             skill instructions (skill_tasks.py), answer quality, Unicode tables
+                             skill instructions (skill_tasks.py), answer quality, Unicode tables,
+                             tool choice: training data (tool_tasks.py) and the whole experiment (train_tools.py)
 docs/                        chapters 1–9 (derivations, usage, results, CI, diagrams, references) and images/
 .github/workflows/           ci.yml, benchmark.yml, coverity.yml
 ```
